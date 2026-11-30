@@ -62,7 +62,7 @@ const GATE_FLOOR: Record<string, Record<string, string>> = {
   'discord-nickname': { set_nickname: 'T', reset_nickname: 'T' },
   'discord-reaction': { react: 'T', read: '', rollup: '' },
   'discord-search': { search: '' },
-  'discord-channels': { get_messages: '', get_pinned_messages: '' },
+  'discord-channels': { get_messages: '', get_pinned_messages: '', list_channels: '' },
   'discord-threads': { create_thread: 'T', get_thread_messages: '' },
   'discord-user-history': { get_user_messages: '' },
   'discord-send-message': {

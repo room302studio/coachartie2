@@ -99,6 +99,10 @@ export function whereLines(ctx: Record<string, unknown>): string[] {
   } else if (id(ctx.parentChannelId)) {
     lines.push(`- This is a thread off #${String(ctx.parentChannelName || ctx.parentChannelId)} (id ${ctx.parentChannelId})`);
   }
+  const talkIn = ctx.sendableChannelCount;
+  if (typeof talkIn === 'number' && talkIn >= 0) {
+    lines.push(`- You can talk in ${talkIn} channels on this server; discord-channels list_channels names them`);
+  }
   if (id(ctx.messageId)) {
     lines.push(`- The message you're answering: id ${ctx.messageId}`);
   }

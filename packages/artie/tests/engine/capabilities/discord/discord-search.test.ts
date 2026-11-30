@@ -7,7 +7,7 @@ vi.mock('../../../../src/shared/blocklist.js', () => ({
   isBlockedUser: (id: string) => id === '300000000000000004',
 }));
 
-const gatewayMock = vi.hoisted(() => ({ searchGuildMessages: vi.fn(), readChannelMessages: vi.fn() }));
+const gatewayMock = vi.hoisted(() => ({ searchGuildMessages: vi.fn(), readChannelMessages: vi.fn(), listSendableChannels: vi.fn() }));
 vi.mock('../../../../src/gateway/api.js', () => gatewayMock);
 
 import {
@@ -20,6 +20,7 @@ import {
   audienceCanRead,
   hasTargetedDeny,
   readChannelMessages,
+  listSendableChannels,
   contentMarkers,
 } from '../../../../src/gateway/routes/message-search.js';
 import { whereLines, isDiscordTurn, addChannelVibes } from '../../../../src/engine/3-context/sources/discord.js';
@@ -507,6 +508,9 @@ describe('where this turn is (Artie: "I don\'t know where I am")', () => {
       '- It replies to message id 300000000000000004',
     ]);
     expect(whereLines({ channelId: 'slack-C123', messageId: null })).toEqual([]);
+    expect(whereLines({ sendableChannelCount: 12 })).toEqual([
+      '- You can talk in 12 channels on this server; discord-channels list_channels names them',
+    ]);
     // A forum post is also a thread whose parent is the forum: the forum line wins.
     expect(
       whereLines({ forumId: '300000000000000005', forumName: 'ideas', parentChannelId: '300000000000000005', parentChannelName: 'ideas' })
@@ -551,5 +555,33 @@ describe('which reads taint the turn (EJ: "skip the taint", search too on 2026-1
     for (const outside of ['http', 'web', 'github', 'reddit', 'mediawiki']) {
       expect(TAINTING_CAPABILITIES.has(outside)).toBe(true);
     }
+  });
+});
+
+describe('discord-channels list_channels (where Artie may answer)', () => {
+  const sendable = (id: string, name: string, type: number, can: string[]) => ({
+    id, name, type, permissionsFor: () => ({ has: (p: string) => can.includes(p) }),
+  });
+
+  it('lists only channels he can View + Send in, sorted, forums marked, never threads', () => {
+    const channels = new Map<string, any>([
+      ['1', sendable('1', 'robot-test', 0, ['ViewChannel', 'SendMessages'])],
+      ['2', sendable('2', 'locked', 0, ['ViewChannel'])],
+      ['3', sendable('3', 'ideas', 15, ['ViewChannel', 'SendMessagesInThreads'])],
+      ['4', sendable('4', 'a-thread', 11, ['ViewChannel', 'SendMessages'])],
+      ['5', sendable('5', 'general', 5, ['ViewChannel', 'SendMessages'])],
+    ]);
+    const guild = { name: 'Room 302', members: { me: { id: 'artie' } }, channels: { cache: channels } };
+    const client: any = { guilds: { cache: new Map([[GUILD, guild]]) } };
+    const r = listSendableChannels(client, GUILD);
+    expect(r.body.channels).toEqual(['general', 'ideas (forum)', 'robot-test']);
+    expect(r.body.total).toBe(3);
+    expect(listSendableChannels(client, null).status).toBe(400);
+  });
+
+  it('the tool uses the turn guild, ignoring a model-supplied one', async () => {
+    gatewayMock.listSendableChannels.mockResolvedValue({ status: 200, body: { success: true, channels: [] } });
+    await channelsHandler({ action: 'list_channels', guildId: '999999999999999999' }, { guildId: testGuildId(GUILD), userId: testUserId(ASKER), channelId: testChannelId(PUBLIC) });
+    expect(gatewayMock.listSendableChannels).toHaveBeenCalledWith(GUILD);
   });
 });

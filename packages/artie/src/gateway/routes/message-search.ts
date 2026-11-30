@@ -448,6 +448,66 @@ async function readableChannels(guild: any, askerId: string | null, fromChannelI
   return { allowed, filterIds, skipped };
 }
 
+const SEND_LIST_MAX = 40;
+const TEXT_CHANNEL_TYPES = new Set([0, 5]);
+
+/**
+ * Channels in this guild Artie can talk in: text and announcement channels where he can View +
+ * Send, and forums where he can start or reply to posts. Mention-only, so this is "where may I
+ * answer" (Artie, 2026-11-30: locked out of #robot-test for a month after a reorg, couldn't tell).
+ * Names only, sorted, capped; `total` is the uncapped count. Threads are left out: they come and
+ * go, and a thread under one of these is fine too. Cache only, no network.
+ */
+export function sendableChannels(guild: any): { total: number; names: string[] } {
+  const me = guild?.members?.me;
+  const names: string[] = [];
+  if (!me) {
+    return { total: 0, names };
+  }
+  for (const ch of [...(guild.channels?.cache?.values?.() || [])] as any[]) {
+    const isForum = THREAD_ONLY_TYPES.has(ch?.type);
+    if (!ch || (!TEXT_CHANNEL_TYPES.has(ch.type) && !isForum)) {
+      continue;
+    }
+    const mine = ch.permissionsFor?.(me);
+    if (!mine?.has('ViewChannel')) {
+      continue;
+    }
+    if (isForum) {
+      if (mine.has('SendMessagesInThreads')) {
+        names.push(`${String(ch.name || ch.id)} (forum)`);
+      }
+    } else if (mine.has('SendMessages')) {
+      names.push(String(ch.name || ch.id));
+    }
+  }
+  names.sort((a, b) => a.localeCompare(b));
+  return { total: names.length, names: names.slice(0, SEND_LIST_MAX) };
+}
+
+/** The discord-channels list_channels action: guild from the turn, never from the model. */
+export function listSendableChannels(discordClient: Client, guildId: string | null): { status: number; body: any } {
+  if (!guildId) {
+    return { status: 400, body: { success: false, error: 'listing channels only works inside a server' } };
+  }
+  const guild: any = discordClient.guilds.cache.get(guildId);
+  if (!guild) {
+    return { status: 404, body: { success: false, error: 'not in that server' } };
+  }
+  const { total, names } = sendableChannels(guild);
+  return {
+    status: 200,
+    body: {
+      success: true,
+      note: 'Channels in this server where you can View and Send (you answer when @mentioned). Names only.',
+      server: String(guild.name || guildId),
+      total,
+      shown: names.length,
+      channels: names,
+    },
+  };
+}
+
 /**
  * The requested channel id if the asker and audience may read it, else undefined. A channel in
  * the allowed set is fine; an uncached thread (e.g. an archived forum post) is looked up and must

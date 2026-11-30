@@ -15,12 +15,21 @@ import { optionalString } from '../args.js';
 
 export async function channelsHandler(params: Record<string, unknown>, context?: CapabilityContext): Promise<string> {
   const action = String(params.action || '');
-  if (action !== 'get_messages' && action !== 'get_pinned_messages') {
+  if (action !== 'get_messages' && action !== 'get_pinned_messages' && action !== 'list_channels') {
     throw new Error(`Unknown discord-channels action: ${action}`);
   }
   const guildId = context?.guildId;
   if (!guildId) {
     return JSON.stringify({ success: false, error: 'reading a channel only works in a server conversation, not in DMs' });
+  }
+  if (action === 'list_channels') {
+    // The server comes from the turn, never from params.
+    try {
+      return JSON.stringify((await gateway.listSendableChannels(guildId)).body);
+    } catch (error) {
+      logger.error('[discord-channels] list failed:', error);
+      return JSON.stringify({ success: false, error: 'listing unavailable: discord may be down' });
+    }
   }
   // Default to the channel Artie is talking in when none is named.
   const channelId = optionalString(params.channelId) || optionalString(context?.channelId);
@@ -67,17 +76,23 @@ export const discordChannelsCapability: RegisteredCapability = {
       effect: 'read',
       params: { ...CHANNEL_PARAMS },
     },
+    list_channels: {
+      effect: 'read',
+      params: {},
+    },
   },
-  supportedActions: ['get_messages', 'get_pinned_messages'],
+  supportedActions: ['get_messages', 'get_pinned_messages', 'list_channels'],
   description:
     'Read recent or pinned messages in a channel or thread of the server you are talking in, ' +
     'oldest first, each with its message id (so you can react to or link a specific one). Only ' +
     'channels everyone in this conversation can read; not in DMs. To find older messages by ' +
-    'words, person or date use discord-search.',
+    'words, person or date use discord-search. list_channels names the channels on this server ' +
+    'where you can View and Send (where you may answer), up to 40, no channelId needed.',
   requiredParams: ['action'],
   examples: [
     '<capability name="discord-channels" action="get_messages" channelId="#general" limit="5" />',
     '<capability name="discord-channels" action="get_pinned_messages" channelId="#rules" />',
+    '<capability name="discord-channels" action="list_channels" />',
   ],
   handler: async (params: Record<string, unknown>, _content: string | undefined, context?: CapabilityContext) =>
     channelsHandler(params, context),

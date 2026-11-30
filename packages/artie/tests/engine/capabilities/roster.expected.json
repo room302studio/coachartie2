@@ -68,9 +68,17 @@
     "ping",
     "process"
   ],
+  "scrapbook": [
+    "entity",
+    "get",
+    "recent",
+    "search",
+    "stats"
+  ],
   "discord-channels": [
     "get_messages",
-    "get_pinned_messages"
+    "get_pinned_messages",
+    "list_channels"
   ],
   "discord-search": [
     "search"

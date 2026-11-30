@@ -19,6 +19,7 @@ import {
   isForumThread,
 } from '../1-receive/channel-history.js';
 import { resolveDiscordMessageLinks } from '../1-receive/expand-links.js';
+import { sendableChannels } from '../routes/message-search.js';
 import { getRecentReactions, formatRecentReactionsNote } from '../1-receive/reaction-log.js';
 
 const MAX_JOB_ATTEMPTS = 100; // ~5 minute max job timeout (100 * 3s checks) - allows for large metro files
@@ -165,6 +166,11 @@ export async function handleMessageAsIntent(
     if (message.channel.isThread() && message.channel.parent) {
       channelInfo.parentChannelId = message.channel.parent.id;
       channelInfo.parentChannelName = message.channel.parent.name;
+    }
+
+    // How many channels Artie can talk in here (count only; names come from discord-channels).
+    if (message.guild) {
+      channelInfo.sendableChannelCount = sendableChannels(message.guild).total;
     }
 
     let memberRoleNames: string[];
