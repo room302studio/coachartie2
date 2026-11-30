@@ -18,6 +18,42 @@ import {
   getClapBackBlock,
 } from '../../shared/config/guild-prompt-blocks.js';
 
+/** Dated scratchpad lines (`- [YYYY-MM-DD] ...`, what the note action writes) older than this stay
+ * in the file for `scratchpad read` but are not put in context every turn. */
+export const SCRATCHPAD_MAX_NOTE_AGE_DAYS = 90;
+
+/**
+ * Drop dated note lines older than the cap (or dated in the future, which is a wrong stamp, not
+ * news). Undated lines and headings always stay. Says how many it hid, so Artie knows to read.
+ */
+export function dropStaleScratchpadNotes(
+  content: string,
+  now: Date,
+  maxAgeDays: number = SCRATCHPAD_MAX_NOTE_AGE_DAYS
+): string {
+  const cutoff = now.getTime() - maxAgeDays * 86_400_000;
+  let hidden = 0;
+  const kept = content.split('\n').filter((line) => {
+    const m = /^\s*[-*]\s*\[(\d{4}-\d{2}-\d{2})\]/.exec(line);
+    if (!m) {
+      return true;
+    }
+    const at = Date.parse(`${m[1]}T00:00:00Z`);
+    if (Number.isNaN(at)) {
+      return true;
+    }
+    const stale = at < cutoff || at > now.getTime() + 86_400_000;
+    if (stale) {
+      hidden += 1;
+    }
+    return !stale;
+  });
+  if (hidden === 0) {
+    return content;
+  }
+  return `${kept.join('\n').trimEnd()}\n\n(${hidden} dated note(s) older than ${maxAgeDays} days not shown here; the scratchpad "read" action shows the whole file.)`;
+}
+
 /**
  * Load guild context with scratchpad notes
  * Returns the base context plus any notes from the guild's scratchpad file
@@ -60,7 +96,10 @@ export function getEnhancedGuildContext(
     try {
       const scratchpadFullPath = join(getGuildDocsRoot(), guildConfig.scratchpadPath);
       if (existsSync(scratchpadFullPath)) {
-        const scratchpadContent = readFileSync(scratchpadFullPath, 'utf-8');
+        const scratchpadContent = dropStaleScratchpadNotes(
+          readFileSync(scratchpadFullPath, 'utf-8'),
+          new Date()
+        );
         fullContext += `
 
 📝 YOUR SCRATCHPAD (your personal notes for this guild):
