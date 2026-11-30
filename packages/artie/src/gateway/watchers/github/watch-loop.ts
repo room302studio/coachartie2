@@ -7,7 +7,6 @@
 
 import { Client } from 'discord.js';
 import { logger } from '../../../shared/logger.js';
-import { octokitLog } from './octokit-log.js';
 import { getDb, initializeDb, eq } from '../../../shared/db/client.js';
 import { githubRepoWatches } from '../../../shared/db/schema.js';
 import {
@@ -24,8 +23,6 @@ import {
 } from './event-batcher.js';
 import { GitHubDiscordPoster, initializeDiscordPoster } from './poster.js';
 import { GUILD_CONFIGS } from '../../../shared/config/guilds.js';
-import { readState, writeState } from '../../../shared/db/kv-state.js';
-import { easternDayKey, easternHour, isEasternWeekend } from '../../../shared/eastern-day.js';
 
 interface GitHubSyncConfig {
   poller?: Partial<PollerConfig>;
@@ -36,13 +33,6 @@ interface GitHubSyncConfig {
 const DEFAULT_CONFIG: GitHubSyncConfig = {
   autoStart: true,
 };
-
-function pluralS(count: number): string {
-  if (count > 1) {
-    return 's';
-  }
-  return '';
-}
 
 function overflowLabel(count: number, threshold: number): string {
   if (count > threshold) {
@@ -63,9 +53,6 @@ const MAX_EVENTS_BEFORE_DIGEST = 5;
 // for the scribe sweep and the rest of teardown.
 const SHUTDOWN_FLUSH_TIMEOUT_MS = 4000;
 
-const DRAFT_DIGEST_TICK_MS = 5 * 60 * 1000;
-const DRAFT_DIGEST_DAY_KEY = 'draft_digest_last_day';
-
 export class GitHubSyncService {
   private client: Client;
   private poller: GitHubPollerService | null = null;
@@ -75,8 +62,6 @@ export class GitHubSyncService {
   private isInitialized = false;
   private pollCycleEventCount = 0;
   private pollCycleEvents: GitHubSyncEvent[] = [];
-  private draftQueue: GitHubSyncEvent[] = [];
-  private draftDigestTimer: NodeJS.Timeout | null = null;
 
   constructor(client: Client, config: GitHubSyncConfig = {}) {
     this.client = client;
@@ -148,149 +133,7 @@ export class GitHubSyncService {
 
     this.poller?.start();
 
-    // Schedule daily draft digest at 9 AM ET
-    this.scheduleDraftDigest();
-
     logger.info('GitHub sync service started');
-  }
-
-  /**
-   * Schedule daily draft PR digest
-   */
-  private scheduleDraftDigest(): void {
-    // A short tick plus a durable day key, like the studio digest (2026-10-31). The old hourly
-    // interval was anchored to boot time and only posted if a tick happened to land in
-    // 14:00-14:02 UTC, so after the 10-16 deploy it never fired again.
-    this.draftDigestTimer = setInterval(() => {
-      this.checkAndPostDraftDigest().catch((err) => logger.error('Draft digest error:', err));
-    }, DRAFT_DIGEST_TICK_MS);
-
-    // Also do an initial check for any existing open drafts
-    setTimeout(() => this.collectOpenDrafts(), 30 * 1000);
-  }
-
-  /** Post the draft digest once per ET weekday, in the 9 AM hour. */
-  async checkAndPostDraftDigest(now: Date = new Date()): Promise<void> {
-    // Weekdays only: it's a work digest, and weekends are Artie's off days (EJ, 2026-10-31).
-    if (isEasternWeekend(now)) {
-      return;
-    }
-    const today = easternDayKey(now);
-    if (easternHour(now) !== 9 || readState(DRAFT_DIGEST_DAY_KEY) === today) {
-      return;
-    }
-    // Marked before posting: a crash mid-post skips a day rather than posting twice.
-    writeState(DRAFT_DIGEST_DAY_KEY, today);
-    await this.postDraftDigest();
-  }
-
-  /**
-   * Collect currently open draft PRs from all watched repos
-   */
-  private async collectOpenDrafts(): Promise<void> {
-    if (!this.poller) return;
-
-    try {
-      const db = getDb();
-      const watches = await db.select().from(githubRepoWatches).where(eq(githubRepoWatches.isActive, true));
-
-      for (const watch of watches) {
-        const [owner, repo] = watch.repo.split('/');
-        if (!owner || !repo) continue;
-
-        const { Octokit } = await import('@octokit/rest');
-        const octokit = new Octokit({ auth: process.env.GITHUB_TOKEN, log: octokitLog });
-
-        const { data: prs } = await octokit.pulls.list({
-          owner, repo, state: 'open', per_page: 20,
-        });
-
-        for (const pr of prs) {
-          if (!pr.draft) continue;
-
-          // Add to draft queue if not already there
-          const alreadyQueued = this.draftQueue.some(
-            (e) => e.data.prNumber === pr.number && e.repo === watch.repo
-          );
-          if (!alreadyQueued) {
-            this.draftQueue.push({
-              type: 'pr_draft',
-              repo: watch.repo,
-              channelId: watch.channelId,
-              guildId: watch.guildId,
-              data: {
-                prNumber: pr.number,
-                prTitle: pr.title,
-                prUrl: pr.html_url,
-                prAuthor: pr.user?.login,
-                prDraft: true,
-              },
-              timestamp: pr.created_at,
-            });
-          }
-        }
-      }
-
-      if (this.draftQueue.length > 0) {
-        console.log(`📝 Collected ${this.draftQueue.length} open draft PRs for daily digest`);
-      }
-    } catch (error) {
-      logger.error('Failed to collect open drafts:', error);
-    }
-  }
-
-  /**
-   * Post the daily draft PR digest
-   */
-  private async postDraftDigest(): Promise<void> {
-    if (this.draftQueue.length === 0) return;
-
-    // Group by channel
-    const byChannel = new Map<string, GitHubSyncEvent[]>();
-    for (const event of this.draftQueue) {
-      const existing = byChannel.get(event.channelId) || [];
-      existing.push(event);
-      byChannel.set(event.channelId, existing);
-    }
-
-    const { EmbedBuilder } = await import('discord.js');
-
-    for (const [channelId, drafts] of byChannel) {
-      const channel = this.client.channels.cache.get(channelId);
-      if (!channel || !channel.isTextBased()) continue;
-
-      // Dedupe by PR number
-      const seen = new Set<number>();
-      const uniqueDrafts = drafts.filter((d) => {
-        if (seen.has(d.data.prNumber!)) return false;
-        seen.add(d.data.prNumber!);
-        return true;
-      });
-
-      const draftList = uniqueDrafts
-        .map((d) => `• [#${d.data.prNumber}](${d.data.prUrl}) **${d.data.prTitle}** — ${d.data.prAuthor}`)
-        .join('\n');
-
-      const draftPluralS = pluralS(uniqueDrafts.length);
-      const embed = new EmbedBuilder()
-        .setColor(0x6e7681)
-        .setTitle(`📝 ${uniqueDrafts.length} Draft PR${draftPluralS} In Progress`)
-        .setDescription(draftList)
-        .setFooter({ text: 'Daily draft digest — these PRs are being worked on' })
-        .setTimestamp();
-
-      try {
-        await (channel as any).send({ embeds: [embed] });
-        console.log(`📝 Posted draft digest: ${uniqueDrafts.length} drafts`);
-      } catch (error) {
-        logger.error('Failed to post draft digest:', error);
-      }
-    }
-
-    // Refresh the queue (don't clear — re-collect tomorrow)
-    this.draftQueue = [];
-    // Re-collect open drafts for tomorrow's digest
-    await this.collectOpenDrafts();
   }
 
   /**
@@ -298,11 +141,6 @@ export class GitHubSyncService {
    */
   async stop(timeoutMs = SHUTDOWN_FLUSH_TIMEOUT_MS): Promise<void> {
     this.poller?.stop();
-    // Never cleared before (2026-10-31): a re-init left the old instance's digest timer running.
-    if (this.draftDigestTimer) {
-      clearInterval(this.draftDigestTimer);
-      this.draftDigestTimer = null;
-    }
 
     // Post what's still sitting in a batch window, and wait for the sends (2026-10-31). Nothing
     // called this on shutdown, and the cursors had already moved past these events, so every
@@ -343,13 +181,9 @@ export class GitHubSyncService {
     const processed = await this.processor.processEvent(event);
 
     if (!processed.shouldPost) {
-      // Queue draft PRs for daily digest instead of dropping them
-      if (processed.skipReason === 'draft_digest') {
-        this.draftQueue.push(event);
-        console.log(`📝 Draft PR queued for digest: #${event.data.prNumber} ${event.data.prTitle}`);
-      } else {
-        logger.debug(`Event filtered: ${processed.skipReason}`);
-      }
+      // Drafts included: they're listed in the studio digest's "drafts" section, which posts
+      // only when something changed. The separate daily draft digest was removed 2026-11-30.
+      logger.debug(`Event filtered: ${processed.skipReason}`);
       return;
     }
 

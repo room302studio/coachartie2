@@ -94,7 +94,7 @@ function extractLabelName(label: any): string {
   return label.name;
 }
 
-interface RepoDigest {
+export interface RepoDigest {
   repo: string;
   channelId: string;
   guildId: string;
@@ -106,6 +106,48 @@ interface RepoDigest {
   openIssues: { total: number; unassigned: number; recent: Array<{ number: number; title: string; author: string; labels: string[] }> };
   /** Search API totals; absent when the searches failed. */
   needsHuman?: NeedsHumanCounts;
+}
+
+function repoName(fullRepo: string): string {
+  const [, repo] = fullRepo.split('/');
+  return repo || fullRepo;
+}
+
+function fingerprintKey(digest: Pick<RepoDigest, 'repo' | 'channelId'>): string {
+  return `studio_digest_fingerprint:${digest.repo}:${digest.channelId}`;
+}
+
+/** Number + title: a renamed PR or issue reads differently on the card, so it's a change. */
+function numbers(items: Array<{ number: number; title?: string }>): Array<[number, string]> {
+  return items.map((i): [number, string] => [i.number, i.title ?? '']).sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * What the card says, minus what drifts by itself: PR ages and idle-day counts tick up every
+ * morning without anything happening, so they're left out. Same fingerprint = same card.
+ */
+export function digestFingerprint(digest: Omit<RepoDigest, 'channelId' | 'guildId'>): string {
+  return JSON.stringify({
+    merged: numbers(digest.recentMerges),
+    commits: digest.recentCommits.map((c) => c.sha).sort(),
+    review: digest.prsNeedingReview.map((p) => [p.number, p.title, [...p.reviewers].sort()]).sort(),
+    stale: numbers(digest.stalePrs),
+    drafts: numbers(digest.draftPrs),
+    issues: [digest.openIssues.total, digest.openIssues.unassigned],
+    newIssues: numbers(digest.openIssues.recent),
+    needsHuman: digest.needsHuman ?? null,
+  });
+}
+
+const NO_CHANGE_MAX_CHARS = 1900; // Discord's message limit is 2000
+
+export function noChangeLine(repos: string[]): string {
+  const head = 'No change since the last update: ';
+  let line = `${head}${repos.join(', ')}`;
+  for (let shown = repos.length - 1; line.length > NO_CHANGE_MAX_CHARS && shown > 0; shown--) {
+    line = `${head}${repos.slice(0, shown).join(', ')} +${repos.length - shown} more`;
+  }
+  return line;
 }
 
 interface NeedsHumanCounts {
@@ -223,18 +265,43 @@ class GitHubStudioManager {
     await this.postMorningDigest();
   }
 
+  /**
+   * A repo whose digest matches its last one gets no card (EJ 2026-11-30, "he has been
+   * spamming daily updates"; "no change from last update should be more of an option"). The
+   * unchanged repos in a channel share one short line instead of each reposting the same card.
+   */
   async postMorningDigest(): Promise<void> {
     const db = getDb();
     const watches = await db.select().from(githubRepoWatches);
+    const unchangedByChannel = new Map<string, string[]>();
 
     for (const watch of watches) {
       try {
         const digest = await this.buildDigest(watch);
-        if (digest) {
-          await this.postDigestToChannel(digest);
+        if (!digest) continue;
+        const key = fingerprintKey(digest);
+        const fingerprint = digestFingerprint(digest);
+        if (readState(key) === fingerprint) {
+          const names = unchangedByChannel.get(digest.channelId) ?? [];
+          names.push(repoName(digest.repo));
+          unchangedByChannel.set(digest.channelId, names);
+          continue;
+        }
+        if (await this.postDigestToChannel(digest)) {
+          writeState(key, fingerprint);
         }
       } catch (error) {
         logger.error(`Studio manager error for ${watch.repo}:`, error);
+      }
+    }
+
+    for (const [channelId, repos] of unchangedByChannel) {
+      const channel = this.client.channels.cache.get(channelId);
+      if (!channel || !channel.isTextBased()) continue;
+      try {
+        await (channel as any).send({ content: noChangeLine(repos), allowedMentions: { parse: [] } });
+      } catch (error) {
+        logger.error('Failed to post no-change line:', error);
       }
     }
   }
@@ -382,9 +449,10 @@ class GitHubStudioManager {
     return null;
   }
 
-  private async postDigestToChannel(digest: RepoDigest): Promise<void> {
+  /** True when the card went out. */
+  private async postDigestToChannel(digest: RepoDigest): Promise<boolean> {
     const channel = this.client.channels.cache.get(digest.channelId);
-    if (!channel || !channel.isTextBased()) return;
+    if (!channel || !channel.isTextBased()) return false;
 
     const db = getDb();
 
@@ -519,8 +587,10 @@ class GitHubStudioManager {
     try {
       await (channel as any).send({ embeds: [embed] });
       logger.info(`Posted studio manager digest for ${digest.repo}`);
+      return true;
     } catch (error) {
       logger.error(`Failed to post studio manager digest:`, error);
+      return false;
     }
   }
 }

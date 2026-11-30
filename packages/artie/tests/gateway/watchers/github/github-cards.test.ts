@@ -16,7 +16,7 @@ import {
 } from '../../../../src/gateway/watchers/github/cards.js';
 import type { GitHubEventType, GitHubSyncEvent } from '../../../../src/gateway/watchers/github/poller.js';
 import type { ProcessedEvent } from '../../../../src/gateway/watchers/github/event-batcher.js';
-import { capped, digestTitle, shortTitle } from '../../../../src/gateway/watchers/github/studio-digest.js';
+import { capped, digestFingerprint, digestTitle, noChangeLine, shortTitle } from '../../../../src/gateway/watchers/github/studio-digest.js';
 import { extractIssueRefs, calloutEmbed } from '../../../../src/gateway/voice/scribe-issue-callouts.js';
 
 const REPO = 'Subway-Builder/metro-maker4';
@@ -186,6 +186,31 @@ describe('dense standup digest', () => {
 
   it('shortens long titles with an ellipsis', () => {
     expect(shortTitle('x'.repeat(100))).toHaveLength(72);
+  });
+
+  it('sees a quiet day as unchanged, and real activity as a change', () => {
+    const base = {
+      repo: REPO,
+      prsNeedingReview: [{ number: 7, title: 't', url: 'u', author: 'a', age: 30, reviewers: ['b'] }],
+      stalePrs: [{ number: 3, title: 't', url: 'u', author: 'a', daysSinceUpdate: 9 }],
+      draftPrs: [{ number: 5, title: 't', url: 'u', author: 'a' }],
+      recentMerges: [],
+      recentCommits: [],
+      openIssues: { total: 35, unassigned: 4, recent: [] },
+    };
+    const before = digestFingerprint(base);
+    // A day later nothing happened: only ages tick up.
+    const aged = {
+      ...base,
+      prsNeedingReview: [{ ...base.prsNeedingReview[0], age: 54 }],
+      stalePrs: [{ ...base.stalePrs[0], daysSinceUpdate: 10 }],
+    };
+    expect(digestFingerprint(aged)).toBe(before);
+    expect(digestFingerprint({ ...base, draftPrs: [...base.draftPrs, { number: 6, title: 't', url: 'u', author: 'a' }] })).not.toBe(before);
+    expect(digestFingerprint({ ...base, openIssues: { ...base.openIssues, total: 36 } })).not.toBe(before);
+    expect(digestFingerprint({ ...base, draftPrs: [{ ...base.draftPrs[0], title: 'renamed' }] })).not.toBe(before);
+    expect(noChangeLine(['issuebuilder', 'room302studio'])).toBe('No change since the last update: issuebuilder, room302studio');
+    expect(noChangeLine(Array.from({ length: 40 }, (_, i) => `repo-${i}-${'x'.repeat(60)}`)).length).toBeLessThanOrEqual(1900);
   });
 });
 
