@@ -20,9 +20,44 @@ function getSupabase(): SupabaseClient {
   return supabase;
 }
 
-// Select fields (exclude heavy embedding fields)
+// Select fields (exclude heavy embedding fields). concept_tags is retired (2026-11-30).
 const SELECT_FIELDS =
-  'scrap_id,id,created_at,source,type,content,url,title,tags,concept_tags,summary,relationships,location,content_type,shared';
+  'scrap_id,id,created_at,source,type,content,url,title,tags,summary,relationships,location,content_type,shared';
+
+/**
+ * Only what ejfox.com shows publicly: shared rows, never `!hide` rows or `__` sentinels.
+ * The anon key can read private rows (no RLS on scraps), so every query filters here.
+ */
+function isPublicScrap(scrap: { shared?: boolean; tags?: unknown; scrap_id?: string }): boolean {
+  if (scrap.shared !== true) return false;
+  if (String(scrap.scrap_id || '').startsWith('__')) return false;
+  if (Array.isArray(scrap.tags) && scrap.tags.includes('!hide')) return false;
+  return true;
+}
+
+/** Tags fit to say out loud: control tags (`!tobuy`, `!hide`) stay private. */
+function publicTags(tags: unknown): string[] {
+  if (!Array.isArray(tags)) return [];
+  return tags.filter((t) => typeof t === 'string' && !t.startsWith('!'));
+}
+
+/** website2 serves /scraps/<uuid id>; /scrapbook/<scrap_id> was a dead link. */
+function permalink(scrap: { id: string }): string {
+  return `https://ejfox.com/scraps/${scrap.id}`;
+}
+
+/** Relationship ends are {name, type} objects since the 2026 enrichment; older rows had strings. */
+function relName(end: unknown): string {
+  if (typeof end === 'string') return end;
+  if (end && typeof end === 'object' && typeof (end as { name?: unknown }).name === 'string') {
+    return (end as { name: string }).name;
+  }
+  return '';
+}
+
+function relType(rel: { type?: string; relationship?: string }): string {
+  return rel.type || rel.relationship || 'RELATED_TO';
+}
 
 interface Scrap {
   scrap_id: string;
@@ -34,9 +69,8 @@ interface Scrap {
   url: string;
   title: string;
   tags: string[];
-  concept_tags: string[];
   summary: string;
-  relationships: Array<{ source: string; target: string; relationship: string }>;
+  relationships: Array<{ source: unknown; target: unknown; type?: string; relationship?: string }>;
   location: string;
   content_type: string;
   shared: boolean;
@@ -75,8 +109,8 @@ function formatScrap(scrap: Scrap): string {
   }
 
   // Tags
-  if (scrap.tags?.length > 0) {
-    parts.push(`\n  Tags: ${scrap.tags.slice(0, 5).join(', ')}`);
+  if (publicTags(scrap.tags).length > 0) {
+    parts.push(`\n  Tags: ${publicTags(scrap.tags).slice(0, 5).join(', ')}`);
   }
 
   // Summary (truncated)
@@ -91,7 +125,7 @@ function formatScrap(scrap: Scrap): string {
   }
 
   // Public URL
-  parts.push(`\n  View: https://ejfox.com/scrapbook/${scrap.scrap_id || scrap.id}`);
+  parts.push(`\n  View: ${permalink(scrap)}`);
 
   return parts.join(' ');
 }
@@ -104,6 +138,7 @@ async function searchScraps(query: string, limit: number = 10): Promise<string> 
   const { data, error } = await client
     .from('scraps')
     .select(SELECT_FIELDS)
+    .eq('shared', true)
     .or(
       `content.ilike.${searchPattern},summary.ilike.${searchPattern},title.ilike.${searchPattern}`
     )
@@ -114,12 +149,13 @@ async function searchScraps(query: string, limit: number = 10): Promise<string> 
     throw new Error(`Scrapbook search error: ${error.message}`);
   }
 
-  if (!data || data.length === 0) {
+  const rows = (data || []).filter(isPublicScrap);
+  if (rows.length === 0) {
     return `No scraps found matching "${query}"`;
   }
 
-  const results = data.map((scrap: Scrap, i: number) => `${i + 1}. ${formatScrap(scrap)}`);
-  return `Found ${data.length} scraps matching "${query}":\n\n${results.join('\n\n')}`;
+  const results = rows.map((scrap: Scrap, i: number) => `${i + 1}. ${formatScrap(scrap)}`);
+  return `Found ${rows.length} scraps matching "${query}":\n\n${results.join('\n\n')}`;
 }
 
 async function getRecentScraps(limit: number = 10, source?: string): Promise<string> {
@@ -128,6 +164,7 @@ async function getRecentScraps(limit: number = 10, source?: string): Promise<str
   let queryBuilder = client
     .from('scraps')
     .select(SELECT_FIELDS)
+    .eq('shared', true)
     .order('created_at', { ascending: false })
     .limit(limit);
 
@@ -141,30 +178,37 @@ async function getRecentScraps(limit: number = 10, source?: string): Promise<str
     throw new Error(`Scrapbook fetch error: ${error.message}`);
   }
 
-  if (!data || data.length === 0) {
+  const rows = (data || []).filter(isPublicScrap);
+  if (rows.length === 0) {
     return 'No recent scraps found';
   }
 
-  const results = data.map((scrap: Scrap, i: number) => `${i + 1}. ${formatScrap(scrap)}`);
+  const results = rows.map((scrap: Scrap, i: number) => `${i + 1}. ${formatScrap(scrap)}`);
   let sourceStr: string;
   if (source) {
     sourceStr = ` from ${source}`;
   } else {
     sourceStr = '';
   }
-  return `${data.length} most recent scraps${sourceStr}:\n\n${results.join('\n\n')}`;
+  return `${rows.length} most recent scraps${sourceStr}:\n\n${results.join('\n\n')}`;
 }
 
 async function getScrapById(scrapId: string): Promise<string> {
   const client = getSupabase();
 
-  const { data, error } = await client.from('scraps').select('*').eq('scrap_id', scrapId).single();
+  const { data, error } = await client
+    .from('scraps')
+    .select(SELECT_FIELDS)
+    .eq('shared', true)
+    .or(`scrap_id.eq.${scrapId},id.eq.${scrapId}`)
+    .limit(1)
+    .maybeSingle();
 
   if (error) {
     throw new Error(`Scrapbook fetch error: ${error.message}`);
   }
 
-  if (!data) {
+  if (!data || !isPublicScrap(data)) {
     return `No scrap found with ID: ${scrapId}`;
   }
 
@@ -194,25 +238,21 @@ async function getScrapById(scrapId: string): Promise<string> {
     parts.push(`\nSummary:\n${data.summary}`);
   }
 
-  if (data.tags?.length > 0) {
-    parts.push(`\nTags: ${data.tags.join(', ')}`);
-  }
-
-  if (data.concept_tags?.length > 0) {
-    parts.push(`Concept Tags: ${data.concept_tags.join(', ')}`);
+  if (publicTags(data.tags).length > 0) {
+    parts.push(`\nTags: ${publicTags(data.tags).join(', ')}`);
   }
 
   if (data.relationships?.length > 0) {
     const rels = data.relationships
       .slice(0, 10)
       .map(
-        (r: { source: string; target: string; relationship: string }) =>
-          `  ${r.source} ${r.relationship} ${r.target}`
+        (r: { source: unknown; target: unknown; type?: string; relationship?: string }) =>
+          `  ${relName(r.source)} ${relType(r)} ${relName(r.target)}`
       );
     parts.push(`\nRelationships:\n${rels.join('\n')}`);
   }
 
-  parts.push(`\nPublic URL: https://ejfox.com/scrapbook/${data.scrap_id || data.id}`);
+  parts.push(`\nPublic URL: ${permalink(data)}`);
 
   return parts.join('\n');
 }
@@ -224,6 +264,7 @@ async function queryByEntity(entityName: string, limit: number = 20): Promise<st
   const { data, error } = await client
     .from('scraps')
     .select(SELECT_FIELDS)
+    .eq('shared', true)
     .not('relationships', 'is', null);
 
   if (error) {
@@ -237,16 +278,12 @@ async function queryByEntity(entityName: string, limit: number = 20): Promise<st
   // Filter scraps that mention the entity
   const normalizedQuery = entityName.toLowerCase().trim();
 
-  const matchingScraps = data.filter((scrap: Scrap) => {
+  const matchingScraps = data.filter(isPublicScrap).filter((scrap: Scrap) => {
     if (!scrap.relationships || !Array.isArray(scrap.relationships)) return false;
 
     return scrap.relationships.some((rel) => {
-      const source = String(rel.source || '')
-        .toLowerCase()
-        .trim();
-      const target = String(rel.target || '')
-        .toLowerCase()
-        .trim();
+      const source = relName(rel.source).toLowerCase().trim();
+      const target = relName(rel.target).toLowerCase().trim();
 
       return source.includes(normalizedQuery) || target.includes(normalizedQuery);
     });
@@ -261,20 +298,19 @@ async function queryByEntity(entityName: string, limit: number = 20): Promise<st
 
   matchingScraps.forEach((scrap: Scrap) => {
     scrap.relationships?.forEach((rel) => {
-      const source = String(rel.source || '').toLowerCase();
-      const _target = String(rel.target || '').toLowerCase();
+      const source = relName(rel.source).toLowerCase();
       const isSource = source.includes(normalizedQuery);
       let connectedEntity: string;
       if (isSource) {
-        connectedEntity = rel.target;
+        connectedEntity = relName(rel.target);
       } else {
-        connectedEntity = rel.source;
+        connectedEntity = relName(rel.source);
       }
 
       if (connectedEntity) {
         const key = connectedEntity;
         if (!connections[key]) {
-          connections[key] = { count: 0, relationship: rel.relationship || 'RELATED_TO' };
+          connections[key] = { count: 0, relationship: relType(rel) };
         }
         connections[key].count++;
       }
