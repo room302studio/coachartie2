@@ -17,5 +17,3 @@ _Artie's observations and notes about this community_
 ## Notes
 
 <!-- Ongoing observations -->
-
-- [2025-12-31] Claude tested the persistence feature on Dec 31 2024
