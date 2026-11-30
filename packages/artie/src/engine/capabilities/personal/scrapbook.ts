@@ -22,23 +22,37 @@ function getSupabase(): SupabaseClient {
 
 // Select fields (exclude heavy embedding fields). concept_tags is retired (2026-11-30).
 const SELECT_FIELDS =
-  'scrap_id,id,created_at,source,type,content,url,title,tags,summary,relationships,location,content_type,shared';
+  'scrap_id,id,created_at,source,type,content,url,title,tags,summary,relationships,location,content_type,shared,metadata';
 
 /**
  * Only what ejfox.com shows publicly: shared rows, never `!hide` rows or `__` sentinels.
  * The anon key can read private rows (no RLS on scraps), so every query filters here.
  */
-function isPublicScrap(scrap: { shared?: boolean; tags?: unknown; scrap_id?: string }): boolean {
+function tagList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((t): t is string => typeof t === 'string');
+  if (typeof value === 'string') return value.split(/[\s,]+/).filter(Boolean);
+  return [];
+}
+
+function isPublicScrap(scrap: {
+  shared?: boolean;
+  tags?: unknown;
+  scrap_id?: string;
+  metadata?: { control_tags?: unknown } | null;
+}): boolean {
   if (scrap.shared !== true) return false;
   if (String(scrap.scrap_id || '').startsWith('__')) return false;
-  if (Array.isArray(scrap.tags) && scrap.tags.includes('!hide')) return false;
+  // Pinboard ingest keeps `!hide` in metadata.control_tags, older rows in tags.
+  if (tagList(scrap.tags).includes('!hide')) return false;
+  if (tagList(scrap.metadata?.control_tags).includes('!hide')) return false;
   return true;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Tags fit to say out loud: control tags (`!tobuy`, `!hide`) stay private. */
 function publicTags(tags: unknown): string[] {
-  if (!Array.isArray(tags)) return [];
-  return tags.filter((t) => typeof t === 'string' && !t.startsWith('!'));
+  return tagList(tags).filter((t) => !t.startsWith('!'));
 }
 
 /** website2 serves /scraps/<uuid id>; /scrapbook/<scrap_id> was a dead link. */
@@ -196,13 +210,14 @@ async function getRecentScraps(limit: number = 10, source?: string): Promise<str
 async function getScrapById(scrapId: string): Promise<string> {
   const client = getSupabase();
 
-  const { data, error } = await client
-    .from('scraps')
-    .select(SELECT_FIELDS)
-    .eq('shared', true)
-    .or(`scrap_id.eq.${scrapId},id.eq.${scrapId}`)
-    .limit(1)
-    .maybeSingle();
+  // id is a uuid column: comparing a pinboard-<hash> scrap_id against it is a query error.
+  let lookup = client.from('scraps').select(SELECT_FIELDS).eq('shared', true);
+  if (UUID_RE.test(scrapId)) {
+    lookup = lookup.or(`scrap_id.eq.${scrapId},id.eq.${scrapId}`);
+  } else {
+    lookup = lookup.eq('scrap_id', scrapId);
+  }
+  const { data, error } = await lookup.limit(1).maybeSingle();
 
   if (error) {
     throw new Error(`Scrapbook fetch error: ${error.message}`);
@@ -299,7 +314,10 @@ async function queryByEntity(entityName: string, limit: number = 20): Promise<st
   matchingScraps.forEach((scrap: Scrap) => {
     scrap.relationships?.forEach((rel) => {
       const source = relName(rel.source).toLowerCase();
+      const target = relName(rel.target).toLowerCase();
       const isSource = source.includes(normalizedQuery);
+      // Only relationships that involve the entity; others on the same scrap are not connections.
+      if (!isSource && !target.includes(normalizedQuery)) return;
       let connectedEntity: string;
       if (isSource) {
         connectedEntity = relName(rel.target);
@@ -344,27 +362,29 @@ async function queryByEntity(entityName: string, limit: number = 20): Promise<st
 async function getStats(): Promise<string> {
   const client = getSupabase();
 
-  // Get total count
+  // Public rows only (shared, no sentinels); head counts, so no row data and no 1000-row cap.
   const { count, error: countError } = await client
     .from('scraps')
-    .select('*', { count: 'exact', head: true });
+    .select('id', { count: 'exact', head: true })
+    .eq('shared', true)
+    .not('scrap_id', 'like', '\\_\\_%');
 
   if (countError) {
     throw new Error(`Scrapbook stats error: ${countError.message}`);
   }
 
-  // Get source breakdown
-  const { data: sources, error: sourceError } = await client.from('scraps').select('source');
-
-  if (sourceError) {
-    throw new Error(`Scrapbook stats error: ${sourceError.message}`);
-  }
-
   const sourceCounts: Record<string, number> = {};
-  sources?.forEach((s: { source: string }) => {
-    const src = s.source || 'unknown';
-    sourceCounts[src] = (sourceCounts[src] || 0) + 1;
-  });
+  for (const src of ['pinboard', 'arena', 'github', 'mastodon']) {
+    const { count: n, error: sourceError } = await client
+      .from('scraps')
+      .select('id', { count: 'exact', head: true })
+      .eq('shared', true)
+      .eq('source', src);
+    if (sourceError) {
+      throw new Error(`Scrapbook stats error: ${sourceError.message}`);
+    }
+    if (n) sourceCounts[src] = n;
+  }
 
   const sortedSources = Object.entries(sourceCounts)
     .sort((a, b) => b[1] - a[1])
