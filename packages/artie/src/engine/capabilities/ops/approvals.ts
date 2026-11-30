@@ -70,7 +70,7 @@ async function notifyRequester(pending: PendingAction, outcome: Outcome): Promis
       await gateway.sendChannelMessage(notice.channelId, { content: notice.text });
       return;
     }
-    await gateway.sendDm({ userId: notice.userId, message: notice.text });
+    await gateway.sendDm({ userId: notice.userId, message: notice.text, source: 'coach-artie', kind: 'approvals' });
   } catch (error) {
     logger.warn(`⏸️ Couldn't tell ${notice.userId} about #${pending.id} (${outcome}): ${error}`);
   }

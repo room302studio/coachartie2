@@ -88,6 +88,9 @@ export async function sendDm(body: {
   message?: string;
   fileBase64?: string;
   fileName?: string;
+  /** Who composed this DM; printed as the `-# source · kind` signature. */
+  source?: string;
+  kind?: string;
 }): Promise<ApiResult> {
   const c = client();
   return (await proxy()).sendDm(c, wire(body));

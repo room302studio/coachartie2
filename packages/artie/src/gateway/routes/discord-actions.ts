@@ -358,13 +358,49 @@ export async function setNickname(discordClient: Client, params: Record<string, 
   }
 }
 
+const DISCORD_MAX = 2000;
+
+/** One line, no markdown/mention characters, short. Empty in -> '' out. */
+function cleanLabel(s: unknown, max: number): string {
+  return String(s ?? '').replace(/[^\w .:/+-]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+/**
+ * Sign an outgoing service DM with its origin as a Discord subtext line:
+ *   <content>
+ *
+ *   -# anomalywatch · digest
+ * `source` is who composed it, `kind` is optional (slot, digest, card ...). A missing source
+ * is signed `unlabeled` (and logged) so unsigned senders show up instead of hiding.
+ * Content is trimmed, never the signature, so the result always fits Discord's 2000 chars.
+ * Idempotent: a message that already ends in a `-# ` line is returned untouched.
+ */
+export function signDm(content: string, source?: unknown, kind?: unknown): string {
+  if (/(^|\n)-# [^\n]*$/.test(content)) {
+    return content;
+  }
+  const src = cleanLabel(source, 40) || 'unlabeled';
+  const k = cleanLabel(kind, 40);
+  const sig = `-# ${src}${k ? ` · ${k}` : ''}`;
+  // Subtext only renders at line start outside a code fence: close an open fence first.
+  // Truncate first, then check fences on what's kept: a cut can drop a closing fence (Codex review 2026-11-30).
+  let body = content;
+  const budget = DISCORD_MAX - sig.length - 2 - 4; // 4 = room for a closing '\n```'
+  if (body.length > budget) {
+    body = body.slice(0, budget - 1).trimEnd() + '…';
+  }
+  const fence = (body.match(/```/g) || []).length % 2 === 1 ? '\n```' : '';
+  return body ? `${body}${fence}\n\n${sig}` : sig;
+}
+
 /**
  * POST /api/dm's body, after the route's Bearer check. In-process callers (gateway/api.ts
  * sendDm: the scheduler's morning briefing) are this process and skip that check.
+ * Body: { userId, message?, fileBase64?, fileName?, source?, kind? }; source/kind sign the message.
  */
 export async function sendDm(discordClient: Client, body: any): Promise<ApiResult> {
   try {
-    const { userId, message, fileBase64, fileName } = body;
+    const { userId, message, fileBase64, fileName, source, kind } = body;
 
     if (!userId) {
       return reply(400, {
@@ -394,9 +430,11 @@ export async function sendDm(discordClient: Client, body: any): Promise<ApiResul
     // Build message options
     const messageOptions: { content?: string; files?: AttachmentBuilder[] } = {};
 
-    if (message) {
-      messageOptions.content = message;
+    if (!source) {
+      logger.warn(`📨 API: DM to ${userId} has no source; signing it "unlabeled"`);
     }
+    // Always signed, including file-only DMs (the signature is the content then).
+    messageOptions.content = signDm(message ? String(message) : '', source, kind);
 
     if (fileBase64 && fileName) {
       const buffer = Buffer.from(fileBase64, 'base64');
@@ -620,7 +658,7 @@ export async function addReaction(discordClient: Client, params: Record<string, 
 
 export async function sendPresenceCheckIn(discordClient: Client, body: any): Promise<ApiResult> {
   try {
-    const { message } = body;
+    const { message, source, kind } = body;
 
     if (!message) {
       return reply(400, {
@@ -641,7 +679,7 @@ export async function sendPresenceCheckIn(discordClient: Client, body: any): Pro
     }
 
     // Send the DM
-    const sentMessage = await user.send(message);
+    const sentMessage = await user.send(signDm(String(message), source || 'presence', kind || 'check-in'));
     const presenceId = `presence-${Date.now()}`;
 
     // Track for response matching

@@ -772,7 +772,7 @@ export class SchedulerService {
       if (channel === 'discord' || channel === 'both') {
         try {
           const resp = await withTimeout(
-            gateway.sendDm({ userId: userId as string, message: briefing }),
+            gateway.sendDm({ userId: userId as string, message: briefing, source: 'coach-artie', kind: 'morning-briefing' }),
             15000
           );
           if (gateway.isOk(resp)) {

@@ -302,7 +302,8 @@ describe('gateway HTTP contracts (:47321)', () => {
     expect(r.status).toBe(200);
     expect(keys(r.body)).toEqual(['messageId', 'success', 'userId', 'userTag']);
     expect(r.body).toMatchObject({ success: true, userId: '123456789012345678' });
-    expect(sent.at(-1)?.options).toMatchObject({ content: 'morning brief' });
+    // the gateway signs every DM; an unsourced one is signed `unlabeled`
+    expect(sent.at(-1)?.options.content).toBe('morning brief\n\n-# unlabeled');
   });
 
   it('GET /api/presence/inbox is 200 {success, count, messages}', async () => {
