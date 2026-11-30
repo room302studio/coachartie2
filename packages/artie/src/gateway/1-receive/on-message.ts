@@ -67,7 +67,7 @@ import { handleQuizAnswer } from '../commands/quiz/command.js';
 import { existsSync, unlinkSync } from 'fs';
 import { createHash } from 'crypto';
 import { looksLikeGithubActivity } from './github-signals.js';
-import { mentionsUser, replaceMention } from '../../shared/mentions.js';
+import { mentionsArtie, replaceMention, stripArtieMention } from '../../shared/mentions.js';
 import {
   BurstScheduler,
   burstDebounceMs,
@@ -464,7 +464,7 @@ async function detectResponseConditions(turn: Turn): Promise<StepResult> {
 
   // A direct @Artie in the text. @everyone/@here and role mentions alone don't count, and
   // don't cancel a real @Artie next to them (shared/mentions.ts).
-  const isDirectBotMention = mentionsUser(message.content, client.user!.id);
+  const isDirectBotMention = mentionsArtie(message, client.user!.id);
 
   // A Discord reply to one of Artie's messages addresses him even without a ping (#88).
   const repliedToBot = !isDirectBotMention && (await isReplyToBot(message, client.user!.id));
@@ -643,7 +643,7 @@ function emptyMention({ message, client, shortId, shouldRespond, responseConditi
   // an empty message, which 400s at the capabilities API ("Message is required") and wastes
   // retries. (Pile-on spammers ping with no content.) DMs/attachments are exempt.
   if (shouldRespond && !responseConditions.isDM && message.attachments.size === 0) {
-    const strippedForEmptyCheck = replaceMention(message.content, client.user!.id, '').trim();
+    const strippedForEmptyCheck = stripArtieMention(message, client.user!.id).trim();
     if (!strippedForEmptyCheck) {
       logger.info(`🚫 Empty mention (no text/attachments) — skipping to avoid 400 [${shortId}]`);
       return 'stop';
@@ -723,7 +723,7 @@ async function respondOrObserve(turn: Turn): Promise<StepResult> {
     const fullMessage = message.content;
     // Remove @bot mentions (both forms). Not message.cleanContent: it would put "@Coach Artie"
     // into every mention-only turn and rewrite #channel / @role mentions too.
-    let cleanMessage = replaceMention(message.content, client.user!.id, '').trim();
+    let cleanMessage = stripArtieMention(message, client.user!.id).trim();
     // Resolve remaining <@id> mentions to readable @names so the LLM knows who
     // is being talked about (raw IDs were causing Artie to confuse people)
     for (const [id, user] of message.mentions.users) {

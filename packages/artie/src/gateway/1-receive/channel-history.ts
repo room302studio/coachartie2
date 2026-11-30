@@ -2,6 +2,7 @@ import { ChannelType } from 'discord.js';
 import type { Message, Collection } from 'discord.js';
 import Chance from 'chance';
 import { logger } from '../../shared/logger.js';
+import { mentionsArtie } from '../../shared/mentions.js';
 import { isBlockedUser } from '../../shared/blocklist.js';
 import { isStaffRole } from '../../shared/staff-role.js';
 import { violatesOutputSafety } from '../4-reply/output-safety.js';
@@ -137,7 +138,7 @@ export function resolveAddressing(
   // Artie, with no mention of Artie anywhere in the same line.
   let mentionsBot: boolean;
   if (botId) {
-    mentionsBot = msg.mentions.has(botId);
+    mentionsBot = msg.mentions.has(botId) || mentionsArtie(msg, botId);
   } else {
     mentionsBot = false;
   }

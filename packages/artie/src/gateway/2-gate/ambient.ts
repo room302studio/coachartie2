@@ -8,6 +8,7 @@ import type { Client, Message } from 'discord.js';
 import { resolveModelSpec, isAutoRouted, autoReasoningFor } from '../../shared/model-spec.js';
 import { estimateTokens } from '../../shared/async.js';
 import { logger } from '../../shared/logger.js';
+import { mentionsArtie } from '../../shared/mentions.js';
 import { parseModelJson } from '../../shared/model-json.js';
 import { getSyncDb } from '../../shared/db/client.js';
 import { getKillSwitchPath, isGenerationMuted } from '../../shared/kill-switch.js';
@@ -446,7 +447,7 @@ export async function checkProactiveAnswer(
       logger.info(
         `🚫 Proactive answer skipped - channel #${channelName} not in whitelist [${shortId}]`
       );
-    } else if (message.reference && !message.mentions.has(client.user?.id || '')) {
+    } else if (message.reference && !mentionsArtie(message, client.user?.id)) {
       // Check: Don't interrupt user-to-user conversations
       // If this is a reply to another message and doesn't mention us, skip proactive answering
       // We still observe and learn from these conversations, but don't butt in

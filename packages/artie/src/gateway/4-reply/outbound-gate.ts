@@ -17,6 +17,7 @@
 
 import { GuildMember, Message } from 'discord.js';
 import { logger } from '../../shared/logger.js';
+import { mentionsArtie } from '../../shared/mentions.js';
 import { getChannelPersona } from '../../shared/config/guilds.js';
 import { isStaffRole } from '../../shared/staff-role.js';
 
@@ -82,7 +83,8 @@ export function checkOutbound(
     const mentionedReply =
       action === 'reply' &&
       !!message.client.user &&
-      message.mentions.users.has(message.client.user.id);
+      (message.mentions.users.has(message.client.user.id) ||
+        mentionsArtie(message, message.client.user.id));
     if (!isCoachArtiePlace && !mentionedReply) {
       return deny(action, message, `#${chName} is not a coach-artie place in Subway Builder`);
     }
