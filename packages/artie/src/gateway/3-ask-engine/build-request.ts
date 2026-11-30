@@ -170,7 +170,7 @@ export async function handleMessageAsIntent(
 
     // How many channels Artie can talk in here (count only; names come from discord-channels).
     if (message.guild) {
-      channelInfo.sendableChannelCount = sendableChannels(message.guild).total;
+      channelInfo.sendableChannelCount = sendableChannels(message.guild, message.channelId).total;
     }
 
     let memberRoleNames: string[];

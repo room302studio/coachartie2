@@ -25,7 +25,9 @@ export async function channelsHandler(params: Record<string, unknown>, context?:
   if (action === 'list_channels') {
     // The server comes from the turn, never from params.
     try {
-      return JSON.stringify((await gateway.listSendableChannels(guildId)).body);
+      return JSON.stringify(
+        (await gateway.listSendableChannels(guildId, optionalString(context?.channelId))).body
+      );
     } catch (error) {
       logger.error('[discord-channels] list failed:', error);
       return JSON.stringify({ success: false, error: 'listing unavailable: discord may be down' });

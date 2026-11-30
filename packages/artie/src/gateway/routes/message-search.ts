@@ -458,23 +458,27 @@ const TEXT_CHANNEL_TYPES = new Set([0, 5]);
  * Names only, sorted, capped; `total` is the uncapped count. Threads are left out: they come and
  * go, and a thread under one of these is fine too. Cache only, no network.
  */
-export function sendableChannels(guild: any): { total: number; names: string[] } {
+export function sendableChannels(guild: any, fromChannelId: string | undefined): { total: number; names: string[] } {
   const me = guild?.members?.me;
   const names: string[] = [];
   if (!me) {
     return { total: 0, names };
   }
+  // Only channels everyone in this conversation can see, the same rule as search (Codex High):
+  // asked in a public channel, Artie must not name private ones.
+  const audienceOk = audienceCanRead(guild, fromChannelId);
   for (const ch of [...(guild.channels?.cache?.values?.() || [])] as any[]) {
     const isForum = THREAD_ONLY_TYPES.has(ch?.type);
     if (!ch || (!TEXT_CHANNEL_TYPES.has(ch.type) && !isForum)) {
       continue;
     }
     const mine = ch.permissionsFor?.(me);
-    if (!mine?.has('ViewChannel')) {
+    if (!mine?.has('ViewChannel') || !audienceOk(ch)) {
       continue;
     }
     if (isForum) {
-      if (mine.has('SendMessagesInThreads')) {
+      // Starting a post needs Send Messages, replying in one needs Send in Threads; either counts.
+      if (mine.has('SendMessagesInThreads') || mine.has('SendMessages')) {
         names.push(`${String(ch.name || ch.id)} (forum)`);
       }
     } else if (mine.has('SendMessages')) {
@@ -486,7 +490,11 @@ export function sendableChannels(guild: any): { total: number; names: string[] }
 }
 
 /** The discord-channels list_channels action: guild from the turn, never from the model. */
-export function listSendableChannels(discordClient: Client, guildId: string | null): { status: number; body: any } {
+export function listSendableChannels(
+  discordClient: Client,
+  guildId: string | null,
+  fromChannelId?: string
+): { status: number; body: any } {
   if (!guildId) {
     return { status: 400, body: { success: false, error: 'listing channels only works inside a server' } };
   }
@@ -494,12 +502,14 @@ export function listSendableChannels(discordClient: Client, guildId: string | nu
   if (!guild) {
     return { status: 404, body: { success: false, error: 'not in that server' } };
   }
-  const { total, names } = sendableChannels(guild);
+  const { total, names } = sendableChannels(guild, fromChannelId);
   return {
     status: 200,
     body: {
       success: true,
-      note: 'Channels in this server where you can View and Send (you answer when @mentioned). Names only.',
+      note:
+        'Channels in this server where you can View and Send (you answer when @mentioned), limited to ' +
+        'ones everyone in this conversation can see. Names only.',
       server: String(guild.name || guildId),
       total,
       shown: names.length,

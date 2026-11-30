@@ -314,10 +314,13 @@ export async function readChannelMessages(
 }
 
 /** Channels Artie can talk in on this server (the discord-channels list_channels action). */
-export async function listSendableChannels(guildId: TrustedGuildId | null): Promise<ApiResult> {
+export async function listSendableChannels(
+  guildId: TrustedGuildId | null,
+  fromChannelId?: string
+): Promise<ApiResult> {
   const c = client();
   const { listSendableChannels: list } = await import('./routes/message-search.js');
-  return list(c, guildId);
+  return list(c, guildId, fromChannelId);
 }
 
 export async function setNickname(guildId: string, body: { nickname?: string | null }): Promise<ApiResult> {

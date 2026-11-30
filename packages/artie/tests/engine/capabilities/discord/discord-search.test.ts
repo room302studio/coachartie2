@@ -559,8 +559,20 @@ describe('which reads taint the turn (EJ: "skip the taint", search too on 2026-1
 });
 
 describe('discord-channels list_channels (where Artie may answer)', () => {
-  const sendable = (id: string, name: string, type: number, can: string[]) => ({
-    id, name, type, permissionsFor: () => ({ has: (p: string) => can.includes(p) }),
+  // `artie` = what Artie may do there; `everyone` = what @everyone may do (the audience when the
+  // conversation channel is unknown).
+  const everyoneRole = { id: GUILD };
+  const sendable = (id: string, name: string, type: number, artie: string[], everyone = ['ViewChannel', 'ReadMessageHistory']) => ({
+    id, name, type,
+    permissionsFor: (who: any) => {
+      let can = artie;
+      if (who === everyoneRole) can = everyone;
+      return { has: (p: string) => can.includes(p) };
+    },
+  });
+  const guildWith = (channels: Map<string, any>) => ({
+    id: GUILD, name: 'Room 302', members: { me: { id: 'artie' } }, channels: { cache: channels },
+    roles: { everyone: everyoneRole, cache: new Map([[GUILD, everyoneRole]]) },
   });
 
   it('lists only channels he can View + Send in, sorted, forums marked, never threads', () => {
@@ -570,18 +582,27 @@ describe('discord-channels list_channels (where Artie may answer)', () => {
       ['3', sendable('3', 'ideas', 15, ['ViewChannel', 'SendMessagesInThreads'])],
       ['4', sendable('4', 'a-thread', 11, ['ViewChannel', 'SendMessages'])],
       ['5', sendable('5', 'general', 5, ['ViewChannel', 'SendMessages'])],
+      ['6', sendable('6', 'posts-only', 15, ['ViewChannel', 'SendMessages'])],
     ]);
-    const guild = { name: 'Room 302', members: { me: { id: 'artie' } }, channels: { cache: channels } };
-    const client: any = { guilds: { cache: new Map([[GUILD, guild]]) } };
+    const client: any = { guilds: { cache: new Map([[GUILD, guildWith(channels)]]) } };
     const r = listSendableChannels(client, GUILD);
-    expect(r.body.channels).toEqual(['general', 'ideas (forum)', 'robot-test']);
-    expect(r.body.total).toBe(3);
+    expect(r.body.channels).toEqual(['general', 'ideas (forum)', 'posts-only (forum)', 'robot-test']);
+    expect(r.body.total).toBe(4);
     expect(listSendableChannels(client, null).status).toBe(400);
   });
 
-  it('the tool uses the turn guild, ignoring a model-supplied one', async () => {
+  it('never names a channel the conversation audience cannot see', () => {
+    const channels = new Map<string, any>([
+      ['1', sendable('1', 'general', 0, ['ViewChannel', 'SendMessages'])],
+      ['2', sendable('2', 'leadership', 0, ['ViewChannel', 'SendMessages'], [])],
+    ]);
+    const client: any = { guilds: { cache: new Map([[GUILD, guildWith(channels)]]) } };
+    expect(listSendableChannels(client, GUILD).body.channels).toEqual(['general']);
+  });
+
+  it('the tool uses the turn guild and channel, ignoring a model-supplied guild', async () => {
     gatewayMock.listSendableChannels.mockResolvedValue({ status: 200, body: { success: true, channels: [] } });
     await channelsHandler({ action: 'list_channels', guildId: '999999999999999999' }, { guildId: testGuildId(GUILD), userId: testUserId(ASKER), channelId: testChannelId(PUBLIC) });
-    expect(gatewayMock.listSendableChannels).toHaveBeenCalledWith(GUILD);
+    expect(gatewayMock.listSendableChannels).toHaveBeenCalledWith(GUILD, PUBLIC);
   });
 });
