@@ -47,6 +47,7 @@ import {
   isGitHubIntegrationReady,
 } from '../watchers/github/issue-sync.js';
 import { checkOutbound } from '../4-reply/outbound-gate.js';
+import { handleBehaviorMessage, isBehaviorCandidate } from '../behaviors/runner.js';
 import { maybeAmbientReact, reactToBlockedUser } from '../4-reply/ambient-reactions.js';
 import {
   AMBIENT_RESPONSE_HOURLY_CAP,
@@ -111,6 +112,8 @@ interface Turn {
   readonly shortId: string;
   /** checkOutbound('reply') verdict: routing, not policy (every action re-checks the gate). */
   isCoachArtiePlace: boolean;
+  /** Forum behaviors: an un-pinged human message in a scope with a live behavior row. */
+  behaviorCandidate: boolean;
   /** The strike ended on this very message; the speak gate treats that as ambient. */
   strikeJustLifted: boolean;
   guildConfig: GuildConfig | null;
@@ -137,6 +140,7 @@ function startTurn(message: Message, client: Client): Turn {
     correlationId,
     shortId,
     isCoachArtiePlace: false,
+    behaviorCandidate: false,
     strikeJustLifted: false,
     guildConfig: null,
     responseConditions: {
@@ -308,9 +312,15 @@ async function isArtieEnemy(message: Message, client: Client): Promise<boolean> 
   return false;
 }
 
-function requireCoachArtiePlace({ message, shortId, isCoachArtiePlace }: Turn): StepResult {
+function behaviorCandidate(turn: Turn): StepResult {
+  // One sync store lookup; false with no behavior rows, so everything below is unchanged.
+  turn.behaviorCandidate = isBehaviorCandidate(turn.message, turn.client);
+}
+
+function requireCoachArtiePlace({ message, shortId, isCoachArtiePlace, behaviorCandidate }: Turn): StepResult {
   // EMERGENCY KILL SWITCH — checked per message, no restart required.
-  if (!isCoachArtiePlace) {
+  // Forum-behavior candidates pass: they stop right after the budget check (forumBehaviors).
+  if (!isCoachArtiePlace && !behaviorCandidate) {
     const _chName = (message.channel as any).name || '';
     logger.info(`Non-Coach-Artie channel #${_chName} - not responding [${shortId}]`);
     return 'stop';
@@ -332,7 +342,9 @@ function strikeMode(turn: Turn): StepResult {
     const _defends =
       /subway ?builder|this game|the game/i.test(message.content) &&
       /love|great|amazing|best|awesome|defend|incredible|\bfun\b|masterpiece|goated|peak|\brules\b|\bsick\b|fire|good game|\bgg\b|underrated|carries/i.test(message.content);
-    if (_defends) {
+    // Only a coach-artie place may lift the strike: a forum-behavior candidate in a forum is
+    // not one, so "love this game" there stays silent.
+    if (_defends && turn.isCoachArtiePlace) {
       try { unlinkSync(STRIKE_PATH); } catch { /* ignore */ }
       turn.strikeJustLifted = true;
       logger.info(`Strike lifted - ${message.author.tag} defended Subway Builder [${shortId}]`);
@@ -361,6 +373,15 @@ function guildBudgetShare({ message, shortId }: Turn): StepResult {
     );
     return 'stop';
   }
+}
+
+function forumBehaviors({ message, client, isCoachArtiePlace, behaviorCandidate }: Turn): StepResult {
+  // Hand a candidate to the forum-behavior runner (detached; it logs its own errors). Then
+  // un-addressed traffic outside a coach-artie place ends here: no quiz, expansion, proxy,
+  // speak gate or observation.
+  if (!behaviorCandidate) return;
+  handleBehaviorMessage(message, client);
+  if (!isCoachArtiePlace) return 'stop';
 }
 
 async function capturePresenceReply({ message }: Turn): Promise<StepResult> {
@@ -1096,11 +1117,13 @@ const STEPS: ReadonlyArray<readonly [name: string, step: Step]> = [
   ['artie-enemy', dropArtieEnemy],
   ['blocked-user', dropBlockedUser],
   ['opted-out', dropOptedOut],
+  ['behavior-candidate', behaviorCandidate],
   ['require-coach-artie-place', requireCoachArtiePlace],
   ['ambient-reaction', ambientReaction],
   ['strike-mode', strikeMode],
   ['kill-switch', killSwitch],
   ['guild-budget', guildBudgetShare],
+  ['forum-behaviors', forumBehaviors],
   ['presence-reply', capturePresenceReply],
   ['quiz-answer', quizAnswer],
   ['guild-whitelist', guildWhitelist],

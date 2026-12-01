@@ -26,6 +26,8 @@ const MINT_SITES: Record<string, string[]> = {
   'engine/capabilities/ops/behaviors.ts': ['owner-dm-choice'],
   // Signals re-mint the guild id from the live Discord event (reaction, delete, click, thread update).
   'gateway/behaviors/signals.ts': ['discord-turn'],
+  // Forum behaviors: the live Discord message the runner was handed.
+  'gateway/behaviors/runner.ts': ['discord-turn'],
 };
 
 function walk(dir: string): string[] {

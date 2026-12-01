@@ -20,8 +20,26 @@ import { logger } from '../../shared/logger.js';
 import { mentionsArtie } from '../../shared/mentions.js';
 import { getChannelPersona } from '../../shared/config/guilds.js';
 import { isStaffRole } from '../../shared/staff-role.js';
+import { isGuildWhitelisted } from '../../shared/config/guilds.js';
+import { isBehaviorLive } from '../../shared/db/behavior-store.js';
+import type { BehaviorName } from '../../shared/behavior-names.js';
+import type { TrustedGuildId } from '../../shared/trusted-ids.js';
+import { behaviorScopeId } from '../behaviors/guards.js';
 
-type OutboundAction = 'reply' | 'reaction' | 'timeout' | 'proxy-reply';
+type OutboundAction =
+  | 'reply'
+  | 'reaction'
+  | 'timeout'
+  | 'proxy-reply'
+  | 'behavior-reply'
+  | 'behavior-reaction'
+  | 'behavior-tag';
+
+const BEHAVIOR_ACTIONS: ReadonlySet<OutboundAction> = new Set([
+  'behavior-reply',
+  'behavior-reaction',
+  'behavior-tag',
+]);
 
 // Subway Builder — the public guild where Artie is only allowed to be visibly
 // active in coach-artie places. Other guilds (Room 302 etc.) and DMs are open.
@@ -60,10 +78,26 @@ function deny(
  * Pure permission — rate limits/cooldowns stay at the call sites (they're
  * throttling, not policy).
  */
+/** What a forum-behavior act is: the (trusted) guild and the behaviors it is acting for. */
+export interface BehaviorActContext {
+  guildId: TrustedGuildId;
+  behaviors: readonly BehaviorName[];
+}
+
 export function checkOutbound(
   action: OutboundAction,
-  message: Message
+  message: Message,
+  behavior?: BehaviorActContext
 ): { allowed: boolean; reason: string } {
+  // FORUM BEHAVIORS: un-pinged acts the owner switched on with a guild_behaviors row. They pass
+  // in ANY whitelisted guild, only when the store says the row is live for this scope (the
+  // thread's parent forum, or the channel). Nothing here is server-specific. Every behavior the
+  // caller names must be live. Deliberately does not lean on the
+  // coach-artie-place check below (which tests a thread's title, not its forum).
+  if (BEHAVIOR_ACTIONS.has(action)) {
+    return checkBehaviorOutbound(action, message, behavior);
+  }
+
   // CHANNEL INVARIANT: in the public Subway Builder guild, visible actions
   // require a coach-artie place — with ONE exception (EJ, 2026-07-24, after a
   // community vote): a direct @mention of Artie authorizes a REPLY in any
@@ -104,6 +138,29 @@ export function checkOutbound(
     }
   }
 
+  return { allowed: true, reason: 'ok' };
+}
+
+function checkBehaviorOutbound(
+  action: OutboundAction,
+  message: Message,
+  behavior?: BehaviorActContext
+): { allowed: boolean; reason: string } {
+  if (!behavior || !message.guildId || behavior.guildId !== message.guildId || message.channel.isDMBased()) {
+    return deny(action, message, 'behaviors only act in the guild they were switched on for');
+  }
+  const guildId = behavior.guildId;
+  if (!isGuildWhitelisted(guildId)) {
+    return deny(action, message, 'guild is not whitelisted');
+  }
+  const scopeId = behaviorScopeId(message);
+  let wanted: readonly BehaviorName[] = behavior.behaviors;
+  if (wanted.length === 0) wanted = ['master'];
+  for (const behavior of wanted) {
+    if (!isBehaviorLive(guildId, behavior, scopeId)) {
+      return deny(action, message, `${behavior} is not live for this scope`);
+    }
+  }
   return { allowed: true, reason: 'ok' };
 }
 
