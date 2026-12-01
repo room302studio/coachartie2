@@ -500,7 +500,9 @@
   ],
   "waiting": [
     "done",
-    "list"
+    "list",
+    "thanks_off",
+    "thanks_on"
   ],
   "web": [
     "fetch",

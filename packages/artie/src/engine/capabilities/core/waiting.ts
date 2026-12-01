@@ -1,5 +1,6 @@
 import { RegisteredCapability } from '../registry.js';
-import { ASK_WINDOW_DAYS, getAsk, listOpenAsks, markAskDone, type AskRow } from '../../../shared/db/ej-asks-store.js';
+import { ASK_WINDOW_DAYS, getAsk, listOpenAsks, markAskDone, pickThanks, type AskRow } from '../../../shared/db/ej-asks-store.js';
+import { readState, writeState } from '../../../shared/db/kv-state.js';
 import { listPendingActions } from '../../../shared/pending-actions.js';
 
 // =====================================================
@@ -11,6 +12,34 @@ import { listPendingActions } from '../../../shared/pending-actions.js';
 // =====================================================
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+// ----- the thanks line (Artie's design, 2026-12-01) -----
+// One real thank-you, in their own words, after the real content. No count ("a scoreboard
+// wearing a hug"), no line at all when there's none, and EJ can switch it off himself.
+const THANKS_STATE = 'ej_asks.thanks_line';
+
+export function thanksLineOn(): boolean {
+  try {
+    return readState(THANKS_STATE) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+/** `Kronifer, on the beta build: "this is the first version I haven't had to fight."` */
+export function formatThanks(t: AskRow): string {
+  let about = '';
+  if (t.title) about = `, ${t.title}`;
+  return `${t.author_name}${about}: "${t.quote}"`;
+}
+
+/** The line, or '' (switched off, or nobody thanked him since `since`). */
+export function thanksLine(since: number): string {
+  if (!thanksLineOn()) return '';
+  const t = pickThanks(since);
+  if (!t) return '';
+  return formatThanks(t);
+}
 
 function age(createdAt: number, now: number): string {
   const hours = Math.floor((now - createdAt) / (60 * 60 * 1000));
@@ -61,17 +90,27 @@ export const waitingCapability: RegisteredCapability = {
   emoji: '📥',
   actions: {
     list: { effect: 'read', who: 'owner' },
+    thanks_off: { effect: 'own', who: 'owner' },
+    thanks_on: { effect: 'own', who: 'owner' },
     done: {
       effect: 'own',
       who: 'owner',
       params: { id: { type: 'string', description: 'Ask id, e.g. A12', required: true, aliases: ['ask_id'] } },
     },
   },
-  supportedActions: ['list', 'done'],
-  description: `EJ only. "What's waiting on me?": asks people made of EJ in Room 302, Subway Builder and the SB2 alpha (an @ of him or a reply to him) that he hasn't answered yet, oldest first, grouped by who's waiting, each with a jump link. EJ replying, reacting, or posting in that thread closes one by itself; done closes one by hand ("A12 is handled"). Asks older than ${ASK_WINDOW_DAYS} days drop off. In a server you get only that channel's asks plus counts; the full list is in a DM.`,
+  supportedActions: ['list', 'done', 'thanks_off', 'thanks_on'],
+  description: `EJ only. "What's waiting on me?": asks people made of EJ in Room 302, Subway Builder and the SB2 alpha (an @ of him or a reply to him) that he hasn't answered yet, oldest first, grouped by who's waiting, each with a jump link. EJ replying, reacting, or posting in that thread closes one by itself; done closes one by hand ("A12 is handled"). Asks older than ${ASK_WINDOW_DAYS} days drop off. In a server you get only that channel's asks plus counts; the full list is in a DM. In a DM the list (and EJ's 08:00 brief) ends with one real thank-you someone gave EJ, quoted in their own words; thanks_off / thanks_on turn that line off or on when he says so.`,
   handler: async (params, _content, context) => {
     const action = String(params.action ?? 'list');
     const now = Date.now();
+
+    if (action === 'thanks_off' || action === 'thanks_on') {
+      let value = 'on';
+      if (action === 'thanks_off') value = 'off';
+      writeState(THANKS_STATE, value);
+      if (value === 'off') return 'Thanks line off. It stays off until you say thanks_on.';
+      return 'Thanks line on.';
+    }
 
     if (action === 'done') {
       const id = parseId(params.id);
@@ -87,8 +126,10 @@ export const waitingCapability: RegisteredCapability = {
     const all = listOpenAsks({ now });
     const guildId = context?.guildId ?? null;
     if (!guildId) {
-      if (all.length === 0) return `📥 Nothing waiting on you from the last ${ASK_WINDOW_DAYS} days.${approvalsLine()}`;
-      return `📥 ${all.length} waiting on you, oldest first:\n${formatAskList(all, now)}${approvalsLine()}`;
+      let thanks = thanksLine(now - ASK_WINDOW_DAYS * DAY_MS);
+      if (thanks) thanks = `\n\n${thanks}`;
+      if (all.length === 0) return `📥 Nothing waiting on you from the last ${ASK_WINDOW_DAYS} days.${approvalsLine()}${thanks}`;
+      return `📥 ${all.length} waiting on you, oldest first:\n${formatAskList(all, now)}${approvalsLine()}${thanks}`;
     }
 
     const here = all.filter((a) => a.channel_id === context?.channelId);

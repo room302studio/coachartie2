@@ -45,10 +45,11 @@ describe('noteEjAsk', () => {
 });
 
 describe('parseClassifyResponse', () => {
-  it('a yes needs a title; junk is unusable', () => {
-    expect(parseClassifyResponse('{"ask":true,"title":"Send keys"}')).toEqual({ isAsk: true, title: 'Send keys' });
-    expect(parseClassifyResponse('{"ask":false,"title":null}')).toEqual({ isAsk: false, title: null });
-    expect(parseClassifyResponse('{"ask":true,"title":null}')).toBeNull();
+  it('an ask needs a title, thanks needs a quote, junk is unusable', () => {
+    expect(parseClassifyResponse('{"kind":"ask","title":"Send keys","quote":null}')).toEqual({ kind: 'ask', title: 'Send keys', quote: null });
+    expect(parseClassifyResponse('{"kind":"other","title":null,"quote":null}')).toEqual({ kind: 'other', title: null, quote: null });
+    expect(parseClassifyResponse('{"kind":"ask","title":null,"quote":null}')).toBeNull();
+    expect(parseClassifyResponse('{"kind":"thanks","title":"on the build","quote":null}')).toBeNull();
     expect(parseClassifyResponse('nope')).toBeNull();
   });
 });
@@ -62,6 +63,9 @@ describe('EJ answering', () => {
     const reply = msg({ authorId: OWNER_USER_ID, mentions: ['hudson'], repliedTo: 'hudson' });
     reply.reference = { messageId: a.id };
     noteEjAsk(reply);
-    expect(listUnclassified(50, 1_800_000_000_000).map((r) => r.message_id)).toEqual([b.id]);
+    // answered rows stay in the classify queue (a hearted thank-you is still a thank-you)
+    const rows = listUnclassified(50, 1_800_000_000_000);
+    expect(rows.filter((r) => r.status === 'new').map((r) => r.message_id)).toEqual([b.id]);
+    expect(rows.find((r) => r.message_id === a.id)?.status).toBe('answered');
   });
 });

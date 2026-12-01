@@ -37,7 +37,15 @@ export interface AskRow {
   resolved_by: string | null;
   tries: number;
   call_errors: number;
+  /** The model's verdict once classified: ask | thanks | other. Null until then. */
+  kind: AskKind | null;
+  /** For thanks: their exact words, checked to be in the message. */
+  quote: string | null;
+  /** 1 for a private thread: its words are never quoted back (Artie, 2026-12-01). */
+  private: number;
 }
+
+export type AskKind = 'ask' | 'thanks' | 'other';
 
 let ensuredFor: unknown = null;
 
@@ -64,6 +72,14 @@ function db() {
         call_errors INTEGER NOT NULL DEFAULT 0
       )
     `);
+    // The thanks line (2026-12-01) added kind/quote/private to a table that already had rows.
+    const cols = (raw.prepare(`PRAGMA table_info(ej_asks)`).all() as Array<{ name: string }>).map((c) => c.name);
+    if (!cols.includes('kind')) {
+      raw.exec(`ALTER TABLE ej_asks ADD COLUMN kind TEXT`);
+      raw.exec(`UPDATE ej_asks SET kind = 'ask' WHERE status = 'open'`);
+    }
+    if (!cols.includes('quote')) raw.exec(`ALTER TABLE ej_asks ADD COLUMN quote TEXT`);
+    if (!cols.includes('private')) raw.exec(`ALTER TABLE ej_asks ADD COLUMN private INTEGER NOT NULL DEFAULT 0`);
     raw.exec(`CREATE INDEX IF NOT EXISTS idx_ej_asks_status ON ej_asks(status, created_at)`);
     raw.exec(`CREATE INDEX IF NOT EXISTS idx_ej_asks_channel ON ej_asks(channel_id, status)`);
     ensuredFor = raw;
@@ -90,6 +106,7 @@ export interface NewAsk {
   excerpt: string;
   url: string;
   createdAt: number;
+  isPrivate?: boolean;
 }
 
 /** Record a candidate. Idempotent on message id (edits and replays don't duplicate). */
@@ -99,10 +116,10 @@ export function recordAsk(a: NewAsk): boolean {
   const info = db()
     .prepare(
       `INSERT OR IGNORE INTO ej_asks
-         (message_id, guild_id, channel_id, channel_name, author_id, author_name, excerpt, url, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (message_id, guild_id, channel_id, channel_name, author_id, author_name, excerpt, url, created_at, private)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(a.messageId, a.guildId, a.channelId, a.channelName, a.authorId, a.authorName, excerpt, a.url, a.createdAt);
+    .run(a.messageId, a.guildId, a.channelId, a.channelName, a.authorId, a.authorName, excerpt, a.url, a.createdAt, Number(Boolean(a.isPrivate)));
   return info.changes > 0;
 }
 
@@ -113,24 +130,70 @@ export function recordAsk(a: NewAsk): boolean {
 export const MAX_CALL_ERRORS = 12;
 
 /** Unclassified rows inside the window: fewest call errors first, then oldest. Skips rows with
- * 3 unusable replies or MAX_CALL_ERRORS failed calls. */
+ * 3 unusable replies or MAX_CALL_ERRORS failed calls. Rows EJ already answered are still
+ * classified: a thank-you he hearted is still a thank-you. */
 export function listUnclassified(limit = 20, now: number = Date.now()): AskRow[] {
   return db()
     .prepare(
-      `SELECT * FROM ej_asks WHERE status = 'new' AND tries < 3 AND call_errors < ? AND created_at >= ?
+      `SELECT * FROM ej_asks WHERE kind IS NULL AND status IN ('new', 'answered')
+         AND tries < 3 AND call_errors < ? AND created_at >= ?
        ORDER BY call_errors ASC, created_at ASC LIMIT ?`
     )
     .all(MAX_CALL_ERRORS, windowStart(now), limit) as AskRow[];
 }
 
-/** Store the model's verdict. Only touches rows still 'new' (EJ may have answered meanwhile). */
-export function classifyAsk(id: number, verdict: { isAsk: boolean; title: string | null }): void {
+export interface Verdict {
+  kind: AskKind;
+  /** ask: the to-do. thanks: what for ("on the beta build"), may be null. */
+  title: string | null;
+  /** thanks only: their exact words. */
+  quote: string | null;
+}
+
+const squash = (t: string) => t.replace(/\s+/g, ' ').trim();
+
+/** Is the quote really in the message (case and spacing aside)? The model may not invent words. */
+export function quoteIsVerbatim(quote: string, excerpt: string): boolean {
+  const q = squash(quote).toLowerCase();
+  return q.length >= 8 && squash(excerpt).toLowerCase().includes(q);
+}
+
+/**
+ * Store the model's verdict. False when it's unusable (an ask with no title, thanks whose quote
+ * isn't in the message): the row stays unclassified for a retry. Status moves only from 'new'
+ * (EJ may have answered meanwhile; an answered row just gets its kind).
+ */
+export function classifyAsk(id: number, verdict: Verdict): boolean {
   let title: string | null = null;
-  if (verdict.title) title = verdict.title.replace(/\s+/g, ' ').trim().slice(0, 100);
-  if (verdict.isAsk && !title) return; // unusable: stays 'new' for a retry (Codex)
+  if (verdict.title) title = squash(verdict.title).slice(0, 100);
+  let quote: string | null = null;
+  if (verdict.kind === 'ask' && !title) return false;
+  if (verdict.kind === 'thanks') {
+    const row = getAsk(id);
+    if (!row || !verdict.quote || !quoteIsVerbatim(verdict.quote, row.excerpt)) return false;
+    quote = squash(verdict.quote).slice(0, 200);
+  }
   let status: AskStatus = 'chatter';
-  if (verdict.isAsk) status = 'open';
-  db().prepare(`UPDATE ej_asks SET status = ?, title = ? WHERE id = ? AND status = 'new'`).run(status, title, id);
+  if (verdict.kind === 'ask') status = 'open';
+  const d = db();
+  d.prepare(`UPDATE ej_asks SET kind = ?, title = ?, quote = ? WHERE id = ? AND kind IS NULL`).run(verdict.kind, title, quote, id);
+  d.prepare(`UPDATE ej_asks SET status = ? WHERE id = ? AND status = 'new'`).run(status, id);
+  return true;
+}
+
+/**
+ * The one thank-you to quote: real thanks aimed at EJ, not from a private thread, newer than
+ * `since`. The longest quote wins (the most specific, usually). Null when there's none: no line.
+ */
+export function pickThanks(since: number): AskRow | null {
+  return (
+    (db()
+      .prepare(
+        `SELECT * FROM ej_asks WHERE kind = 'thanks' AND private = 0 AND quote IS NOT NULL AND created_at >= ?
+         ORDER BY length(quote) DESC, created_at DESC LIMIT 1`
+      )
+      .get(since) as AskRow | undefined) ?? null
+  );
 }
 
 export function bumpCallErrors(id: number): void {
