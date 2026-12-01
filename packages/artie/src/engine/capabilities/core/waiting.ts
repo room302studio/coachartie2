@@ -1,5 +1,5 @@
 import { RegisteredCapability } from '../registry.js';
-import { ASK_WINDOW_DAYS, getAsk, listOpenAsks, markAskDone, pickThanks, type AskRow } from '../../../shared/db/ej-asks-store.js';
+import { ASK_WINDOW_DAYS, getAsk, listOpenAsks, markAskDone, markThanksShown, pickThanks, type AskRow } from '../../../shared/db/ej-asks-store.js';
 import { readState, writeState } from '../../../shared/db/kv-state.js';
 import { listPendingActions } from '../../../shared/pending-actions.js';
 
@@ -22,7 +22,7 @@ export function thanksLineOn(): boolean {
   try {
     return readState(THANKS_STATE) !== 'off';
   } catch {
-    return true;
+    return false; // can't read his choice: stay quiet (Codex)
   }
 }
 
@@ -33,11 +33,15 @@ export function formatThanks(t: AskRow): string {
   return `${t.author_name}${about}: "${t.quote}"`;
 }
 
-/** The line, or '' (switched off, or nobody thanked him since `since`). */
-export function thanksLine(since: number): string {
+/**
+ * The line, or '' (switched off, or nobody thanked him since `since`). `forBrief` takes only one
+ * no brief has quoted yet and marks it quoted, so the brief never repeats one (Codex).
+ */
+export function thanksLine(since: number, opts: { forBrief?: boolean } = {}): string {
   if (!thanksLineOn()) return '';
-  const t = pickThanks(since);
+  const t = pickThanks(since, { unshownOnly: opts.forBrief });
   if (!t) return '';
+  if (opts.forBrief) markThanksShown(t.id);
   return formatThanks(t);
 }
 

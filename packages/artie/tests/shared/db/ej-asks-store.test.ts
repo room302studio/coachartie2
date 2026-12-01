@@ -6,6 +6,8 @@ import {
   appendFollowUp,
   bumpCallErrors,
   pickThanks,
+  markThanksShown,
+  quoteIsVerbatim,
   classifyAsk,
   listOpenAsks,
   listUnclassified,
@@ -118,5 +120,20 @@ describe('ej asks store', () => {
     expect(pickThanks(T0 - 1)?.id).toBe(t.id);
     expect(pickThanks(T0 + 1)).toBeNull();
     expect(listOpenAsks({ now: T0 })).toEqual([]);
+  });
+
+  it('verbatim means whole words in a row, 3 or more', () => {
+    expect(quoteIsVerbatim('impressive', 'this patch is unimpressive')).toBe(false);
+    expect(quoteIsVerbatim('patch is impressive', 'this patch is unimpressive')).toBe(false);
+    expect(quoteIsVerbatim('This patch rules!', 'honestly, this patch RULES. thanks')).toBe(true);
+  });
+
+  it('a brief never quotes the same thank-you twice', () => {
+    const t = ask({ excerpt: '@ejfox the new livery editor is a joy to use' });
+    classifyAsk(t.id, { kind: 'thanks', title: null, quote: 'the new livery editor is a joy' });
+    expect(pickThanks(T0 - 1, { unshownOnly: true })?.id).toBe(t.id);
+    markThanksShown(t.id, T0);
+    expect(pickThanks(T0 - 1, { unshownOnly: true })).toBeNull();
+    expect(pickThanks(T0 - 1)?.id).toBe(t.id);
   });
 });

@@ -41,8 +41,10 @@ export interface AskRow {
   kind: AskKind | null;
   /** For thanks: their exact words, checked to be in the message. */
   quote: string | null;
-  /** 1 for a private thread: its words are never quoted back (Artie, 2026-12-01). */
-  private: number;
+  /** 1 for a private thread: its words are never quoted back (Artie, 2026-12-01). NULL = unknown. */
+  private: number | null;
+  /** When a real 08:00 brief quoted this thank-you; never quoted there again. */
+  shown_at: number | null;
 }
 
 export type AskKind = 'ask' | 'thanks' | 'other';
@@ -69,17 +71,25 @@ function db() {
         resolved_at INTEGER,
         resolved_by TEXT,
         tries INTEGER NOT NULL DEFAULT 0,
-        call_errors INTEGER NOT NULL DEFAULT 0
+        call_errors INTEGER NOT NULL DEFAULT 0,
+        kind TEXT,
+        quote TEXT,
+        private INTEGER,
+        shown_at INTEGER
       )
     `);
     // The thanks line (2026-12-01) added kind/quote/private to a table that already had rows.
     const cols = (raw.prepare(`PRAGMA table_info(ej_asks)`).all() as Array<{ name: string }>).map((c) => c.name);
     if (!cols.includes('kind')) {
+      // (a fresh table already has kind, so this only runs on the pre-thanks table)
       raw.exec(`ALTER TABLE ej_asks ADD COLUMN kind TEXT`);
       raw.exec(`UPDATE ej_asks SET kind = 'ask' WHERE status = 'open'`);
     }
     if (!cols.includes('quote')) raw.exec(`ALTER TABLE ej_asks ADD COLUMN quote TEXT`);
-    if (!cols.includes('private')) raw.exec(`ALTER TABLE ej_asks ADD COLUMN private INTEGER NOT NULL DEFAULT 0`);
+    // No default: rows from before the column have UNKNOWN privacy (NULL) and are never quoted
+    // until checked (Codex). New rows always write 0 or 1.
+    if (!cols.includes('private')) raw.exec(`ALTER TABLE ej_asks ADD COLUMN private INTEGER`);
+    if (!cols.includes('shown_at')) raw.exec(`ALTER TABLE ej_asks ADD COLUMN shown_at INTEGER`);
     raw.exec(`CREATE INDEX IF NOT EXISTS idx_ej_asks_status ON ej_asks(status, created_at)`);
     raw.exec(`CREATE INDEX IF NOT EXISTS idx_ej_asks_channel ON ej_asks(channel_id, status)`);
     ensuredFor = raw;
@@ -152,10 +162,21 @@ export interface Verdict {
 
 const squash = (t: string) => t.replace(/\s+/g, ' ').trim();
 
-/** Is the quote really in the message (case and spacing aside)? The model may not invent words. */
+const words = (t: string) => t.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
+
+/**
+ * Is the quote really in the message: at least 3 whole words, in a row, as written (case and
+ * punctuation aside)? The model may not invent words, nor cut "impressive" out of
+ * "unimpressive" (Codex).
+ */
 export function quoteIsVerbatim(quote: string, excerpt: string): boolean {
-  const q = squash(quote).toLowerCase();
-  return q.length >= 8 && squash(excerpt).toLowerCase().includes(q);
+  const q = words(quote);
+  const e = words(excerpt);
+  if (q.length < 3) return false;
+  for (let i = 0; i + q.length <= e.length; i++) {
+    if (q.every((w, j) => e[i + j] === w)) return true;
+  }
+  return false;
 }
 
 /**
@@ -182,18 +203,30 @@ export function classifyAsk(id: number, verdict: Verdict): boolean {
 }
 
 /**
- * The one thank-you to quote: real thanks aimed at EJ, not from a private thread, newer than
- * `since`. The longest quote wins (the most specific, usually). Null when there's none: no line.
+ * The one thank-you to quote: real thanks aimed at EJ, from a channel known not to be a private
+ * thread, newer than `since`. `unshownOnly` (the brief) skips ones a brief already quoted. The
+ * longest quote wins (usually the most specific). Null when there's none: no line.
  */
-export function pickThanks(since: number): AskRow | null {
+export function pickThanks(since: number, opts: { unshownOnly?: boolean } = {}): AskRow | null {
+  let shown = '';
+  if (opts.unshownOnly) shown = 'AND shown_at IS NULL';
   return (
     (db()
       .prepare(
-        `SELECT * FROM ej_asks WHERE kind = 'thanks' AND private = 0 AND quote IS NOT NULL AND created_at >= ?
+        `SELECT * FROM ej_asks WHERE kind = 'thanks' AND private = 0 AND quote IS NOT NULL AND created_at >= ? ${shown}
          ORDER BY length(quote) DESC, created_at DESC LIMIT 1`
       )
       .get(since) as AskRow | undefined) ?? null
   );
+}
+
+export function markThanksShown(id: number, now: number = Date.now()): void {
+  db().prepare(`UPDATE ej_asks SET shown_at = ? WHERE id = ? AND shown_at IS NULL`).run(now, id);
+}
+
+/** Record privacy for rows from before the column (the backfill checks channel types). */
+export function setPrivacy(channelId: string, isPrivate: boolean): number {
+  return db().prepare(`UPDATE ej_asks SET private = ? WHERE channel_id = ? AND private IS NULL`).run(Number(isPrivate), channelId).changes;
 }
 
 export function bumpCallErrors(id: number): void {
