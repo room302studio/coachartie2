@@ -1,5 +1,5 @@
 import { RegisteredCapability } from '../registry.js';
-import { ASK_WINDOW_DAYS, getAsk, listOpenAsks, markAskDone, markThanksShown, pickThanks, type AskRow } from '../../../shared/db/ej-asks-store.js';
+import { ASK_WINDOW_DAYS, getAsk, listOpenAsks, markAskDone, pickThanks, type AskRow } from '../../../shared/db/ej-asks-store.js';
 import { readState, writeState } from '../../../shared/db/kv-state.js';
 import { listPendingActions } from '../../../shared/pending-actions.js';
 
@@ -34,15 +34,15 @@ export function formatThanks(t: AskRow): string {
 }
 
 /**
- * The line, or '' (switched off, or nobody thanked him since `since`). `forBrief` takes only one
- * no brief has quoted yet and marks it quoted, so the brief never repeats one (Codex).
+ * The thank-you to quote, or null (switched off, or nobody thanked him since `since`).
+ * `forBrief` takes only one no brief has quoted yet; the brief marks it shown itself, after
+ * its DM actually went out (POST /api/ej-asks/thanks-shown/:id, Codex).
  */
-export function thanksLine(since: number, opts: { forBrief?: boolean } = {}): string {
-  if (!thanksLineOn()) return '';
+export function pickThanksLine(since: number, opts: { forBrief?: boolean } = {}): { id: number; line: string } | null {
+  if (!thanksLineOn()) return null;
   const t = pickThanks(since, { unshownOnly: opts.forBrief });
-  if (!t) return '';
-  if (opts.forBrief) markThanksShown(t.id);
-  return formatThanks(t);
+  if (!t) return null;
+  return { id: t.id, line: formatThanks(t) };
 }
 
 function age(createdAt: number, now: number): string {
@@ -130,8 +130,9 @@ export const waitingCapability: RegisteredCapability = {
     const all = listOpenAsks({ now });
     const guildId = context?.guildId ?? null;
     if (!guildId) {
-      let thanks = thanksLine(now - ASK_WINDOW_DAYS * DAY_MS);
-      if (thanks) thanks = `\n\n${thanks}`;
+      let thanks = '';
+      const picked = pickThanksLine(now - ASK_WINDOW_DAYS * DAY_MS);
+      if (picked) thanks = `\n\n${picked.line}`;
       if (all.length === 0) return `📥 Nothing waiting on you from the last ${ASK_WINDOW_DAYS} days.${approvalsLine()}${thanks}`;
       return `📥 ${all.length} waiting on you, oldest first:\n${formatAskList(all, now)}${approvalsLine()}${thanks}`;
     }

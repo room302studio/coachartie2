@@ -32,6 +32,7 @@ function ask(over: Partial<Parameters<typeof recordAsk>[0]> = {}) {
     excerpt: '@EJ how many keys for the 24h discount?',
     url: `https://discord.com/channels/g1/c1/m${n}`,
     createdAt: T0,
+    isPrivate: false as boolean | null,
     ...over,
   };
   recordAsk(a);
@@ -120,6 +121,12 @@ describe('ej asks store', () => {
     expect(pickThanks(T0 - 1)?.id).toBe(t.id);
     expect(pickThanks(T0 + 1)).toBeNull();
     expect(listOpenAsks({ now: T0 })).toEqual([]);
+  });
+
+  it('unknown privacy is never quoted', () => {
+    const t = ask({ excerpt: '@ejfox the station editor is a joy to use', isPrivate: null });
+    classifyAsk(t.id, { kind: 'thanks', title: null, quote: 'the station editor is a joy' });
+    expect(pickThanks(T0 - 1)).toBeNull();
   });
 
   it('verbatim means whole words in a row, 3 or more', () => {

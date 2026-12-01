@@ -16,6 +16,7 @@ import { getRawDb } from './client.js';
 
 export const ASK_WINDOW_DAYS = 7;
 export const MAX_EXCERPT_CHARS = 500;
+export const MAX_QUOTE_CHARS = 200;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type AskStatus = 'new' | 'open' | 'chatter' | 'answered' | 'done';
@@ -116,7 +117,14 @@ export interface NewAsk {
   excerpt: string;
   url: string;
   createdAt: number;
-  isPrivate?: boolean;
+  /** true = private thread, false = known not, null = unknown (never quoted). */
+  isPrivate: boolean | null;
+}
+
+function privacyValue(p: boolean | null | undefined): number | null {
+  if (p === true) return 1;
+  if (p === false) return 0;
+  return null;
 }
 
 /** Record a candidate. Idempotent on message id (edits and replays don't duplicate). */
@@ -129,7 +137,7 @@ export function recordAsk(a: NewAsk): boolean {
          (message_id, guild_id, channel_id, channel_name, author_id, author_name, excerpt, url, created_at, private)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(a.messageId, a.guildId, a.channelId, a.channelName, a.authorId, a.authorName, excerpt, a.url, a.createdAt, Number(Boolean(a.isPrivate)));
+    .run(a.messageId, a.guildId, a.channelId, a.channelName, a.authorId, a.authorName, excerpt, a.url, a.createdAt, privacyValue(a.isPrivate));
   return info.changes > 0;
 }
 
@@ -192,7 +200,8 @@ export function classifyAsk(id: number, verdict: Verdict): boolean {
   if (verdict.kind === 'thanks') {
     const row = getAsk(id);
     if (!row || !verdict.quote || !quoteIsVerbatim(verdict.quote, row.excerpt)) return false;
-    quote = squash(verdict.quote).slice(0, 200);
+    quote = squash(verdict.quote);
+    if (quote.length > MAX_QUOTE_CHARS) return false; // never cut a checked quote (Codex)
   }
   let status: AskStatus = 'chatter';
   if (verdict.kind === 'ask') status = 'open';

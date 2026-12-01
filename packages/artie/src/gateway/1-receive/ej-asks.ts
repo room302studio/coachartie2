@@ -76,6 +76,7 @@ export function noteEjAsk(message: Message): void {
       createdAt: now,
       // Discord ChannelType.PrivateThread: kind words from there are never quoted back.
       isPrivate: (message.channel as any)?.type === 12,
+      // (a message object always has its channel type, so this is never unknown here)
     });
     if (added) logger.info(`📥 ej-asks: candidate from ${message.author.username} in ${channelLabel(message)}`);
   } catch (error) {
