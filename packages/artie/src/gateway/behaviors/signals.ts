@@ -454,6 +454,13 @@ async function removeFileAskTag(
       logger.info(`forum-behavior: file-ask cleanup skipped thread=${threadId} reason=${guard.reason}`);
       return;
     }
+    // Re-read the file-ask row itself after the awaits above (Codex): flipped to dry-run or off
+    // meanwhile means no visible change.
+    const fresh = effectiveBehaviorRow(guildId, FILE_ASK, post.scopeId);
+    if (!fresh || isDryRun(fresh) || !isBehaviorLive(guildId, FILE_ASK, post.scopeId)) {
+      logger.info(`forum-behavior: file-ask cleanup skipped thread=${threadId} reason=row-changed`);
+      return;
+    }
     await channel.setAppliedTags(channel.appliedTags.filter((id) => id !== tagId));
   } catch (error) {
     logger.warn(`file-ask tag removal failed: ${getErrorMessage(error)}`);
