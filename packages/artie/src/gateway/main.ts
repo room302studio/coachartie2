@@ -12,6 +12,7 @@ import { getErrorMessage } from '../shared/errors.js';
 import { setupMessageHandler } from './1-receive/on-message.js';
 import { setupInteractionHandler } from './1-receive/on-interaction.js';
 import { setupReactionHandler } from './1-receive/on-reaction.js';
+import { setupBehaviorSignals } from './behaviors/signals.js';
 import { startResponseConsumer } from './4-reply/send-queued-replies.js';
 import { writeFileSync } from 'fs';
 import { telemetry } from './telemetry.js';
@@ -373,6 +374,9 @@ export async function startGateway(): Promise<GatewayHandle> {
     // Setup reaction handler for two-way reactions
     console.log('⚡ Setting up reaction handler...');
     setupReactionHandler(client);
+
+    // Forum-behavior signals: reactions, deletes, tag changes on Artie's un-pinged acts
+    setupBehaviorSignals(client);
 
     // Start queue consumer for responses
     console.log('🚀 Starting queue consumer...');

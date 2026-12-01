@@ -59,6 +59,7 @@ import {
   getShortCorrelationId,
 } from '../correlation.js';
 import { processUserIntent } from '../4-reply/stream-reply.js';
+import { BEHAVIOR_BUTTON_PREFIX, handleBehaviorButton } from '../behaviors/signals.js';
 import { buttonIdOfForm, handleComponentClick, handleFormSubmit } from './on-component-click.js';
 
 // Routed from the same registry register-commands.ts publishes (commands/registry.ts).
@@ -236,6 +237,11 @@ async function handleButtonInteraction(interaction: ButtonInteraction) {
   if (interaction.customId.startsWith('artie:')) {
     await handleComponentClick(interaction);
     return;
+  }
+
+  // Forum-behavior "Not helpful" buttons (bhv:dismiss:<postId>).
+  if (interaction.customId.startsWith(BEHAVIOR_BUTTON_PREFIX)) {
+    if (await handleBehaviorButton(interaction)) return;
   }
 
   // Quiz buttons own the live embed — handle them before the generic intent

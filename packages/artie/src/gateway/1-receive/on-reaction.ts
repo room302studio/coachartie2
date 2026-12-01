@@ -159,7 +159,7 @@ const NEGATIVE_EMOJIS = [
 /**
  * Categorize emoji sentiment (no regex - simple lookup)
  */
-function categorizeSentiment(emoji: string): 'positive' | 'negative' | null {
+export function categorizeSentiment(emoji: string): 'positive' | 'negative' | null {
   if (POSITIVE_EMOJIS.includes(emoji)) return 'positive';
   if (NEGATIVE_EMOJIS.includes(emoji)) return 'negative';
   return null; // Neutral or unknown - don't track
