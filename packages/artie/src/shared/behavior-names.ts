@@ -39,9 +39,21 @@ export interface BehaviorParams {
   dailyCap?: number;
   /** Log what would happen, write a dry-run row, do nothing. Defaults to true on new rows. */
   dryRun?: boolean;
+  /** master row only: auto-disable looks at this many recent posts (default 20). */
+  autoDisableWindow?: number;
+  /** master row only: needs at least this many posts before the rate applies (default 6). */
+  autoDisableMinPosts?: number;
+  /** master row only: negative share that switches a behavior off, 0..1 (default 0.25). */
+  autoDisableRate?: number;
+  /** master row only: this many negatives in a row also switch it off (default 3). */
+  autoDisableStreak?: number;
 }
 
 const PARAM_KEYS: Record<keyof BehaviorParams, 'string' | 'number' | 'boolean'> = {
+  autoDisableWindow: 'number',
+  autoDisableMinPosts: 'number',
+  autoDisableRate: 'number',
+  autoDisableStreak: 'number',
   repo: 'string',
   tagName: 'string',
   emoji: 'string',

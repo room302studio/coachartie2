@@ -37,6 +37,7 @@ import { checkOutbound } from '../4-reply/outbound-gate.js';
 import { BEHAVIORS, type BehaviorContext, type BehaviorDef, type Contribution } from './registry.js';
 import { dismissButtonRow, noteFileArrived, noteThreadMessage } from './signals.js';
 import { artieAlreadyPosted, behaviorScopeId, checkBehaviorGuards, isDryRun } from './guards.js';
+import { takeStaffNote } from './version-dupe-check.js';
 
 const DEFAULT_DELAY_SECONDS = 180;
 const MAX_LINES = 2;
@@ -363,8 +364,28 @@ function flattenLine(text: string): string {
 
 async function apply(collected: Collected[], message: Message, base: Base, slotChecked: boolean): Promise<void> {
   const live: Collected[] = [];
+  // Always taken (and so cleared) once per evaluation, whatever happens next.
+  let githubNote: string | null = null;
+  if (base.threadId) {
+    githubNote = takeStaffNote(base.threadId);
+  }
   for (const item of collected) {
     if (isDryRun(item.row)) {
+      // What he would have done, for EJ to read in `stats` during the dry-run week. Artie's own
+      // line (a thread link and a confidence phrase), never the user's text.
+      const c = item.contribution;
+      let would = `would ${c.kind}`;
+      if (c.kind === 'line') {
+        would = `would say: ${flattenLine(c.text)}`;
+      } else if (c.kind === 'reaction') {
+        would = `would react ${c.emoji}`;
+      } else if (c.kind === 'tag') {
+        would = `would tag ${c.tagName}`;
+      }
+      const notes = [would];
+      if (githubNote && item.row.behavior === 'thread.version_dupe_check') {
+        notes.push(githubNote);
+      }
       recordAct({
         form: 'dry-run',
         guildId: base.guildId,
@@ -373,6 +394,7 @@ async function apply(collected: Collected[], message: Message, base: Base, slotC
         behaviors: [item.row.behavior],
         targetUserId: base.posterId,
         messageId: message.id,
+        staffNote: notes.join(' | '),
       });
       logDecision(item.row.behavior, base.threadId, `dry-run-${item.contribution.kind}`);
     } else {
@@ -385,7 +407,11 @@ async function apply(collected: Collected[], message: Message, base: Base, slotC
     .sort((a, b) => b.contribution.priority - a.contribution.priority)
     .slice(0, MAX_LINES);
   if (lines.length > 0) {
-    await sendLines(lines, message, base, slotChecked);
+    let staffNote: string | null = null;
+    if (lines.some((l) => l.row.behavior === 'thread.version_dupe_check')) {
+      staffNote = githubNote;
+    }
+    await sendLines(lines, message, base, slotChecked, staffNote);
   }
 
   for (const item of live) {
@@ -402,7 +428,8 @@ async function sendLines(
   lines: ReadonlyArray<Collected & { contribution: Extract<Contribution, { kind: 'line' }> }>,
   message: Message,
   base: Base,
-  slotChecked: boolean
+  slotChecked: boolean,
+  staffNote: string | null
 ): Promise<void> {
   const behaviors = [...new Set(lines.map((l) => l.row.behavior))];
   const { thread, threadId } = base;
@@ -421,10 +448,6 @@ async function sendLines(
       return;
     }
   }
-  // TODO(merge, task D e1a07aa): staffNote = takeStaffNote(threadId) from
-  // './version-dupe-check.js' when the dupe behavior contributed (the module isn't on this
-  // branch yet). Pass it as `staffNote` to claimThreadMessage here and to recordAct in apply().
-  const staffNote: string | null = null;
   const postId = claimThreadMessage({
     guildId: base.guildId,
     scopeId: base.scopeId,
