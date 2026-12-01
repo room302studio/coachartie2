@@ -125,6 +125,11 @@ export async function channelDigest(body: any): Promise<ApiResult> {
   return (await import('./routes/channel-digest.js')).channelDigest(wire(body));
 }
 
+/** Sort new asks aimed at EJ into real asks vs chatter (jobs/ej-asks-classify.ts). */
+export async function classifyEjAsks(): Promise<number> {
+  return (await import('./jobs/ej-asks-classify.js')).classifyPendingEjAsks();
+}
+
 /** POST /api/route-repo: Artie picks the Discord channel for a newly found repo. */
 export async function routeRepo(body: any): Promise<ApiResult> {
   return (await import('./routes/route-repo.js')).routeRepo(wire(body));

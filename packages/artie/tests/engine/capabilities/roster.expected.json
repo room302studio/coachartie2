@@ -498,6 +498,10 @@
     "read_note",
     "status"
   ],
+  "waiting": [
+    "done",
+    "list"
+  ],
   "web": [
     "fetch",
     "search"

@@ -39,6 +39,7 @@ import { imageGenCapability } from './media/image-gen.js';
 import { tasksCapability } from './planning/tasks.js';
 import { schedulerCapability } from './core/reminders.js';
 import { promisesCapability } from './core/promises.js';
+import { waitingCapability } from './core/waiting.js';
 import { scratchpadCapability } from './planning/scratchpad.js';
 import { flashcardCapability } from './planning/flashcard.js';
 import { quizGameCapability } from './planning/quiz-game.js';
@@ -129,7 +130,7 @@ class CapabilityBootstrap {
         meetingCapability, discordUICapability, discordForumsCapability,
         discordModerationCapability, mentionProxyCapability, emailCapability, proactiveDMCapability,
         userProfileCapability, pairingCapability, approvalsCapability, behaviorsCapability, mediaWikiCapability, wolframCapability,
-        schedulerCapability, promisesCapability, sequenceCapability, sandboxCapability,
+        schedulerCapability, promisesCapability, waitingCapability, sequenceCapability, sandboxCapability,
         scratchpadCapability, selfStatsCapability,
         communityAnalyticsCapability, contextCapability, visionCapability, imageGenCapability,
         diagnoseCapability, autonomousCapability, n8nBrowserCapability, flashcardCapability,

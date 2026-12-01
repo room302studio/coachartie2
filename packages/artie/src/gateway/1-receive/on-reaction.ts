@@ -7,6 +7,7 @@
  * - Comprehensive telemetry tracking
  */
 
+import { noteEjReaction } from './ej-asks.js';
 import {
   Client,
   Events,
@@ -207,6 +208,9 @@ export function setupReactionHandler(client: Client) {
           logger.debug(`Ignoring reaction from blocked user [${shortId}]`);
           return;
         }
+
+        // EJ reacting to an ask aimed at him answers it (ej-asks.ts), on anyone's message.
+        noteEjReaction(reaction, user);
 
         // Ignore reactions on non-bot messages (we only care about reactions to our messages)
         if (!reaction.message.author?.bot || reaction.message.author.id !== client.user?.id) {

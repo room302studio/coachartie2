@@ -25,6 +25,7 @@ import { getErrorMessage, getErrorStackOrUndefined } from '../../shared/errors.j
 import { getKillSwitchPath, isGenerationMuted } from '../../shared/kill-switch.js';
 import { getStrikeMode } from '../../shared/paths.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
+import { noteEjAsk } from './ej-asks.js';
 import { decideSpeakRoute, runSpeakGate, resolveAmbientMode, isReplyToBot } from '../2-gate/speak-gate.js';
 import { publishMessage } from '../../shared/queue/enqueue-message.js';
 import { telemetry } from '../telemetry.js';
@@ -318,6 +319,11 @@ function behaviorCandidate(turn: Turn): StepResult {
   // A ping or reply to Artie is never a candidate, but in a behavior thread it still cancels a
   // waiting timer and counts as feedback. Detached; the turn itself is untouched.
   if (!turn.behaviorCandidate) observeBehaviorMessage(turn.message, turn.client);
+}
+
+/** Asks aimed at EJ, and his answers to them (ej-asks.ts). Free; never stops the turn. */
+function recordEjAsk({ message }: Turn): StepResult {
+  noteEjAsk(message);
 }
 
 function requireCoachArtiePlace({ message, shortId, isCoachArtiePlace, behaviorCandidate }: Turn): StepResult {
@@ -1120,6 +1126,7 @@ const STEPS: ReadonlyArray<readonly [name: string, step: Step]> = [
   ['artie-enemy', dropArtieEnemy],
   ['blocked-user', dropBlockedUser],
   ['opted-out', dropOptedOut],
+  ['ej-asks', recordEjAsk],
   ['behavior-candidate', behaviorCandidate],
   ['require-coach-artie-place', requireCoachArtiePlace],
   ['ambient-reaction', ambientReaction],

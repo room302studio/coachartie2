@@ -15,6 +15,7 @@ import { sbatRouter } from './routes/sbat-email-tickets.js';
 import { capabilitiesRouter } from './routes/capability-registry.js';
 import { observeRouter } from './routes/observe.js';
 import { channelDigestRouter } from './routes/channel-digest.js';
+import { ejAsksRouter } from './routes/ej-asks.js';
 import { routeRepoRouter } from './routes/route-repo.js';
 import { reflectionRouter } from './routes/reflection.js';
 import { getMetrics, getMetricsContentType } from './health/metrics.js';
@@ -122,6 +123,7 @@ export function createEngineApp(deps: Partial<EngineDeps> = {}): Express {
   // /api/observe/stats, /api/channel-digest, /api/route-repo and /api/reflection/*.
   app.use('/api', observeRouter);
   app.use('/api', channelDigestRouter);
+  app.use('/api', ejAsksRouter); // the 08:00 brief's waiting-on-EJ line
   app.use('/api', routeRepoRouter);
   app.use('/api', reflectionRouter);
 
