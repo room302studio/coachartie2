@@ -10,7 +10,7 @@
  */
 
 export interface SteamReview {
-  /** "YYYY-MM-DD HH:MM" as logged: the review's identity for "shown before". */
+  /** "YYYY-MM-DD HH:MM#<hash of the text>": two reviews in the same minute stay distinct (Codex). */
   key: string;
   at: number;
   hours: number;
@@ -19,7 +19,20 @@ export interface SteamReview {
   text: string;
 }
 
-const LINE = /^- (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) 👍 \(([\d.]+)h, ([^)]*?(?:\(Translated\))?)\): "(.*)"\s*$/u;
+// Lazy language group: "Chinese (Simplified) (Translated)" has parentheses of its own (Codex).
+const LINE = /^- (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) 👍 \(([\d.]+)h, (.+?)\): "(.*)"\s*$/u;
+export const STEAM_KEY = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}#[0-9a-f]{8}$/;
+
+/** 32-bit FNV-1a, hex: a stable short id for a review's text. */
+function fnv1a(t: string): string {
+  let h = 0x811c9dc5;
+  for (const ch of t) {
+    h ^= ch.codePointAt(0)!;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
 const MIXED = /\b(but|however|refund|refunded|wish|hopefully)\b/i;
 
 /** Parse the notes file's Review Log: thumbs-up lines only. Times are logged in UTC. */
@@ -32,7 +45,7 @@ export function parseReviewLog(doc: string): SteamReview[] {
     let translatedFrom: string | null = null;
     if (/\(Translated\)$/.test(lang)) translatedFrom = lang.replace(/\s*\(Translated\)$/, '').trim();
     else if (lang !== 'English') continue;
-    out.push({ key: m[1], at: Date.parse(`${m[1].replace(' ', 'T')}:00Z`), hours: Number(m[2]), translatedFrom, text: m[4].trim() });
+    out.push({ key: `${m[1]}#${fnv1a(m[4].trim())}`, at: Date.parse(`${m[1].replace(' ', 'T')}:00Z`), hours: Number(m[2]), translatedFrom, text: m[4].trim() });
   }
   return out;
 }

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { formatAsk, pickThanksLine, thanksLineOn } from '../capabilities/core/waiting.js';
 import { getSteamReviewNotes } from '../../shared/paths.js';
 import { readState, writeState } from '../../shared/db/kv-state.js';
-import { formatSteamLine, parseReviewLog, pickSteamReview } from '../../shared/steam-review-pick.js';
+import { STEAM_KEY, formatSteamLine, parseReviewLog, pickSteamReview } from '../../shared/steam-review-pick.js';
 
 /**
  * GET /api/ej-asks/brief: the one line for EJ's 08:00 brief (his pick, 2026-12-01), plus the
@@ -31,30 +31,38 @@ interface BriefPayload {
 }
 
 const STEAM_SHOWN_STATE = 'ej_asks.steam_shown';
-const STEAM_KEY = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
+/** Shown keys older than this can't be eligible again (the window is 3 days), so they're pruned. */
+const STEAM_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 
-function steamShown(): Set<string> {
+/** The shown-review history, or null when it can't be read or isn't a list of strings (fail closed, Codex). */
+function steamShown(): Set<string> | null {
   try {
     const arr = JSON.parse(readState(STEAM_SHOWN_STATE) ?? '[]');
-    if (Array.isArray(arr)) return new Set(arr.map(String));
+    if (!Array.isArray(arr) || !arr.every((k) => typeof k === 'string')) return null;
+    return new Set(arr);
   } catch {
-    // unreadable: treat everything as shown rather than risk a repeat
-    return new Set(['*']);
+    return null;
   }
-  return new Set();
 }
 
-export function markSteamShown(key: string): void {
-  const shown = [...steamShown()].filter((k) => k !== '*');
-  shown.push(key);
-  writeState(STEAM_SHOWN_STATE, JSON.stringify(shown.slice(-500)));
+/** Record a delivered review. False (nothing written) when the history is unreadable. */
+export function markSteamShown(key: string, now: number = Date.now()): boolean {
+  const shown = steamShown();
+  if (!shown) return false;
+  shown.add(key);
+  const keep = [...shown].filter((k) => {
+    const at = Date.parse(`${k.slice(0, 16).replace(' ', 'T')}:00Z`);
+    return !Number.isFinite(at) || at >= now - STEAM_KEEP_MS;
+  });
+  writeState(STEAM_SHOWN_STATE, JSON.stringify(keep));
+  return true;
 }
 
 /** One new positive Steam review, verbatim, or null. Off when EJ switched the thanks line off. */
 export function pickSteamLine(now: number): { line: string; key: string } | null {
   if (!thanksLineOn()) return null;
   const shown = steamShown();
-  if (shown.has('*')) return null;
+  if (!shown) return null;
   let doc = '';
   try {
     doc = readFileSync(getSteamReviewNotes(), 'utf8');
@@ -127,7 +135,10 @@ ejAsksRouter.post('/ej-asks/steam-shown', (req, res) => {
     return;
   }
   try {
-    markSteamShown(key);
+    if (!markSteamShown(key)) {
+      res.status(503).json({ error: 'shown history unreadable' });
+      return;
+    }
     res.json({ ok: true });
   } catch {
     res.status(500).json({ error: 'ej-asks unavailable' });
