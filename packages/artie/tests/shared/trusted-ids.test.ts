@@ -22,6 +22,8 @@ const MINT_SITES: Record<string, string[]> = {
   // EJ in his own DM naming a server; both files check isOwner and !context.guildId first.
   'engine/capabilities/discord/forums.ts': ['owner-dm-choice'],
   'engine/capabilities/discord/send-message.ts': ['owner-dm-choice'],
+  // EJ naming a server for the owner-only behaviors admin; the id must match a guild Artie is in.
+  'engine/capabilities/ops/behaviors.ts': ['owner-dm-choice'],
 };
 
 function walk(dir: string): string[] {

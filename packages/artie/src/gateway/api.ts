@@ -76,6 +76,41 @@ export function guildChannelEntries(guildId: string): Array<{ id: string; name: 
   return out;
 }
 
+/** The guilds Artie is in, as {id, name}. Empty when the gateway isn't up. */
+export function listBotGuilds(): Array<{ id: string; name: string }> {
+  if (!liveClient) {
+    return [];
+  }
+  return [...liveClient.guilds.cache.values()].map((g) => ({ id: String(g.id), name: String(g.name) }));
+}
+
+/**
+ * The places a behavior row can be scoped to in one guild: forums (types 15, 16) and text or
+ * announcement channels (0, 5), never threads. Empty when the gateway isn't up or the guild
+ * isn't cached. Used by the owner-only `behaviors` capability to resolve a name to an id.
+ */
+export function listGuildScopes(guildId: string): Array<{ id: string; name: string; kind: 'forum' | 'channel' }> {
+  if (!liveClient) {
+    return [];
+  }
+  const guild = liveClient.guilds.cache.get(guildId);
+  if (!guild) {
+    return [];
+  }
+  const out: Array<{ id: string; name: string; kind: 'forum' | 'channel' }> = [];
+  for (const ch of guild.channels.cache.values() as Iterable<any>) {
+    if (!ch) {
+      continue;
+    }
+    if (ch.type === 15 || ch.type === 16) {
+      out.push({ id: String(ch.id), name: String(ch.name || ''), kind: 'forum' });
+    } else if (ch.type === 0 || ch.type === 5) {
+      out.push({ id: String(ch.id), name: String(ch.name || ''), kind: 'channel' });
+    }
+  }
+  return out;
+}
+
 const proxy = () => import('./routes/discord-actions.js');
 const moderation = () => import('./routes/moderation.js');
 const mentionProxy = () => import('./routes/mention-proxy-api.js');

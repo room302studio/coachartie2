@@ -24,6 +24,12 @@
     "set_context_size",
     "set_model_tier"
   ],
+  "behaviors": [
+    "history",
+    "list",
+    "set",
+    "stats"
+  ],
   "calculator": [
     "calc",
     "calculate",

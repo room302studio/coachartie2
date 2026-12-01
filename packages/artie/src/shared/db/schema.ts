@@ -11,7 +11,7 @@
  * 4. Run `pnpm db:migrate` to apply the migration
  */
 
-import { sqliteTable, text, integer, real, index } from 'drizzle-orm/sqlite-core';
+import { sqliteTable, text, integer, real, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm';
 
 // ============================================================================
@@ -507,6 +507,66 @@ export const recurringReminders = sqliteTable(
   (table) => ({
     dueIdx: index('idx_recurring_reminders_due').on(table.active, table.nextFireAt),
     userIdx: index('idx_recurring_reminders_user').on(table.userId),
+  })
+);
+
+/**
+ * Guild behaviors (typing only: shared/db/behavior-store.ts creates these tables lazily).
+ */
+export const guildBehaviors = sqliteTable(
+  'guild_behaviors',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    guildId: text('guild_id').notNull(),
+    behavior: text('behavior').notNull(),
+    scopeType: text('scope_type').notNull(), // 'guild' | 'forum' | 'channel'
+    scopeId: text('scope_id').notNull(), // snowflake, or '*' for scope_type 'guild'
+    enabled: integer('enabled').notNull().default(0),
+    params: text('params').notNull().default('{}'),
+    setBy: text('set_by').notNull(),
+    note: text('note'),
+    updatedAt: text('updated_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+  },
+  (table) => ({
+    uniq: uniqueIndex('guild_behaviors_guild_behavior_scope').on(table.guildId, table.behavior, table.scopeId),
+  })
+);
+
+export const guildBehaviorsHistory = sqliteTable('guild_behaviors_history', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  guildId: text('guild_id').notNull(),
+  behavior: text('behavior').notNull(),
+  scopeId: text('scope_id').notNull(),
+  enabled: integer('enabled').notNull(),
+  params: text('params').notNull(),
+  changedBy: text('changed_by').notNull(),
+  reason: text('reason'),
+  at: text('at').notNull().default(sql`CURRENT_TIMESTAMP`),
+});
+
+export const behaviorPosts = sqliteTable(
+  'behavior_posts',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    guildId: text('guild_id').notNull(),
+    scopeId: text('scope_id').notNull(),
+    threadId: text('thread_id'),
+    behaviors: text('behaviors').notNull(), // csv of behavior names
+    form: text('form').notNull(), // 'message' | 'reaction' | 'tag' | 'dry-run'
+    messageId: text('message_id'),
+    targetUserId: text('target_user_id').notNull(),
+    postedAt: integer('posted_at').notNull(),
+    posCount: integer('pos_count').notNull().default(0),
+    negCount: integer('neg_count').notNull().default(0),
+    repliesCount: integer('replies_count').notNull().default(0),
+    dismissedBy: text('dismissed_by'),
+    deletedAt: integer('deleted_at'),
+    converted: integer('converted').notNull().default(0),
+    staffNote: text('staff_note'),
+  },
+  (table) => ({
+    scopeIdx: index('idx_behavior_posts_scope').on(table.guildId, table.scopeId, table.postedAt),
+    messageIdx: index('idx_behavior_posts_message').on(table.messageId),
   })
 );
 

@@ -94,6 +94,8 @@ const GATE_FLOOR: Record<string, Record<string, string>> = {
   },
   // approve replays an email/payment: taint-blocked so injected text can't approve for EJ.
   approvals: { list: 'O', approve: 'OT', deny: 'OT' },
+  // set flips a public switch: owner-only and taint-blocked; the rest are owner-only reads.
+  behaviors: { list: 'O', set: 'OT', history: 'O', stats: 'O' },
   'meeting-scheduler': {
     create: 'T', update: 'T', cancel: 'T', 'suggest-time': '', 'check-availability': '', list: '',
   },

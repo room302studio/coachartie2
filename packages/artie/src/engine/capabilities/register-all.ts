@@ -16,6 +16,7 @@ import { autonomousCapability } from './ops/autonomous.js';
 import { pairingCapability } from './people/pairing.js';
 // approvals = the owner-review queue for approval-gate.ts's gated (money / outside-Discord) calls
 import { approvalsCapability } from './ops/approvals.js';
+import { behaviorsCapability } from './ops/behaviors.js';
 // Web capabilities
 import { webCapability } from './core/web.js';
 import { httpCapability } from './core/http.js';
@@ -127,7 +128,7 @@ class CapabilityBootstrap {
         systemMonitorCapability, tasksCapability,
         meetingCapability, discordUICapability, discordForumsCapability,
         discordModerationCapability, mentionProxyCapability, emailCapability, proactiveDMCapability,
-        userProfileCapability, pairingCapability, approvalsCapability, mediaWikiCapability, wolframCapability,
+        userProfileCapability, pairingCapability, approvalsCapability, behaviorsCapability, mediaWikiCapability, wolframCapability,
         schedulerCapability, promisesCapability, sequenceCapability, sandboxCapability,
         scratchpadCapability, selfStatsCapability,
         communityAnalyticsCapability, contextCapability, visionCapability, imageGenCapability,
