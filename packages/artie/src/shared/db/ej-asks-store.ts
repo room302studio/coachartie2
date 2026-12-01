@@ -36,6 +36,7 @@ export interface AskRow {
   resolved_at: number | null;
   resolved_by: string | null;
   tries: number;
+  call_errors: number;
 }
 
 let ensuredFor: unknown = null;
@@ -59,7 +60,8 @@ function db() {
         title TEXT,
         resolved_at INTEGER,
         resolved_by TEXT,
-        tries INTEGER NOT NULL DEFAULT 0
+        tries INTEGER NOT NULL DEFAULT 0,
+        call_errors INTEGER NOT NULL DEFAULT 0
       )
     `);
     raw.exec(`CREATE INDEX IF NOT EXISTS idx_ej_asks_status ON ej_asks(status, created_at)`);
@@ -104,14 +106,21 @@ export function recordAsk(a: NewAsk): boolean {
   return info.changes > 0;
 }
 
-/** Unclassified rows inside the window, oldest first, skipping ones that failed 3 times. */
+/**
+ * A call that threw for this row (network, provider rejection). Moves it behind cleaner rows so
+ * one poisoned message can't block the queue; past MAX_CALL_ERRORS it stops being tried.
+ */
+export const MAX_CALL_ERRORS = 12;
+
+/** Unclassified rows inside the window: fewest call errors first, then oldest. Skips rows with
+ * 3 unusable replies or MAX_CALL_ERRORS failed calls. */
 export function listUnclassified(limit = 20, now: number = Date.now()): AskRow[] {
   return db()
     .prepare(
-      `SELECT * FROM ej_asks WHERE status = 'new' AND tries < 3 AND created_at >= ?
-       ORDER BY created_at ASC LIMIT ?`
+      `SELECT * FROM ej_asks WHERE status = 'new' AND tries < 3 AND call_errors < ? AND created_at >= ?
+       ORDER BY call_errors ASC, created_at ASC LIMIT ?`
     )
-    .all(windowStart(now), limit) as AskRow[];
+    .all(MAX_CALL_ERRORS, windowStart(now), limit) as AskRow[];
 }
 
 /** Store the model's verdict. Only touches rows still 'new' (EJ may have answered meanwhile). */
@@ -122,6 +131,10 @@ export function classifyAsk(id: number, verdict: { isAsk: boolean; title: string
   let status: AskStatus = 'chatter';
   if (verdict.isAsk) status = 'open';
   db().prepare(`UPDATE ej_asks SET status = ?, title = ? WHERE id = ? AND status = 'new'`).run(status, title, id);
+}
+
+export function bumpCallErrors(id: number): void {
+  db().prepare(`UPDATE ej_asks SET call_errors = call_errors + 1 WHERE id = ?`).run(id);
 }
 
 export function bumpTries(id: number): void {

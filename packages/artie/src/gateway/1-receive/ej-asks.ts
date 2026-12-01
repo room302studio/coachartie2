@@ -42,12 +42,13 @@ export function noteEjAsk(message: Message): void {
       const repliedTo = message.reference?.messageId;
       if (repliedTo) n += resolveByMessage(repliedTo, 'reply');
       // A reply answers exactly the message it replies to; Discord's automatic reply mention
-      // must not also close the same person's other asks (Codex). Threads still close wholesale.
+      // must not also close the same person's other asks, in a thread either (Codex). A plain post in
+      // a thread closes everything asked there before it.
       let mentioned: string[] = [];
       if (!repliedTo) {
         mentioned = [...(message.mentions.users?.keys() ?? [])].filter((id) => id !== OWNER_USER_ID);
       }
-      if (isThread || mentioned.length > 0) {
+      if ((isThread && !repliedTo) || mentioned.length > 0) {
         n += resolveByEjPost({ channelId: message.channelId, isThread, mentionedUserIds: mentioned, at: now });
       }
       if (n > 0) logger.info(`📥 ej-asks: ${n} answered by EJ in ${channelLabel(message)}`);

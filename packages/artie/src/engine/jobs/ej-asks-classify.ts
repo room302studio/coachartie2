@@ -10,7 +10,7 @@
 import { logger } from '../../shared/logger.js';
 import { parseModelJson } from '../../shared/model-json.js';
 import type { JsonOutputSpec } from '../../shared/structured-output.js';
-import { bumpTries, classifyAsk, listUnclassified, type AskRow } from '../../shared/db/ej-asks-store.js';
+import { bumpCallErrors, bumpTries, classifyAsk, listUnclassified, type AskRow } from '../../shared/db/ej-asks-store.js';
 import { openRouterService } from '../4-generate/openrouter.js';
 
 function classifyModel(env: NodeJS.ProcessEnv = process.env): string {
@@ -60,9 +60,9 @@ export function parseClassifyResponse(raw: string): Verdict | null {
 }
 
 /**
- * Classify what's waiting, one call per message (~$0.0001 each). A failed call (network, API,
- * credits) stops the tick and costs the rows nothing: they wait for the next tick. Only a reply
- * that arrived but was unusable counts against a row's 3 tries.
+ * Classify what's waiting, one call per message (~$0.0001 each). A call that throws moves that
+ * row to the back (call_errors) without touching its 3 tries; two in a row end the tick. Only a
+ * reply that arrived but was unusable counts against the tries.
  */
 export async function classifyPendingEjAsks(): Promise<number> {
   const rows = listUnclassified(10);
@@ -71,6 +71,7 @@ export async function classifyPendingEjAsks(): Promise<number> {
   if (creditMonitor.areCreditsExhausted()) return 0;
 
   let n = 0;
+  let failures = 0;
   for (const r of rows) {
     let raw: string;
     try {
@@ -82,9 +83,15 @@ export async function classifyPendingEjAsks(): Promise<number> {
         { guildId: r.guild_id, maxTokens: 300, stepType: 'ej_asks', jsonOutput: CLASSIFY_OUTPUT }
       );
     } catch (error) {
-      logger.warn('ej-asks: classify call failed; will retry next tick', error);
-      break;
+      // This row goes to the back of the queue; two failures in a row look like an outage, so
+      // the tick stops there (Codex: one rejected message must not block the rest).
+      bumpCallErrors(r.id);
+      failures++;
+      logger.warn('ej-asks: classify call failed; will retry later', error);
+      if (failures >= 2) break;
+      continue;
     }
+    failures = 0;
     const v = parseClassifyResponse(raw);
     if (v) {
       classifyAsk(r.id, v);

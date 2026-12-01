@@ -4,6 +4,7 @@ import {
   ASK_WINDOW_DAYS,
   FOLLOW_UP_MS,
   appendFollowUp,
+  bumpCallErrors,
   classifyAsk,
   listOpenAsks,
   listUnclassified,
@@ -95,5 +96,12 @@ describe('ej asks store', () => {
     expect(appendFollowUp({ channelId: 'c1', authorId: 'hudson', text: 'late', at: T0 + FOLLOW_UP_MS + 1 })).toBe(false);
     expect(appendFollowUp({ channelId: 'c1', authorId: 'frug', text: 'other person', at: T0 + 1000 })).toBe(false);
     expect(listUnclassified(50, T0).find((r) => r.id === a.id)!.excerpt).toBe('@EJ quick q / can I post the trailer today?');
+  });
+
+  it('a row whose calls keep failing goes to the back of the queue', () => {
+    const a = ask();
+    const b = ask();
+    bumpCallErrors(a.id);
+    expect(listUnclassified(50, T0).map((r) => r.id)).toEqual([b.id, a.id]);
   });
 });
