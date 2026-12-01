@@ -45,8 +45,23 @@ describe('noteEjAsk', () => {
 });
 
 describe('parseClassifyResponse', () => {
-  it('keeps well-formed verdicts and skips junk', () => {
-    const v = parseClassifyResponse('{"asks":[{"id":3,"ask":true,"title":"Send keys"},{"id":"x"},{"id":4,"ask":false,"title":null}]}');
-    expect([...v.entries()]).toEqual([[3, { isAsk: true, title: 'Send keys' }], [4, { isAsk: false, title: null }]]);
+  it('a yes needs a title; junk is unusable', () => {
+    expect(parseClassifyResponse('{"ask":true,"title":"Send keys"}')).toEqual({ isAsk: true, title: 'Send keys' });
+    expect(parseClassifyResponse('{"ask":false,"title":null}')).toEqual({ isAsk: false, title: null });
+    expect(parseClassifyResponse('{"ask":true,"title":null}')).toBeNull();
+    expect(parseClassifyResponse('nope')).toBeNull();
+  });
+});
+
+describe('EJ answering', () => {
+  it('a reply closes only that message, not the same person\'s other ask', () => {
+    const a = msg({ mentions: [OWNER_USER_ID] });
+    const b = msg({ mentions: [OWNER_USER_ID] });
+    noteEjAsk(a);
+    noteEjAsk(b);
+    const reply = msg({ authorId: OWNER_USER_ID, mentions: ['hudson'], repliedTo: 'hudson' });
+    reply.reference = { messageId: a.id };
+    noteEjAsk(reply);
+    expect(listUnclassified(50, 1_800_000_000_000).map((r) => r.message_id)).toEqual([b.id]);
   });
 });

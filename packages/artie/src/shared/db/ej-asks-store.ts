@@ -118,8 +118,9 @@ export function listUnclassified(limit = 20, now: number = Date.now()): AskRow[]
 export function classifyAsk(id: number, verdict: { isAsk: boolean; title: string | null }): void {
   let title: string | null = null;
   if (verdict.title) title = verdict.title.replace(/\s+/g, ' ').trim().slice(0, 100);
+  if (verdict.isAsk && !title) return; // unusable: stays 'new' for a retry (Codex)
   let status: AskStatus = 'chatter';
-  if (verdict.isAsk && title) status = 'open';
+  if (verdict.isAsk) status = 'open';
   db().prepare(`UPDATE ej_asks SET status = ?, title = ? WHERE id = ? AND status = 'new'`).run(status, title, id);
 }
 

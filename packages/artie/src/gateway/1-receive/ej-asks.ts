@@ -35,18 +35,21 @@ export function noteEjAsk(message: Message): void {
     const now = message.createdTimestamp || Date.now();
 
     if (message.author.id === OWNER_USER_ID) {
+      const isThread = Boolean((message.channel as any)?.isThread?.());
       let n = 0;
+      // A thread started from a message has that message's id: answering in the thread answers it.
+      if (isThread) n += resolveByMessage(message.channelId, 'thread-post');
       const repliedTo = message.reference?.messageId;
       if (repliedTo) n += resolveByMessage(repliedTo, 'reply');
-      const mentioned = [...(message.mentions.users?.keys() ?? [])].filter((id) => id !== OWNER_USER_ID);
-      const repliedUser = message.mentions.repliedUser?.id;
-      if (repliedUser && repliedUser !== OWNER_USER_ID) mentioned.push(repliedUser);
-      n += resolveByEjPost({
-        channelId: message.channelId,
-        isThread: Boolean((message.channel as any)?.isThread?.()),
-        mentionedUserIds: mentioned,
-        at: now,
-      });
+      // A reply answers exactly the message it replies to; Discord's automatic reply mention
+      // must not also close the same person's other asks (Codex). Threads still close wholesale.
+      let mentioned: string[] = [];
+      if (!repliedTo) {
+        mentioned = [...(message.mentions.users?.keys() ?? [])].filter((id) => id !== OWNER_USER_ID);
+      }
+      if (isThread || mentioned.length > 0) {
+        n += resolveByEjPost({ channelId: message.channelId, isThread, mentionedUserIds: mentioned, at: now });
+      }
       if (n > 0) logger.info(`📥 ej-asks: ${n} answered by EJ in ${channelLabel(message)}`);
       return;
     }

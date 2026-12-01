@@ -78,7 +78,9 @@ export const waitingCapability: RegisteredCapability = {
       if (id === null) return '❌ Which one? Give the ask id, e.g. A12.';
       const ask = getAsk(id);
       if (!ask) return `❌ No ask A${id}.`;
-      if (!markAskDone(id, now)) return `A${id} was already closed (${ask.status}).`;
+      if (!markAskDone(id, now)) return `A${id} was already closed.`;
+      // In a server, say nothing about what it was: it may come from a team channel (Codex).
+      if (context?.guildId && ask.channel_id !== context?.channelId) return `✅ A${id} closed.`;
       return `✅ A${id} closed: ${ask.title ?? ask.excerpt.slice(0, 60)}`;
     }
 
