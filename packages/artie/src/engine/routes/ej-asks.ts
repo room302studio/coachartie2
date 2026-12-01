@@ -31,7 +31,9 @@ interface BriefPayload {
 }
 
 const STEAM_SHOWN_STATE = 'ej_asks.steam_shown';
-/** Shown keys older than this can't be eligible again (the window is 3 days), so they're pruned. */
+/** A week: reviews are never repeated, so "new to EJ" is the bar, and a week holds a few gems. */
+const STEAM_SINCE_MS = 7 * 24 * 60 * 60 * 1000;
+/** Shown keys older than this can't be eligible again (the window is 7 days), so they're pruned. */
 const STEAM_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** The shown-review history, or null when it can't be read or isn't a list of strings (fail closed, Codex). */
@@ -69,7 +71,7 @@ export function pickSteamLine(now: number): { line: string; key: string } | null
   } catch {
     return null;
   }
-  const r = pickSteamReview(parseReviewLog(doc), now - THANKS_SINCE_MS, shown);
+  const r = pickSteamReview(parseReviewLog(doc), now - STEAM_SINCE_MS, shown);
   if (!r) return null;
   return { line: formatSteamLine(r), key: r.key };
 }
