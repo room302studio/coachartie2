@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+vi.mock('../../../src/shared/config/guilds.js', async (orig) => {
+  const actual = await orig<typeof import('../../../src/shared/config/guilds.js')>();
+  return { ...actual, isGuildWhitelisted: vi.fn(() => true) };
+});
+
 import { getSyncDb } from '../../../src/shared/db/client.js';
 import {
   GUILD_SCOPE_ID,
@@ -9,10 +14,12 @@ import {
   getPost,
   isThreadMuted,
   isUserMuted,
+  muteUser,
   recordAct,
   resetBehaviorStoreForTests,
   setBehavior,
   setPostMessageId,
+  unmuteUser,
 } from '../../../src/shared/db/behavior-store.js';
 import {
   BEHAVIOR_BUTTON_PREFIX,
@@ -22,6 +29,7 @@ import {
   noteThreadMessage,
   setupBehaviorSignals,
 } from '../../../src/gateway/behaviors/signals.js';
+import { writeState } from '../../../src/shared/db/kv-state.js';
 import { testGuildId } from '../../test-ids.js';
 
 const G1 = testGuildId('g1');
@@ -218,6 +226,7 @@ describe('listeners', () => {
     counter += 1;
     const threadId = `tt${counter}`;
     const id = recordAct({ guildId: G1, scopeId: 'forum-1', threadId, behaviors: [FILES], targetUserId: 'poster', form: 'tag', messageId: 'x' });
+    writeState(`behaviors:tag:${threadId}`, 'tag1');
     const parent = { availableTags: [{ id: 'tag1', name: 'needs file' }] };
     const oldThread = { id: threadId, guildId: 'g1', appliedTags: ['tag1'], parent };
     const newThread = { id: threadId, guildId: 'g1', appliedTags: [], parent };
@@ -229,6 +238,7 @@ describe('listeners', () => {
     counter += 1;
     const t2 = `tt${counter}`;
     const id2 = recordAct({ guildId: G1, scopeId: 'forum-1', threadId: t2, behaviors: [FILES], targetUserId: 'poster', form: 'tag', messageId: 'y' });
+    writeState(`behaviors:tag:${t2}`, 'tag1');
     await noteFileArrived(t2, 'poster');
     client.emit('threadUpdate', { ...oldThread, id: t2 }, { ...newThread, id: t2 });
     await flush();
@@ -238,23 +248,69 @@ describe('listeners', () => {
 });
 
 describe('noteFileArrived', () => {
-  it('marks converted and removes the tag named in params', async () => {
-    turnOn(G1, 'forum-1', FILES, { tagName: 'needs file' });
+  function liveThread(applied: string[], tagName = 'Needs File') {
+    const setAppliedTags = vi.fn().mockResolvedValue(undefined);
+    const channel = {
+      isThread: () => true,
+      locked: false,
+      archived: false,
+      appliedTags: applied,
+      parent: { availableTags: [{ id: 'tag1', name: tagName }] },
+      guild: { members: { fetch: vi.fn().mockResolvedValue({ roles: { cache: { map: () => [] } } }) } },
+      setAppliedTags,
+    };
+    return { channel, setAppliedTags };
+  }
+
+  it('marks converted and removes the stored tag id, even when the name differs in case', async () => {
+    turnOn(G1, 'forum-1', FILES, { tagName: 'needs file', dryRun: false });
     const { client } = fakeClient();
     setupBehaviorSignals(client as never);
-    const setAppliedTags = vi.fn().mockResolvedValue(undefined);
-    client.channels.fetch.mockResolvedValue({
-      isThread: () => true,
-      appliedTags: ['tag1', 'other'],
-      parent: { availableTags: [{ id: 'tag1', name: 'needs file' }] },
-      setAppliedTags,
-    });
+    const { channel, setAppliedTags } = liveThread(['tag1', 'other'], 'NEEDS file');
+    client.channels.fetch.mockResolvedValue(channel);
     const id = recordAct({ guildId: G1, scopeId: 'forum-1', threadId: 'tf', behaviors: [FILES], targetUserId: 'poster', form: 'tag', messageId: 'x' });
+    writeState('behaviors:tag:tf', 'tag1');
     await noteFileArrived('tf', 'someone-else');
     expect(getPost(id)?.converted).toBe(false);
     await noteFileArrived('tf', 'poster');
     expect(getPost(id)?.converted).toBe(true);
     expect(setAppliedTags).toHaveBeenCalledWith(['other']);
+  });
+
+  it('a dry-run row, a switched-off row, a muted poster or a locked thread never touches Discord', async () => {
+    turnOn(G1, 'forum-1', FILES, { tagName: 'needs file' });
+    const { client } = fakeClient();
+    setupBehaviorSignals(client as never);
+    const cases: Array<[string, () => void, (c: ReturnType<typeof liveThread>['channel']) => void]> = [
+      ['dry-run', () => undefined, () => undefined],
+      ['off', () => setBehavior({ guildId: G1, behavior: FILES, scopeType: 'forum', scopeId: 'forum-1', enabled: false, setBy: 'owner:1', params: { dryRun: false } }), () => undefined],
+      ['muted poster', () => { setBehavior({ guildId: G1, behavior: FILES, scopeType: 'forum', scopeId: 'forum-1', enabled: true, setBy: 'owner:1', params: { dryRun: false } }); muteUser('poster'); }, () => undefined],
+      ['locked', () => { setBehavior({ guildId: G1, behavior: FILES, scopeType: 'forum', scopeId: 'forum-1', enabled: true, setBy: 'owner:1', params: { dryRun: false } }); unmuteUser('poster'); }, (c) => { c.locked = true; }],
+    ];
+    for (const [name, setup, tweak] of cases) {
+      setup();
+      const { channel, setAppliedTags } = liveThread(['tag1']);
+      tweak(channel);
+      client.channels.fetch.mockResolvedValue(channel);
+      counter += 1;
+      const threadId = `tg${counter}`;
+      recordAct({ guildId: G1, scopeId: 'forum-1', threadId, behaviors: [FILES], targetUserId: 'poster', form: 'tag', messageId: 'x' });
+      writeState(`behaviors:tag:${threadId}`, 'tag1');
+      await noteFileArrived(threadId, 'poster');
+      expect(setAppliedTags, name).not.toHaveBeenCalled();
+    }
+  });
+
+  it('tag removal is detected by the stored id, not the name casing', async () => {
+    turnOn(G1, 'forum-1', FILES, { tagName: 'needs file' });
+    const { client } = fakeClient();
+    setupBehaviorSignals(client as never);
+    const id = recordAct({ guildId: G1, scopeId: 'forum-1', threadId: 'tc', behaviors: [FILES], targetUserId: 'poster', form: 'tag', messageId: 'x' });
+    writeState('behaviors:tag:tc', 'tag1');
+    const parent = { availableTags: [{ id: 'tag1', name: 'NEEDS FILE' }] };
+    client.emit('threadUpdate', { id: 'tc', guildId: 'g1', appliedTags: ['tag1'], parent }, { id: 'tc', guildId: 'g1', appliedTags: [], parent });
+    await flush();
+    expect(getPost(id)?.negCount).toBe(1);
   });
 });
 

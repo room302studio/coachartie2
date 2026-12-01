@@ -11,6 +11,11 @@ export interface AskForFilesParams {
 
 const FILE_RE = /\.(log|metro)$/i;
 
+/** The one rule for "this attachment is what the ask wanted" (the ask and the conversion). */
+export function isRequiredFile(name: string): boolean {
+  return FILE_RE.test(name);
+}
+
 export const askForFiles: BehaviorDef<AskForFilesParams> = {
   name: 'thread.ask_for_files',
   needs: { messageContent: true },
@@ -31,7 +36,7 @@ export const askForFiles: BehaviorDef<AskForFilesParams> = {
     if (!params.tagName) {
       return null;
     }
-    if (ctx.attachmentNames.some((name) => FILE_RE.test(name))) {
+    if (ctx.attachmentNames.some((name) => isRequiredFile(name))) {
       return null;
     }
     return { kind: 'tag', tagName: params.tagName };

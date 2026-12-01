@@ -11,7 +11,7 @@ vi.hoisted(() => {
 
 vi.mock('../../../src/gateway/behaviors/runner.js', async (orig) => {
   const actual = await orig<typeof import('../../../src/gateway/behaviors/runner.js')>();
-  return { ...actual, handleBehaviorMessage: vi.fn() };
+  return { ...actual, handleBehaviorMessage: vi.fn(), observeBehaviorMessage: vi.fn() };
 });
 vi.mock('../../../src/gateway/commands/quiz/command.js', () => ({ handleQuizAnswer: vi.fn(async () => true) }));
 vi.mock('../../../src/shared/guild-budget.js', () => ({
@@ -20,7 +20,7 @@ vi.mock('../../../src/shared/guild-budget.js', () => ({
 }));
 
 import { setupMessageHandler } from '../../../src/gateway/1-receive/on-message.js';
-import { handleBehaviorMessage } from '../../../src/gateway/behaviors/runner.js';
+import { handleBehaviorMessage, observeBehaviorMessage } from '../../../src/gateway/behaviors/runner.js';
 import { handleQuizAnswer } from '../../../src/gateway/commands/quiz/command.js';
 import { checkGuildBudget } from '../../../src/shared/guild-budget.js';
 import { BLOCKED_USER_IDS } from '../../../src/shared/blocklist.js';
@@ -36,6 +36,7 @@ beforeEach(() => {
   rmSync(KILL, { force: true });
   process.env.STRIKE_PATH = join(tmp, 'STRIKE');
   vi.mocked(handleBehaviorMessage).mockClear();
+  vi.mocked(observeBehaviorMessage).mockClear();
   vi.mocked(handleQuizAnswer).mockClear();
   vi.mocked(checkGuildBudget).mockReturnValue(null);
   const client = makeClient() as unknown as { on: (e: string, fn: Listener) => void; user: { id: string } };
@@ -96,6 +97,17 @@ describe('behavior-candidate / forum-behaviors steps', () => {
     vi.mocked(checkGuildBudget).mockReturnValue(null);
     await listener(msg(G1, { authorId: [...BLOCKED_USER_IDS][0] }));
     expect(handleBehaviorMessage).not.toHaveBeenCalled();
+  });
+
+  it('a ping is not a candidate but is still observed for feedback and timer cancellation', async () => {
+    turnOn(G1, 'thread.version_dupe_check');
+    const m = msg(G1, { content: '@Artie go away' });
+    (m.mentions.users as unknown as { has: () => boolean }).has = () => true;
+    await listener(m);
+    expect(handleBehaviorMessage).not.toHaveBeenCalled();
+    expect(observeBehaviorMessage).toHaveBeenCalledTimes(1);
+    await listener(msg(G1));
+    expect(observeBehaviorMessage).toHaveBeenCalledTimes(1);
   });
 
   it('a bot author is never a candidate', async () => {

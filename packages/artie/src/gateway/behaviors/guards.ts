@@ -8,7 +8,7 @@
  * A reason code is returned for the log line. Never message text.
  */
 import { existsSync } from 'fs';
-import type { Client, Message, ThreadChannel } from 'discord.js';
+import type { Client, Guild, Message, ThreadChannel } from 'discord.js';
 import { checkGuildBudget } from '../../shared/guild-budget.js';
 import { BLOCKED_USER_IDS, isBlockedUser } from '../../shared/blocklist.js';
 import { hasArtieEnemyRole } from '../../shared/artie-enemy.js';
@@ -79,6 +79,43 @@ export async function recentThreadMessages(thread: ThreadChannel): Promise<Messa
   }
 }
 
+/**
+ * The poster's role names right now (`force` bypasses the member cache), or null when the member
+ * can't be read: the caller stays silent then. Roles captured at thread open go stale in the delay.
+ */
+export async function currentRoleNames(
+  guild: Pick<Guild, 'members'>,
+  userId: string,
+  force: boolean
+): Promise<string[] | null> {
+  try {
+    const member = await guild.members.fetch({ user: userId, force });
+    return member.roles.cache.map((r) => r.name);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Per-scope async lock (one Node process): runs `work` after every earlier holder of `key`
+ * finished, so the final guard check and the visible act are one step that cannot interleave.
+ */
+const locks = new Map<string, Promise<void>>();
+export async function withScopeLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const previous = locks.get(key) ?? Promise.resolve();
+  const run = previous.then(work);
+  const tail = run.then(
+    () => undefined,
+    () => undefined
+  );
+  locks.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (locks.get(key) === tail) locks.delete(key);
+  }
+}
+
 export interface GuardInput {
   client: Client;
   guildId: TrustedGuildId;
@@ -94,6 +131,8 @@ export interface GuardInput {
    * claim and whether Artie already spoke in the thread.
    */
   needsMessageSlot: boolean;
+  /** True for taking one of Artie's own acts back (tag cleanup): it adds no noise, so no cap. */
+  ignoreCap?: boolean;
 }
 
 export type GuardResult =
@@ -133,6 +172,7 @@ export async function checkBehaviorGuards(input: GuardInput): Promise<GuardResul
     }
   }
 
+  if (input.ignoreCap) return { ok: true, rows, threadMessages };
   const cap = dailyCapFor(rows);
   const used = countPostsToday(guildId, scopeId, easternDayKey(), ['message', 'reaction', 'tag']);
   if (used >= cap) return no('daily-cap');

@@ -26,6 +26,7 @@ import { isGuildWhitelisted } from '../../shared/config/guilds.js';
 import { mintTrusted, type TrustedChannelId, type TrustedGuildId, type TrustedUserId } from '../../shared/trusted-ids.js';
 import {
   claimThreadMessage,
+  hasBehaviorRows,
   liveBehaviorsFor,
   postsForThread,
   recordAct,
@@ -33,10 +34,19 @@ import {
   type BehaviorRow,
 } from '../../shared/db/behavior-store.js';
 import type { BehaviorName } from '../../shared/behavior-names.js';
+import { writeState } from '../../shared/db/kv-state.js';
 import { checkOutbound } from '../4-reply/outbound-gate.js';
 import { BEHAVIORS, type BehaviorContext, type BehaviorDef, type Contribution } from './registry.js';
 import { dismissButtonRow, noteFileArrived, noteThreadMessage } from './signals.js';
-import { artieAlreadyPosted, behaviorScopeId, checkBehaviorGuards, isDryRun } from './guards.js';
+import {
+  behaviorScopeId,
+  checkBehaviorGuards,
+  currentRoleNames,
+  isDryRun,
+  withScopeLock,
+  type GuardResult,
+} from './guards.js';
+import { isRequiredFile } from './ask-for-files.js';
 import { takeStaffNote } from './version-dupe-check.js';
 
 const DEFAULT_DELAY_SECONDS = 180;
@@ -171,6 +181,37 @@ export function handleBehaviorMessage(message: Message, client: Client): void {
   }
 }
 
+/** Another human writing in a thread with a waiting timer cancels it (the poster does not). */
+function cancelPendingIfOtherHuman(message: Message, threadId: string): void {
+  const waiting = pending.get(threadId);
+  if (waiting && message.author.id !== waiting.posterId) {
+    clearTimeout(waiting.timer);
+    pending.delete(threadId);
+    logDecision('thread-open', threadId, 'cancelled-human-first');
+  }
+}
+
+/**
+ * Hand-off for human messages that are NOT behavior candidates (pings, replies to Artie): in a
+ * thread they still cancel a waiting timer and feed feedback ("@Artie go away"), without
+ * touching the normal turn. No rows in the guild is one cached lookup and nothing else.
+ */
+export function observeBehaviorMessage(message: Message, client: Client): void {
+  try {
+    if (!message.guildId || message.author.bot || message.webhookId) return;
+    const ids = mintTrusted({ guildId: message.guildId }, 'discord-turn');
+    if (!ids.guildId || !hasBehaviorRows(ids.guildId)) return;
+    const base = baseOf(message);
+    if (!base || !base.threadId || message.id === message.channelId) return;
+    cancelPendingIfOtherHuman(message, base.threadId);
+    void handleLater(message, base, hasMessageContentIntent(client)).catch((error) =>
+      logger.error('forum-behavior: observe failed', error)
+    );
+  } catch (error) {
+    logger.warn('forum-behavior: observe hand-off failed', error);
+  }
+}
+
 function route(message: Message, client: Client): void {
   const base = baseOf(message);
   if (!base) return;
@@ -178,12 +219,7 @@ function route(message: Message, client: Client): void {
   const isStarter = base.thread !== null && message.id === message.channelId;
 
   if (base.threadId && !isStarter) {
-    const waiting = pending.get(base.threadId);
-    if (waiting && message.author.id !== waiting.posterId) {
-      clearTimeout(waiting.timer);
-      pending.delete(base.threadId);
-      logDecision('thread-open', base.threadId, 'cancelled-human-first');
-    }
+    cancelPendingIfOtherHuman(message, base.threadId);
     void handleLater(message, base, intent).catch((error) => logger.error('forum-behavior: later-message failed', error));
   }
 
@@ -203,8 +239,13 @@ async function handleLater(message: Message, base: Base, intent: boolean): Promi
   if (!base.threadId) return;
   if (postsForThread(base.threadId).length === 0) return;
   await noteThreadMessage(message);
-  const hasFile = (message.attachments?.size ?? 0) > 0;
-  if (intent && hasFile && base.thread?.ownerId === message.author.id) {
+  let wanted = false;
+  if (intent) {
+    for (const att of message.attachments?.values() ?? []) {
+      if (att.name && isRequiredFile(att.name)) wanted = true;
+    }
+  }
+  if (wanted && base.thread?.ownerId === message.author.id) {
     await noteFileArrived(base.threadId, message.author.id);
   }
 }
@@ -318,117 +359,202 @@ async function evaluateAll(
   return out;
 }
 
-async function fire(message: Message, client: Client, base: Base, intent: boolean): Promise<void> {
-  const guard = await checkBehaviorGuards({
+/** The guard with the poster's CURRENT roles (they change during the delay). */
+async function freshGuard(
+  client: Client,
+  message: Message,
+  base: Base,
+  needsMessageSlot: boolean,
+  force: boolean
+): Promise<GuardResult> {
+  let roles = base.roleNames;
+  if (message.guild) {
+    const current = await currentRoleNames(message.guild, base.posterId, force);
+    if (current === null) return { ok: false, reason: 'member-unreadable' };
+    roles = current;
+  }
+  return checkBehaviorGuards({
     client,
     guildId: base.guildId,
     scopeId: base.scopeId,
     threadId: base.threadId,
     thread: base.thread,
     posterId: base.posterId,
-    posterRoleNames: base.roleNames,
-    needsMessageSlot: true,
+    posterRoleNames: roles,
+    needsMessageSlot,
   });
+}
+
+function lockKey(base: Base): string {
+  return `${base.guildId}:${base.scopeId}`;
+}
+
+async function fire(message: Message, client: Client, base: Base, intent: boolean): Promise<void> {
+  const guard = await freshGuard(client, message, base, true, false);
   if (!guard.ok) {
     logDecision('thread-open', base.threadId, guard.reason);
     return;
   }
   const list = runnables(guard.rows, 'thread-open', intent);
   const collected = await evaluateAll(list, message, base, intent, guard.threadMessages);
-  await apply(collected, message, base, true);
+  await apply(collected, message, client, base, true);
 }
 
 async function runThreadMessage(message: Message, client: Client, base: Base, intent: boolean): Promise<void> {
-  const guard = await checkBehaviorGuards({
-    client,
-    guildId: base.guildId,
-    scopeId: base.scopeId,
-    threadId: base.threadId,
-    thread: base.thread,
-    posterId: base.posterId,
-    posterRoleNames: base.roleNames,
-    needsMessageSlot: false,
-  });
+  const guard = await freshGuard(client, message, base, false, false);
   if (!guard.ok) {
     logDecision('thread-message', base.threadId, guard.reason);
     return;
   }
   const list = runnables(guard.rows, 'thread-message', intent);
   const collected = await evaluateAll(list, message, base, intent, []);
-  await apply(collected, message, base, false);
+  await apply(collected, message, client, base, false);
 }
 
 function flattenLine(text: string): string {
   return text.replace(/\s*\n\s*/g, ' ').trim().slice(0, MAX_LINE_CHARS);
 }
 
-async function apply(collected: Collected[], message: Message, base: Base, slotChecked: boolean): Promise<void> {
-  const live: Collected[] = [];
+type LineItem = Collected & { contribution: Extract<Contribution, { kind: 'line' }> };
+
+function isLine(item: Collected): item is LineItem {
+  return item.contribution.kind === 'line';
+}
+
+/** What a dry-run row would have done, for EJ to read in `stats`. Never the user's text. */
+function recordDryRun(item: Collected, message: Message, base: Base, githubNote: string | null): void {
+  const c = item.contribution;
+  let would = `would ${c.kind}`;
+  if (c.kind === 'line') {
+    would = `would say: ${flattenLine(c.text)}`;
+  } else if (c.kind === 'reaction') {
+    would = `would react ${c.emoji}`;
+  } else if (c.kind === 'tag') {
+    would = `would tag ${c.tagName}`;
+  }
+  const notes = [would];
+  if (githubNote && item.row.behavior === 'thread.version_dupe_check') {
+    notes.push(githubNote);
+  }
+  recordAct({
+    form: 'dry-run',
+    guildId: base.guildId,
+    scopeId: base.scopeId,
+    threadId: base.threadId,
+    behaviors: [item.row.behavior],
+    targetUserId: base.posterId,
+    messageId: message.id,
+    staffNote: notes.join(' | '),
+  });
+  logDecision(item.row.behavior, base.threadId, `dry-run-${item.contribution.kind}`);
+}
+
+/**
+ * Each visible act is its own step: under the scope lock, the full guard re-runs against the
+ * CURRENT rows (dry-run, enabled, master, kill switch, mutes, roles, cap, claim), and only then
+ * does the act happen and get counted, so nothing evaluated during a slow await can slip out.
+ */
+async function apply(
+  collected: Collected[],
+  message: Message,
+  client: Client,
+  base: Base,
+  isOpen: boolean
+): Promise<void> {
   // Always taken (and so cleared) once per evaluation, whatever happens next.
   let githubNote: string | null = null;
   if (base.threadId) {
     githubNote = takeStaffNote(base.threadId);
   }
+  const lineItems = collected.filter(isLine);
+  if (lineItems.length > 0) {
+    await withScopeLock(lockKey(base), () => applyLines(lineItems, message, client, base, isOpen, githubNote));
+  }
   for (const item of collected) {
-    if (isDryRun(item.row)) {
-      // What he would have done, for EJ to read in `stats` during the dry-run week. Artie's own
-      // line (a thread link and a confidence phrase), never the user's text.
-      const c = item.contribution;
-      let would = `would ${c.kind}`;
-      if (c.kind === 'line') {
-        would = `would say: ${flattenLine(c.text)}`;
-      } else if (c.kind === 'reaction') {
-        would = `would react ${c.emoji}`;
-      } else if (c.kind === 'tag') {
-        would = `would tag ${c.tagName}`;
-      }
-      const notes = [would];
-      if (githubNote && item.row.behavior === 'thread.version_dupe_check') {
-        notes.push(githubNote);
-      }
-      recordAct({
-        form: 'dry-run',
-        guildId: base.guildId,
-        scopeId: base.scopeId,
-        threadId: base.threadId,
-        behaviors: [item.row.behavior],
-        targetUserId: base.posterId,
-        messageId: message.id,
-        staffNote: notes.join(' | '),
-      });
-      logDecision(item.row.behavior, base.threadId, `dry-run-${item.contribution.kind}`);
+    if (isLine(item)) continue;
+    await withScopeLock(lockKey(base), () => applyOther(item, message, client, base, githubNote));
+  }
+}
+
+async function applyLines(
+  items: LineItem[],
+  message: Message,
+  client: Client,
+  base: Base,
+  isOpen: boolean,
+  githubNote: string | null
+): Promise<void> {
+  const guard = await freshGuard(client, message, base, true, true);
+  if (!guard.ok) {
+    logDecision(items.map((i) => i.row.behavior).join(','), base.threadId, guard.reason);
+    return;
+  }
+  const live: LineItem[] = [];
+  for (const item of items) {
+    const current = guard.rows.find((r) => r.behavior === item.row.behavior);
+    if (!current) {
+      logDecision(item.row.behavior, base.threadId, 'not-live');
+    } else if (isDryRun(current)) {
+      recordDryRun(item, message, base, githubNote);
     } else {
       live.push(item);
     }
   }
-
-  const lines = live
-    .filter((c): c is Collected & { contribution: Extract<Contribution, { kind: 'line' }> } => c.contribution.kind === 'line')
-    .sort((a, b) => b.contribution.priority - a.contribution.priority)
-    .slice(0, MAX_LINES);
-  if (lines.length > 0) {
-    let staffNote: string | null = null;
-    if (lines.some((l) => l.row.behavior === 'thread.version_dupe_check')) {
-      staffNote = githubNote;
-    }
-    await sendLines(lines, message, base, slotChecked, staffNote);
+  const lines = live.sort((a, b) => b.contribution.priority - a.contribution.priority).slice(0, MAX_LINES);
+  if (lines.length === 0) return;
+  if (isOpen && someoneElseSpoke(guard.threadMessages, message, base)) {
+    logDecision(lines.map((l) => l.row.behavior).join(','), base.threadId, 'human-replied');
+    return;
   }
+  let staffNote: string | null = null;
+  if (lines.some((l) => l.row.behavior === 'thread.version_dupe_check')) {
+    staffNote = githubNote;
+  }
+  await sendLines(lines, message, base, staffNote);
+}
 
-  for (const item of live) {
-    const c = item.contribution;
-    if (c.kind === 'reaction') {
-      await applyReaction(item.row, c.emoji, c.messageId, message, base);
-    } else if (c.kind === 'tag') {
-      await applyTag(item.row, c.tagName, message, base);
-    }
+/** A human other than the poster (and not Artie) wrote in the thread since it opened. */
+function someoneElseSpoke(seen: readonly Message[], message: Message, base: Base): boolean {
+  const botId = message.client?.user?.id;
+  return seen.some((m) => {
+    if (m.id === message.id || m.author?.bot) return false;
+    return m.author?.id !== base.posterId && m.author?.id !== botId;
+  });
+}
+
+async function applyOther(
+  item: Collected,
+  message: Message,
+  client: Client,
+  base: Base,
+  githubNote: string | null
+): Promise<void> {
+  const guard = await freshGuard(client, message, base, false, true);
+  if (!guard.ok) {
+    logDecision(item.row.behavior, base.threadId, guard.reason);
+    return;
+  }
+  const current = guard.rows.find((r) => r.behavior === item.row.behavior);
+  if (!current) {
+    logDecision(item.row.behavior, base.threadId, 'not-live');
+    return;
+  }
+  if (isDryRun(current)) {
+    recordDryRun(item, message, base, githubNote);
+    return;
+  }
+  const c = item.contribution;
+  if (c.kind === 'reaction') {
+    await applyReaction(item.row, c.emoji, c.messageId, message, base);
+  } else if (c.kind === 'tag') {
+    await applyTag(item.row, c.tagName, message, base);
   }
 }
 
 async function sendLines(
-  lines: ReadonlyArray<Collected & { contribution: Extract<Contribution, { kind: 'line' }> }>,
+  lines: readonly LineItem[],
   message: Message,
   base: Base,
-  slotChecked: boolean,
   staffNote: string | null
 ): Promise<void> {
   const behaviors = [...new Set(lines.map((l) => l.row.behavior))];
@@ -440,13 +566,6 @@ async function sendLines(
   if (!checkOutbound('behavior-reply', message, { guildId: base.guildId, behaviors }).allowed) {
     logDecision(behaviors.join(','), threadId, 'outbound-denied');
     return;
-  }
-  if (!slotChecked) {
-    const botId = message.client.user?.id;
-    if (botId && (await artieAlreadyPosted(thread, botId)) !== false) {
-      logDecision(behaviors.join(','), threadId, 'artie-already-posted');
-      return;
-    }
   }
   const postId = claimThreadMessage({
     guildId: base.guildId,
@@ -538,6 +657,8 @@ async function applyTag(row: BehaviorRow, tagName: string, message: Message, bas
     return;
   }
   try {
+    // The id, not the name: cleanup and removal detection use it, whatever the tag's casing.
+    writeState(`behaviors:tag:${thread.id}`, tag.id);
     await thread.setAppliedTags([...applied, tag.id]);
     recordAct({
       form: 'tag',

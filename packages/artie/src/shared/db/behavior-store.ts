@@ -228,6 +228,11 @@ function rowsForGuild(guildId: string): BehaviorRow[] {
   return rows;
 }
 
+/** True when the guild has any behavior row at all (cached, no query after the first look). */
+export function hasBehaviorRows(guildId: TrustedGuildId): boolean {
+  return rowsForGuild(guildId).length > 0;
+}
+
 /** The row that governs (behavior, scopeId): exact scope id first, then the guild-wide '*' row. */
 function resolveRow(guildId: string, behavior: BehaviorName, scopeId: string): BehaviorRow | null {
   const rows = rowsForGuild(guildId).filter((r) => r.behavior === behavior);

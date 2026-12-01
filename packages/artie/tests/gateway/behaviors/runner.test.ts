@@ -24,6 +24,7 @@ vi.mock('../../../src/shared/config/guilds.js', async (orig) => {
 import {
   handleBehaviorMessage,
   isBehaviorCandidate,
+  observeBehaviorMessage,
   resetRunnerForTests,
 } from '../../../src/gateway/behaviors/runner.js';
 import { BEHAVIORS, type BehaviorDef } from '../../../src/gateway/behaviors/registry.js';
@@ -360,5 +361,153 @@ describe('two guilds, independent rows', () => {
     await openAndWait(b2, false, 2_000);
     expect(a2.send).not.toHaveBeenCalled();
     expect(b2.send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('review fixes: the act re-checks the world right before it happens', () => {
+  const fastRow = { dryRun: false, delaySeconds: 1 };
+
+  it.each([
+    ['switched to dry-run', () => setBehavior({ guildId: G1, behavior: DUPE, scopeType: 'forum', scopeId: FORUM, enabled: true, setBy: 'o', params: { dryRun: true, delaySeconds: 1 } })],
+    ['disabled', () => setBehavior({ guildId: G1, behavior: DUPE, scopeType: 'forum', scopeId: FORUM, enabled: false, setBy: 'o' })],
+    ['kill switch', () => writeFileSync(process.env.KILL_SWITCH_PATH!, 'x')],
+    ['user muted', () => muteUser('poster')],
+  ])('1: %s while evaluating means no visible act', async (name, flip) => {
+    turnOn(G1, DUPE, fastRow);
+    BEHAVIORS[DUPE] = def(DUPE, async () => {
+      flip();
+      return { kind: 'line', text: 'hi', priority: 1 };
+    });
+    const t = makeThread({ id: 't1' });
+    await openAndWait(t, false, 2_000);
+    expect(t.send).not.toHaveBeenCalled();
+    const forms = postsForThread('t1').map((p) => p.form);
+    if (name === 'switched to dry-run') {
+      expect(forms).toEqual(['dry-run']);
+    } else {
+      expect(forms).toEqual([]);
+    }
+  });
+
+  it('1: a reaction is re-checked too (dry-run flipped mid-evaluation)', async () => {
+    turnOn(G1, GROVEL, { dryRun: false });
+    BEHAVIORS[GROVEL] = def(
+      GROVEL,
+      async (ctx) => {
+        setBehavior({ guildId: G1, behavior: GROVEL, scopeType: 'forum', scopeId: FORUM, enabled: true, setBy: 'o', params: { dryRun: true } });
+        return { kind: 'reaction', emoji: 'x', messageId: ctx.messageId };
+      },
+      { trigger: 'thread-message' }
+    );
+    const t = makeThread({ id: 't1' });
+    const msg = makeMessage(t.thread, { id: 'm5', authorId: 'someone' });
+    handleBehaviorMessage(msg, makeClient());
+    await settle();
+    expect(msg.react).not.toHaveBeenCalled();
+    expect(postsForThread('t1').map((p) => p.form)).toEqual(['dry-run']);
+  });
+
+  it('2: one evaluation cannot use the last slot with a message and then also tag', async () => {
+    turnOn(G1, DUPE, { ...fastRow, dailyCap: 1 });
+    turnOn(G1, FILES, { ...fastRow, dailyCap: 1 });
+    BEHAVIORS[DUPE] = def(DUPE, line('hi'));
+    BEHAVIORS[FILES] = def(FILES, vi.fn(async () => ({ kind: 'tag', tagName: 'needs log' }) as const));
+    const t = makeThread({ id: 't1', tags: [{ id: 'tag1', name: 'needs log' }] });
+    await openAndWait(t, false, 2_000);
+    expect(t.send).toHaveBeenCalledTimes(1);
+    expect(t.setAppliedTags).not.toHaveBeenCalled();
+    expect(countPostsToday(G1, FORUM, undefined, ['message', 'reaction', 'tag'])).toBe(1);
+  });
+
+  it('2: concurrent evaluations in one scope cannot exceed the cap', async () => {
+    turnOn(G1, DUPE, { ...fastRow, dailyCap: 1 });
+    BEHAVIORS[DUPE] = def(DUPE, line('hi'));
+    const a = makeThread({ id: 'ta' });
+    const b = makeThread({ id: 'tb' });
+    handleBehaviorMessage(makeMessage(a.thread), makeClient());
+    handleBehaviorMessage(makeMessage(b.thread), makeClient());
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settle();
+    expect(a.send.mock.calls.length + b.send.mock.calls.length).toBe(1);
+  });
+
+  it('3: Artie replying (or another human writing) during evaluation stops the thread-open line', async () => {
+    turnOn(G1, DUPE, fastRow);
+    const t = makeThread({ id: 't1' });
+    BEHAVIORS[DUPE] = def(DUPE, async () => {
+      t.history.push(makeMessage(t.thread, { id: 'a1', authorId: 'bot' }));
+      return { kind: 'line', text: 'hi', priority: 1 };
+    });
+    await openAndWait(t, false, 2_000);
+    expect(t.send).not.toHaveBeenCalled();
+
+    const t2 = makeThread({ id: 't2' });
+    BEHAVIORS[DUPE] = def(DUPE, async () => {
+      t2.history.push(makeMessage(t2.thread, { id: 'h1', authorId: 'someone-else' }));
+      return { kind: 'line', text: 'hi', priority: 1 };
+    });
+    await openAndWait(t2, false, 2_000);
+    expect(t2.send).not.toHaveBeenCalled();
+  });
+
+  it('4: the poster gaining the artie-enemy role during the delay is seen at fire time', async () => {
+    turnOn(G1, DUPE, fastRow);
+    BEHAVIORS[DUPE] = def(DUPE, line('hi'));
+    const t = makeThread({ id: 't1' });
+    const starter = makeMessage(t.thread, { roles: [] });
+    const roles = [{ name: 'Regular' }];
+    (starter as unknown as { guild: unknown }).guild = {
+      members: { fetch: vi.fn(async () => ({ roles: { cache: { map: (fn: (r: { name: string }) => string) => roles.map(fn) } } })) },
+    };
+    handleBehaviorMessage(starter, makeClient());
+    roles.push({ name: 'Artie-Enemy' });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settle();
+    expect(t.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('review fixes: feedback reaches pings and replies', () => {
+  function ping(t: ReturnType<typeof makeThread>, opts: { id: string; authorId: string; content?: string }): ReturnType<typeof makeMessage> {
+    const m = makeMessage(t.thread, opts);
+    (m.mentions.users as unknown as { has: () => boolean }).has = () => true;
+    return m;
+  }
+
+  it('5: a ping from another human cancels the timer; a ping in a thread with a post counts as feedback', async () => {
+    turnOn(G1, DUPE, { dryRun: false, delaySeconds: 60 });
+    BEHAVIORS[DUPE] = def(DUPE, line('hi'));
+    const t = makeThread({ id: 't1' });
+    handleBehaviorMessage(makeMessage(t.thread), makeClient());
+    expect(vi.getTimerCount()).toBe(1);
+    observeBehaviorMessage(ping(t, { id: 'm2', authorId: 'poster' }), makeClient());
+    expect(vi.getTimerCount()).toBe(1);
+    observeBehaviorMessage(ping(t, { id: 'm3', authorId: 'someone-else' }), makeClient());
+    expect(vi.getTimerCount()).toBe(0);
+
+    claimThreadMessage({ guildId: G1, scopeId: FORUM, threadId: 't1', behaviors: [DUPE], targetUserId: 'poster' });
+    observeBehaviorMessage(ping(t, { id: 'm4', authorId: 'someone-else', content: 'go away' }), makeClient());
+    await settle();
+    expect(noteThreadMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('5: with no rows it does nothing at all', async () => {
+    const t = makeThread({ id: 't9' });
+    observeBehaviorMessage(ping(t, { id: 'm2', authorId: 'x' }), makeClient());
+    await settle();
+    expect(noteThreadMessage).not.toHaveBeenCalled();
+  });
+
+  it('8: only a .log or .metro attachment counts as the file arriving', async () => {
+    turnOn(G1, DUPE, { dryRun: false, delaySeconds: 1 });
+    BEHAVIORS[DUPE] = def(DUPE, line('hi'));
+    const t = makeThread({ id: 't1' });
+    await openAndWait(t, true, 2_000);
+    handleBehaviorMessage(makeMessage(t.thread, { id: 'm3', authorId: 'poster', files: ['screenshot.png'] }), makeClient(true));
+    await settle();
+    expect(noteFileArrived).not.toHaveBeenCalled();
+    handleBehaviorMessage(makeMessage(t.thread, { id: 'm4', authorId: 'poster', files: ['screenshot.png', 'Player.LOG'] }), makeClient(true));
+    await settle();
+    expect(noteFileArrived).toHaveBeenCalledWith('t1', 'poster');
   });
 });

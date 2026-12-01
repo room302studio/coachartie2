@@ -38,6 +38,7 @@ import {
   markDeleted,
   markDismissed,
   muteThread,
+  isBehaviorLive,
   muteUser,
   postsForThread,
   recentPostsFor,
@@ -49,9 +50,10 @@ import { easternDayKey } from '../../shared/eastern-day.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { logger } from '../../shared/logger.js';
 import { isStaffRole } from '../../shared/staff-role.js';
-import { mintTrustedGuild, type TrustedGuildId } from '../../shared/trusted-ids.js';
+import { mintTrusted, mintTrustedGuild, type TrustedGuildId } from '../../shared/trusted-ids.js';
 import type { BehaviorName } from '../../shared/behavior-names.js';
 import { categorizeSentiment } from '../1-receive/on-reaction.js';
+import { checkBehaviorGuards, currentRoleNames, isDryRun } from './guards.js';
 
 /** Custom-id prefix for the "Not helpful" button (`bhv:dismiss:<postId>`). */
 export const BEHAVIOR_BUTTON_PREFIX = 'bhv:';
@@ -213,13 +215,9 @@ async function noteDeleted(client: Client, messageId: string, guildId: string | 
   if (fresh) await checkAutoDisable(client, fresh);
 }
 
-/** The parent forum's tags (empty when the thread's parent is not a forum or media channel). */
-function forumTags(thread: ThreadChannel): Array<{ id: string; name: string }> {
-  const parent = thread.parent;
-  if (parent && 'availableTags' in parent) {
-    return parent.availableTags;
-  }
-  return [];
+/** kv_state key holding the id of the forum tag Artie applied to a thread. */
+function tagKey(threadId: string): string {
+  return `behaviors:tag:${threadId}`;
 }
 
 // --- tag removal ----------------------------------------------------------------------------
@@ -233,18 +231,13 @@ async function onThreadUpdate(client: Client, oldThread: ThreadChannel, newThrea
 
   const guildId = trustedGuild(newThread.guildId);
   if (!guildId) return;
-  const available = forumTags(newThread);
-  const removedNames = new Set<string>();
-  for (const tag of available) {
-    if (removed.includes(tag.id)) removedNames.add(tag.name);
-  }
-  if (removedNames.size === 0) return;
+  // The tag Artie applied, by id; a removal of any other tag (or none of ours) is not about him.
+  const appliedId = readState(tagKey(newThread.id));
+  if (!appliedId || !removed.includes(appliedId)) return;
 
   for (const post of postsForThread(newThread.id)) {
     if (post.form !== 'tag' || post.converted || post.negCount > 0 || post.guildId !== guildId) continue;
-    const row = effectiveBehaviorRow(guildId, FILE_ASK, post.scopeId);
-    const tagName = row?.params.tagName;
-    if (typeof tagName !== 'string' || !removedNames.has(tagName)) continue;
+    if (!post.behaviors.includes(FILE_ASK)) continue;
     await recordNegative(client, post.id, { muteThread: true });
   }
 }
@@ -433,15 +426,35 @@ async function removeFileAskTag(
   threadId: string,
   post: BehaviorPost
 ): Promise<void> {
+  // Only while the ask is live and not a dry run: cleanup is a visible change to the forum.
   const row = effectiveBehaviorRow(guildId, FILE_ASK, post.scopeId);
-  const tagName = row?.params.tagName;
-  if (typeof tagName !== 'string' || tagName.length === 0) return;
+  if (!row || isDryRun(row) || !isBehaviorLive(guildId, FILE_ASK, post.scopeId)) return;
+  const tagId = readState(tagKey(threadId));
+  if (!tagId) return;
   try {
     const channel = await client.channels.fetch(threadId);
     if (!channel || !channel.isThread()) return;
-    const tag = forumTags(channel).find((t) => t.name === tagName);
-    if (!tag || !channel.appliedTags.includes(tag.id)) return;
-    await channel.setAppliedTags(channel.appliedTags.filter((id) => id !== tag.id));
+    if (!channel.appliedTags.includes(tagId)) return;
+    const posterId = mintTrusted({ userId: post.targetUserId }, 'discord-turn').userId;
+    if (!posterId) return;
+    const roles = await currentRoleNames(channel.guild, posterId, true);
+    if (roles === null) return;
+    const guard = await checkBehaviorGuards({
+      client,
+      guildId,
+      scopeId: post.scopeId,
+      threadId,
+      thread: channel,
+      posterId,
+      posterRoleNames: roles,
+      needsMessageSlot: false,
+      ignoreCap: true,
+    });
+    if (!guard.ok) {
+      logger.info(`forum-behavior: file-ask cleanup skipped thread=${threadId} reason=${guard.reason}`);
+      return;
+    }
+    await channel.setAppliedTags(channel.appliedTags.filter((id) => id !== tagId));
   } catch (error) {
     logger.warn(`file-ask tag removal failed: ${getErrorMessage(error)}`);
   }

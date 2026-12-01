@@ -47,7 +47,7 @@ import {
   isGitHubIntegrationReady,
 } from '../watchers/github/issue-sync.js';
 import { checkOutbound } from '../4-reply/outbound-gate.js';
-import { handleBehaviorMessage, isBehaviorCandidate } from '../behaviors/runner.js';
+import { handleBehaviorMessage, isBehaviorCandidate, observeBehaviorMessage } from '../behaviors/runner.js';
 import { maybeAmbientReact, reactToBlockedUser } from '../4-reply/ambient-reactions.js';
 import {
   AMBIENT_RESPONSE_HOURLY_CAP,
@@ -315,6 +315,9 @@ async function isArtieEnemy(message: Message, client: Client): Promise<boolean> 
 function behaviorCandidate(turn: Turn): StepResult {
   // One sync store lookup; false with no behavior rows, so everything below is unchanged.
   turn.behaviorCandidate = isBehaviorCandidate(turn.message, turn.client);
+  // A ping or reply to Artie is never a candidate, but in a behavior thread it still cancels a
+  // waiting timer and counts as feedback. Detached; the turn itself is untouched.
+  if (!turn.behaviorCandidate) observeBehaviorMessage(turn.message, turn.client);
 }
 
 function requireCoachArtiePlace({ message, shortId, isCoachArtiePlace, behaviorCandidate }: Turn): StepResult {
