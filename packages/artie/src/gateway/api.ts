@@ -378,6 +378,36 @@ export async function getForumThread(threadId: string): Promise<ApiResult> {
   return (await proxy()).getForumThread(c, { threadId });
 }
 
+/** One forum thread, reduced to what a behavior needs to compare titles. No message content. */
+export interface ForumThreadStub {
+  id: string;
+  name: string;
+  ownerId: string | null;
+  locked: boolean;
+}
+
+/**
+ * Every thread in a forum, active and archived, as stubs (forum behaviors' duplicate check).
+ * Null on any Discord error or when the gateway isn't up; the caller treats null as "no data".
+ */
+export async function forumThreadStubs(forumId: string): Promise<ForumThreadStub[] | null> {
+  if (!liveClient) {
+    return null;
+  }
+  try {
+    const { ForumTraversalService } = await import('./watchers/github/forum-traversal.js');
+    const threads = await new ForumTraversalService(liveClient).getThreadsInForum(forumId);
+    return threads.map((t) => ({
+      id: String(t.id),
+      name: String(t.name ?? ''),
+      ownerId: t.ownerId ?? null,
+      locked: Boolean(t.locked),
+    }));
+  } catch {
+    return null;
+  }
+}
+
 export async function getForumSummary(forumId: string): Promise<ApiResult> {
   const c = client();
   return (await proxy()).getForumSummary(c, { forumId });

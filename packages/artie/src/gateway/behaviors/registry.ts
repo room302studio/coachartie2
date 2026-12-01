@@ -11,6 +11,9 @@
  */
 import type { TrustedChannelId, TrustedGuildId, TrustedUserId } from '../../shared/trusted-ids.js';
 import type { BehaviorName } from '../../shared/behavior-names.js';
+import { versionDupeCheck } from './version-dupe-check.js';
+import { askForFiles } from './ask-for-files.js';
+import { robotInsultGrovel } from './robot-insult-grovel.js';
 
 export { BEHAVIOR_NAMES, isBehaviorName, type BehaviorName } from '../../shared/behavior-names.js';
 
@@ -57,5 +60,9 @@ export interface BehaviorDef<P> {
   evaluate(ctx: BehaviorContext, params: P): Promise<Contribution | null>;
 }
 
-/** Task D registers the behaviors here, keyed by name. Empty until then: nothing can act. */
-export const BEHAVIORS: Partial<Record<Exclude<BehaviorName, 'master'>, BehaviorDef<unknown>>> = {};
+/** The fixed menu, keyed by name. A row whose name is missing here is ignored. */
+export const BEHAVIORS: Partial<Record<Exclude<BehaviorName, 'master'>, BehaviorDef<unknown>>> = {
+  'thread.version_dupe_check': versionDupeCheck as BehaviorDef<unknown>,
+  'thread.ask_for_files': askForFiles as BehaviorDef<unknown>,
+  'thread.robot_insult_grovel': robotInsultGrovel as BehaviorDef<unknown>,
+};

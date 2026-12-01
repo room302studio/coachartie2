@@ -152,6 +152,19 @@ export async function recordTraceFeedback(body: {
   return (await import('./routes/observability.js')).recordTraceFeedback(wire(body));
 }
 
+/**
+ * The cheap judge behind the forum behavior `thread.robot_insult_grovel` (null on any error).
+ * Books its spend to model_usage_stats with step_type 'behavior_judge'.
+ */
+export async function judgeRobotInsult(req: {
+  text: string;
+  userId?: string;
+  messageId?: string;
+  guildId?: string;
+}): Promise<{ mocking_robots: boolean; playful_with_artie: boolean; confidence: number } | null> {
+  return (await import('./routes/behavior-judge.js')).judgeRobotInsult(wire(req));
+}
+
 // --- scribe mode (voice meeting scribe) — gateway/voice/scribe-session.ts owns the
 //     VoiceConnection; everything STT/storage/summary/GitHub-shaped lives engine-side
 //     (engine/jobs/scribe/orchestrator.ts). ---
