@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { getSyncDb } from '../../../src/shared/db/client.js';
 import {
   ASK_WINDOW_DAYS,
+  FOLLOW_UP_MS,
+  appendFollowUp,
   classifyAsk,
   listOpenAsks,
   listUnclassified,
@@ -85,5 +87,13 @@ describe('ej asks store', () => {
     expect(markAskDone(a.id, T0)).toBe(true);
     expect(markAskDone(a.id, T0)).toBe(false);
     expect(listOpenAsks({ now: T0 + (ASK_WINDOW_DAYS + 1) * 86_400_000 })).toEqual([]);
+  });
+
+  it('folds the same person\'s quick follow-up into their unclassified ask', () => {
+    const a = ask({ excerpt: '@EJ quick q' });
+    expect(appendFollowUp({ channelId: 'c1', authorId: 'hudson', text: 'can I post the trailer today?', at: T0 + 1000 })).toBe(true);
+    expect(appendFollowUp({ channelId: 'c1', authorId: 'hudson', text: 'late', at: T0 + FOLLOW_UP_MS + 1 })).toBe(false);
+    expect(appendFollowUp({ channelId: 'c1', authorId: 'frug', text: 'other person', at: T0 + 1000 })).toBe(false);
+    expect(listUnclassified(50, T0).find((r) => r.id === a.id)!.excerpt).toBe('@EJ quick q / can I post the trailer today?');
   });
 });

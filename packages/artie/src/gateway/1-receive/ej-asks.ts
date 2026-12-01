@@ -11,7 +11,7 @@
 import type { Message, MessageReaction, PartialMessageReaction, PartialUser, User } from 'discord.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { logger } from '../../shared/logger.js';
-import { recordAsk, resolveByEjPost, resolveByMessage } from '../../shared/db/ej-asks-store.js';
+import { appendFollowUp, recordAsk, resolveByEjPost, resolveByMessage } from '../../shared/db/ej-asks-store.js';
 
 /** Room 302 Studio, Subway Builder, the SB2 alpha. */
 export const EJ_ASK_GUILDS = new Set(['932719842522443928', '1420846272545296470', '1561813873089323219']);
@@ -51,7 +51,15 @@ export function noteEjAsk(message: Message): void {
       return;
     }
 
-    if (!isAimedAtEj(message)) return;
+    if (!isAimedAtEj(message)) {
+      appendFollowUp({
+        channelId: message.channelId,
+        authorId: message.author.id,
+        text: message.cleanContent || message.content,
+        at: now,
+      });
+      return;
+    }
     const added = recordAsk({
       messageId: message.id,
       guildId: message.guildId,

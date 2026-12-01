@@ -3,7 +3,8 @@
  * and give each real one a short imperative title. One cheap call per batch of up to 20,
  * the same model as channel digests (~$0.0002 a batch). Artie's rules (2026-12-01): bits and
  * bot-bait ("@ejfox lol"), mod pings about rules, "nvm"/"thanks", and things someone else
- * already answered are not asks.
+ * already answered are not asks. His red-team pass (same night) added: bug reports, nudges and
+ * joking-tone questions DO count.
  */
 
 import { logger } from '../../shared/logger.js';
@@ -20,7 +21,9 @@ export function buildClassifyPrompt(rows: Pick<AskRow, 'id' | 'author_name' | 'c
   const lines = rows.map((r) => `[${r.id}] ${r.author_name} in ${r.channel_name}: ${r.excerpt}`);
   return `These Discord messages @-mention EJ (the game studio owner, "ejfox") or reply to him. For each, decide whether it is WAITING ON EJ: a question only he can answer, a request, a decision, an approval, something he has to send or look at.
 
-NOT waiting on him: jokes, bits and memes, "@ejfox lol", praise, thanks, "nvm", status updates that ask nothing, mod/rule pings, and pure chat replies.
+Also waiting on him: bug reports aimed at him (even with no "?": he has to look at it), nudges and follow-ups ("any news on the beta?"), and real questions asked in a joking tone ("when SB2 lol" is still a question).
+
+NOT waiting on him: pure jokes, bits and memes ("@ejfox lol" with nothing asked), praise, thanks, "nvm", status updates that ask nothing, mod pings that ask EJ for nothing, and plain chat replies.
 
 For each real ask, write a title: an imperative to-do for EJ, under 60 characters, naming the thing and the person, from the message's own words only (never invent numbers, dates or names). Example: "Send Hudson the 24h discount key count".
 

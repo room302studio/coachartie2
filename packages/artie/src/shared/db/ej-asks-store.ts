@@ -192,3 +192,27 @@ export function markAskDone(id: number, now: number = Date.now()): boolean {
       .run(now, id).changes > 0
   );
 }
+
+/** How long after an ask the same person's next messages still count as part of it. */
+export const FOLLOW_UP_MS = 3 * 60 * 1000;
+
+/**
+ * "@ejfox quick q" then the real question in the next message (Artie's red-team, 2026-12-01):
+ * fold the same author's follow-ups in this channel into their newest still-unclassified ask.
+ */
+export function appendFollowUp(
+  p: { channelId: string; authorId: string; text: string; at: number }
+): boolean {
+  const text = String(p.text ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return false;
+  const row = db()
+    .prepare(
+      `SELECT id, excerpt FROM ej_asks WHERE channel_id = ? AND author_id = ? AND status = 'new' AND created_at >= ?
+       ORDER BY created_at DESC LIMIT 1`
+    )
+    .get(p.channelId, p.authorId, p.at - FOLLOW_UP_MS) as { id: number; excerpt: string } | undefined;
+  if (!row || row.excerpt.length >= MAX_EXCERPT_CHARS) return false;
+  const excerpt = `${row.excerpt} / ${text}`.slice(0, MAX_EXCERPT_CHARS);
+  db().prepare(`UPDATE ej_asks SET excerpt = ? WHERE id = ?`).run(excerpt, row.id);
+  return true;
+}
