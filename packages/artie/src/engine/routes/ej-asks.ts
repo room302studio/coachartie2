@@ -1,7 +1,7 @@
 import { Router } from 'express';
-import { listOpenAsks, markThanksShown } from '../../shared/db/ej-asks-store.js';
+import { listOpenAsks, listRecentBugs, markThanksShown } from '../../shared/db/ej-asks-store.js';
 import { readFileSync } from 'node:fs';
-import { formatAsk, pickThanksLine, thanksLineOn } from '../capabilities/core/waiting.js';
+import { formatAsk, formatBug, pickThanksLine, thanksLineOn } from '../capabilities/core/waiting.js';
 import { getSteamReviewNotes } from '../../shared/paths.js';
 import { readState, writeState } from '../../shared/db/kv-state.js';
 import { STEAM_KEY, formatSteamLine, parseReviewLog, pickSteamReview } from '../../shared/steam-review-pick.js';
@@ -28,7 +28,12 @@ interface BriefPayload {
   /** "From Steam: …" (Artie's design): only on a morning with no direct thank-you. */
   steam: string | null;
   steam_key: string | null;
+  /** Away mode: game bugs seen in the watched work channels in the last 24h, oldest first. */
+  bugs: string[];
 }
+
+/** One brief a day, so a day's window shows each bug once. */
+const BUGS_SINCE_MS = 24 * 60 * 60 * 1000;
 
 const STEAM_SHOWN_STATE = 'ej_asks.steam_shown';
 /** A week: reviews are never repeated, so "new to EJ" is the bar, and a week holds a few gems. */
@@ -93,7 +98,8 @@ export function briefLine(now: number = Date.now()): BriefPayload {
       steamKey = st.key;
     }
   }
-  const tail = { thanks, thanks_id: thanksId, steam, steam_key: steamKey };
+  const bugs = listRecentBugs(now - BUGS_SINCE_MS).map((b) => formatBug(b, now));
+  const tail = { thanks, thanks_id: thanksId, steam, steam_key: steamKey, bugs };
   const open = listOpenAsks({ now });
   if (open.length === 0) return { count: 0, line: null, asks: [], ...tail };
   const people = [...new Set(open.map((a) => a.author_name))];

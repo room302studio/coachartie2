@@ -19,7 +19,14 @@ export const MAX_EXCERPT_CHARS = 500;
 export const MAX_QUOTE_CHARS = 200;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export type AskStatus = 'new' | 'open' | 'chatter' | 'answered' | 'done';
+/** 'bug': a game bug seen in a watched work channel (away mode); shown in the brief for 24h, never "waiting". */
+export type AskStatus = 'new' | 'open' | 'chatter' | 'answered' | 'done' | 'bug';
+
+/** 'aimed' = an @ of EJ or a reply to him. 'watch' = any message in a watched work channel (away mode, 2026-12-03). */
+export type AskSource = 'aimed' | 'watch';
+
+/** Away mode keeps watched-channel rows this long, then deletes them (the privacy page's 30-day promise). */
+export const WATCH_KEEP_DAYS = 30;
 
 export interface AskRow {
   id: number;
@@ -46,6 +53,13 @@ export interface AskRow {
   private: number | null;
   /** When a real 08:00 brief quoted this thank-you; never quoted there again. */
   shown_at: number | null;
+  source: AskSource;
+  /** 1 = the classifier says this can't wait for the 08:00 brief. */
+  urgent: number;
+  /** When the urgent DM went out (or was skipped by the daily cap). */
+  alerted_at: number | null;
+  /** When a watch batch sorted it (the brief's bug window counts from here). */
+  sorted_at: number | null;
 }
 
 export type AskKind = 'ask' | 'thanks' | 'other';
@@ -76,7 +90,11 @@ function db() {
         kind TEXT,
         quote TEXT,
         private INTEGER,
-        shown_at INTEGER
+        shown_at INTEGER,
+        source TEXT NOT NULL DEFAULT 'aimed',
+        urgent INTEGER NOT NULL DEFAULT 0,
+        alerted_at INTEGER,
+        sorted_at INTEGER
       )
     `);
     // The thanks line (2026-12-01) added kind/quote/private to a table that already had rows.
@@ -91,6 +109,10 @@ function db() {
     // until checked (Codex). New rows always write 0 or 1.
     if (!cols.includes('private')) raw.exec(`ALTER TABLE ej_asks ADD COLUMN private INTEGER`);
     if (!cols.includes('shown_at')) raw.exec(`ALTER TABLE ej_asks ADD COLUMN shown_at INTEGER`);
+    if (!cols.includes('source')) raw.exec(`ALTER TABLE ej_asks ADD COLUMN source TEXT NOT NULL DEFAULT 'aimed'`);
+    if (!cols.includes('urgent')) raw.exec(`ALTER TABLE ej_asks ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0`);
+    if (!cols.includes('alerted_at')) raw.exec(`ALTER TABLE ej_asks ADD COLUMN alerted_at INTEGER`);
+    if (!cols.includes('sorted_at')) raw.exec(`ALTER TABLE ej_asks ADD COLUMN sorted_at INTEGER`);
     raw.exec(`CREATE INDEX IF NOT EXISTS idx_ej_asks_status ON ej_asks(status, created_at)`);
     raw.exec(`CREATE INDEX IF NOT EXISTS idx_ej_asks_channel ON ej_asks(channel_id, status)`);
     ensuredFor = raw;
@@ -119,6 +141,8 @@ export interface NewAsk {
   createdAt: number;
   /** true = private thread, false = known not, null = unknown (never quoted). */
   isPrivate: boolean | null;
+  /** Default 'aimed'. */
+  source?: AskSource;
 }
 
 function privacyValue(p: boolean | null | undefined): number | null {
@@ -134,10 +158,10 @@ export function recordAsk(a: NewAsk): boolean {
   const info = db()
     .prepare(
       `INSERT OR IGNORE INTO ej_asks
-         (message_id, guild_id, channel_id, channel_name, author_id, author_name, excerpt, url, created_at, private)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (message_id, guild_id, channel_id, channel_name, author_id, author_name, excerpt, url, created_at, private, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(a.messageId, a.guildId, a.channelId, a.channelName, a.authorId, a.authorName, excerpt, a.url, a.createdAt, privacyValue(a.isPrivate));
+    .run(a.messageId, a.guildId, a.channelId, a.channelName, a.authorId, a.authorName, excerpt, a.url, a.createdAt, privacyValue(a.isPrivate), a.source ?? 'aimed');
   return info.changes > 0;
 }
 
@@ -153,7 +177,7 @@ export const MAX_CALL_ERRORS = 12;
 export function listUnclassified(limit = 20, now: number = Date.now()): AskRow[] {
   return db()
     .prepare(
-      `SELECT * FROM ej_asks WHERE kind IS NULL AND status IN ('new', 'answered')
+      `SELECT * FROM ej_asks WHERE kind IS NULL AND status IN ('new', 'answered') AND source = 'aimed'
          AND tries < 3 AND call_errors < ? AND created_at >= ?
        ORDER BY call_errors ASC, created_at ASC LIMIT ?`
     )
@@ -166,6 +190,8 @@ export interface Verdict {
   title: string | null;
   /** thanks only: their exact words. */
   quote: string | null;
+  /** Can't wait for the 08:00 brief (away mode). */
+  urgent?: boolean;
 }
 
 const squash = (t: string) => t.replace(/\s+/g, ' ').trim();
@@ -206,7 +232,13 @@ export function classifyAsk(id: number, verdict: Verdict): boolean {
   let status: AskStatus = 'chatter';
   if (verdict.kind === 'ask') status = 'open';
   const d = db();
-  d.prepare(`UPDATE ej_asks SET kind = ?, title = ?, quote = ? WHERE id = ? AND kind IS NULL`).run(verdict.kind, title, quote, id);
+  d.prepare(`UPDATE ej_asks SET kind = ?, title = ?, quote = ?, urgent = ? WHERE id = ? AND kind IS NULL`).run(
+    verdict.kind,
+    title,
+    quote,
+    Number(verdict.kind === 'ask' && verdict.urgent === true),
+    id
+  );
   d.prepare(`UPDATE ej_asks SET status = ? WHERE id = ? AND status = 'new'`).run(status, id);
   return true;
 }
@@ -326,7 +358,7 @@ export function appendFollowUp(
   if (!text) return false;
   const row = db()
     .prepare(
-      `SELECT id, excerpt FROM ej_asks WHERE channel_id = ? AND author_id = ? AND status = 'new' AND created_at >= ?
+      `SELECT id, excerpt FROM ej_asks WHERE channel_id = ? AND author_id = ? AND status = 'new' AND source = 'aimed' AND created_at >= ?
        ORDER BY created_at DESC LIMIT 1`
     )
     .get(p.channelId, p.authorId, p.at - FOLLOW_UP_MS) as { id: number; excerpt: string } | undefined;
@@ -334,4 +366,183 @@ export function appendFollowUp(
   const excerpt = `${row.excerpt} / ${text}`.slice(0, MAX_EXCERPT_CHARS);
   db().prepare(`UPDATE ej_asks SET excerpt = ? WHERE id = ?`).run(excerpt, row.id);
   return true;
+}
+
+// ----- away mode: the owner steps away from Discord; settings in away-settings.ts -----
+// Every message in a watched work channel is a 'watch' row. They are sorted a whole channel at a
+// time (one cheap call per stretch of conversation, so the model sees "nvm, fixed it" in context),
+// only after the conversation has settled. Rows that turn out to be chatter keep no text.
+
+export interface WatchBatch {
+  channelId: string;
+  /** The watch rows to sort, oldest first. */
+  rows: AskRow[];
+  /** Aimed rows (an @ of the owner) in the same stretch: shown to the model as context ("nvm, fixed it"), never sorted here (Codex). */
+  context: AskRow[];
+  /** Bugs and asks already noted from this channel in the last day, so a batch doesn't report them again (Codex). */
+  earlier: string[];
+}
+
+/**
+ * Channels with unsorted watch rows ready to sort: the channel has been quiet for `settleMs`
+ * (measured from its NEWEST message, Codex), or there are already `maxRows`. Each batch is that
+ * channel's oldest `maxRows` unsorted rows. A batch never mixes channels, so a public message
+ * can't steer a team-channel title (same reason the aimed classifier goes one message at a time).
+ */
+export function listWatchBatches(
+  opts: { now?: number; settleMs?: number; maxRows?: number; maxChannels?: number } = {}
+): WatchBatch[] {
+  const now = opts.now ?? Date.now();
+  const settleMs = opts.settleMs ?? 20 * 60 * 1000;
+  const maxRows = opts.maxRows ?? 40;
+  const maxChannels = opts.maxChannels ?? 6;
+  const pending = `source = 'watch' AND kind IS NULL AND tries < 3 AND call_errors < ${MAX_CALL_ERRORS} AND created_at >= ?`;
+  // Quiet = no watch row AND no @-EJ message in the channel for settleMs (Codex): a reply to EJ
+  // keeps the conversation open too.
+  const lastAimed = db().prepare(`SELECT MAX(created_at) AS t FROM ej_asks WHERE source = 'aimed' AND channel_id = ?`);
+  const groups = db()
+    .prepare(
+      `SELECT channel_id, MIN(created_at) AS oldest, MAX(created_at) AS newest, COUNT(*) AS n, MIN(call_errors) AS errs FROM ej_asks
+       WHERE ${pending} GROUP BY channel_id ORDER BY errs ASC, oldest ASC`
+    )
+    .all(windowStart(now)) as Array<{ channel_id: string; newest: number; n: number }>;
+  const chans = groups
+    .filter((g) => {
+      if (g.n >= maxRows) return true;
+      const aimedAt = (lastAimed.get(g.channel_id) as { t: number | null }).t ?? 0;
+      return Math.max(g.newest, aimedAt) <= now - settleMs;
+    })
+    .slice(0, maxChannels);
+  return chans.map((c) => {
+    const rows = db()
+      .prepare(`SELECT * FROM ej_asks WHERE ${pending} AND channel_id = ? ORDER BY created_at ASC LIMIT ?`)
+      .all(windowStart(now), c.channel_id, maxRows) as AskRow[];
+    // From the stretch's first message up to now: "nvm, fixed it" usually comes AFTER the report.
+    // The NEWEST 20, shown in posting order: the resolution is usually the last one (Codex).
+    const context = (
+      db()
+        .prepare(
+          `SELECT * FROM ej_asks WHERE source = 'aimed' AND channel_id = ? AND created_at >= ? AND created_at <= ?
+           ORDER BY created_at DESC LIMIT 20`
+        )
+        .all(c.channel_id, rows[0].created_at, now) as AskRow[]
+    ).reverse();
+    const earlier = (
+      db()
+        .prepare(
+          `SELECT title FROM ej_asks WHERE source = 'watch' AND kind IN ('bug', 'ask') AND channel_id = ?
+             AND COALESCE(sorted_at, created_at) >= ? AND title IS NOT NULL
+           ORDER BY COALESCE(sorted_at, created_at) DESC LIMIT 15`
+        )
+        .all(c.channel_id, now - DAY_MS) as Array<{ title: string }>
+    ).map((r) => r.title);
+    return { channelId: c.channel_id, rows, context, earlier };
+  });
+}
+
+export interface WatchHit {
+  kind: 'bug' | 'ask';
+  title: string;
+  urgent: boolean;
+}
+
+/** Store one batch's verdicts: hits become bugs or open asks, everything else becomes chatter with its text dropped. */
+export function applyWatchVerdicts(rows: AskRow[], hits: Map<number, WatchHit>, now: number = Date.now()): void {
+  const d = db();
+  const hit = d.prepare(`UPDATE ej_asks SET kind = ?, title = ?, urgent = ?, sorted_at = ? WHERE id = ? AND kind IS NULL`);
+  const hitStatus = d.prepare(`UPDATE ej_asks SET status = ? WHERE id = ? AND status = 'new'`);
+  const miss = d.prepare(`UPDATE ej_asks SET kind = 'other', excerpt = '' WHERE id = ? AND kind IS NULL`);
+  const missStatus = d.prepare(`UPDATE ej_asks SET status = 'chatter' WHERE id = ? AND status = 'new'`);
+  d.transaction(() => {
+    for (const r of rows) {
+      const h = hits.get(r.id);
+      if (h) {
+        hit.run(h.kind, squash(h.title).slice(0, 100), Number(h.urgent), now, r.id);
+        let status: AskStatus = 'open';
+        if (h.kind === 'bug') status = 'bug';
+        hitStatus.run(status, r.id);
+      } else {
+        miss.run(r.id);
+        missStatus.run(r.id);
+      }
+    }
+  })();
+}
+
+export function bumpBatch(rows: AskRow[], field: 'tries' | 'call_errors'): void {
+  const stmt = db().prepare(`UPDATE ej_asks SET ${field} = ${field} + 1 WHERE id = ?`);
+  db().transaction(() => rows.forEach((r) => stmt.run(r.id)))();
+}
+
+/**
+ * Bugs SORTED since `since`, oldest first. By sort time, not post time (Codex): a report at 07:55
+ * is sorted after the 08:00 brief, so it must count toward the next day's.
+ */
+export function listRecentBugs(since: number): AskRow[] {
+  return db()
+    .prepare(`SELECT * FROM ej_asks WHERE kind = 'bug' AND COALESCE(sorted_at, created_at) >= ? ORDER BY created_at ASC`)
+    .all(since) as AskRow[];
+}
+
+/** How many bugs this person reported between `since` and `until` (inclusive): their credit line. */
+export function countBugsByAuthor(authorId: string, since: number, until: number): number {
+  const row = db()
+    .prepare(`SELECT COUNT(*) AS n FROM ej_asks WHERE kind = 'bug' AND author_id = ? AND created_at >= ? AND created_at <= ?`)
+    .get(authorId, since, until) as { n: number };
+  return row.n;
+}
+
+/** Urgent rows no DM has covered yet, newer than `since` (older ones just go to the brief). */
+export function listUnalertedUrgent(since: number): AskRow[] {
+  return db()
+    .prepare(
+      `SELECT * FROM ej_asks WHERE urgent = 1 AND alerted_at IS NULL AND status IN ('open', 'bug') AND created_at >= ?
+       ORDER BY created_at ASC`
+    )
+    .all(since) as AskRow[];
+}
+
+/** This person's bugs since `since`, newest first: the heated-post DM's track record. */
+export function listBugsByAuthor(authorId: string, since: number): AskRow[] {
+  return db()
+    .prepare(`SELECT * FROM ej_asks WHERE kind = 'bug' AND author_id = ? AND created_at >= ? ORDER BY created_at DESC`)
+    .all(authorId, since) as AskRow[];
+}
+
+/** Their most recent thank-you to EJ that may be quoted (never from a private thread). */
+export function latestThanksBy(authorId: string): AskRow | null {
+  return (
+    (db()
+      .prepare(`SELECT * FROM ej_asks WHERE kind = 'thanks' AND private = 0 AND quote IS NOT NULL AND author_id = ? ORDER BY created_at DESC LIMIT 1`)
+      .get(authorId) as AskRow | undefined) ?? null
+  );
+}
+
+/** Channels an urgent DM already covered since `since`: one incident, one DM (Codex). */
+export function channelsAlertedSince(since: number): Set<string> {
+  const rows = db()
+    .prepare(`SELECT DISTINCT channel_id FROM ej_asks WHERE alerted_at > 0 AND alerted_at >= ?`)
+    .all(since) as Array<{ channel_id: string }>;
+  return new Set(rows.map((r) => r.channel_id));
+}
+
+/** `at` = when the DM went out; 0 = skipped by the daily cap (left for the brief). */
+export function markAlerted(ids: number[], at: number): void {
+  const stmt = db().prepare(`UPDATE ej_asks SET alerted_at = ? WHERE id = ? AND alerted_at IS NULL`);
+  db().transaction(() => ids.forEach((id) => stmt.run(at, id)))();
+}
+
+/** Urgent DMs actually sent since `since` (one DM can cover several rows; each DM has its own timestamp). */
+export function countUrgentDmsSince(since: number): number {
+  const row = db().prepare(`SELECT COUNT(DISTINCT alerted_at) AS n FROM ej_asks WHERE alerted_at >= ? AND alerted_at > 0`).get(since) as {
+    n: number;
+  };
+  return row.n;
+}
+
+/** Delete watched-channel rows older than WATCH_KEEP_DAYS. Aimed asks are kept, as before. */
+export function pruneWatchRows(now: number = Date.now()): number {
+  return db()
+    .prepare(`DELETE FROM ej_asks WHERE source = 'watch' AND created_at < ?`)
+    .run(now - WATCH_KEEP_DAYS * DAY_MS).changes;
 }

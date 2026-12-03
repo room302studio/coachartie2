@@ -499,6 +499,11 @@
     "status"
   ],
   "waiting": [
+    "away_about",
+    "away_breather",
+    "away_show",
+    "away_unwatch",
+    "away_watch",
     "done",
     "list",
     "thanks_off",

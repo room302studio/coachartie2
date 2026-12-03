@@ -312,7 +312,7 @@ export async function startGateway(): Promise<GatewayHandle> {
       }
 
       // Asks waiting on EJ: sort new candidates every few minutes (one cheap call per batch)
-      ejAsksLoop.initialize();
+      ejAsksLoop.initialize(client);
 
       // Auto-scribe: join a scheduled meeting on his own, summarize, leave (scribe-auto.ts)
       try {

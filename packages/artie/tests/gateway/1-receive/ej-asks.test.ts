@@ -46,8 +46,9 @@ describe('noteEjAsk', () => {
 
 describe('parseClassifyResponse', () => {
   it('an ask needs a title, thanks needs a quote, junk is unusable', () => {
-    expect(parseClassifyResponse('{"kind":"ask","title":"Send keys","quote":null}')).toEqual({ kind: 'ask', title: 'Send keys', quote: null });
-    expect(parseClassifyResponse('{"kind":"other","title":null,"quote":null}')).toEqual({ kind: 'other', title: null, quote: null });
+    expect(parseClassifyResponse('{"kind":"ask","title":"Send keys","quote":null}')).toEqual({ kind: 'ask', title: 'Send keys', quote: null, urgent: false });
+    expect(parseClassifyResponse('{"kind":"ask","title":"Fix launch crash","quote":null,"urgent":true}')?.urgent).toBe(true);
+    expect(parseClassifyResponse('{"kind":"other","title":null,"quote":null}')).toEqual({ kind: 'other', title: null, quote: null, urgent: false });
     expect(parseClassifyResponse('{"kind":"ask","title":null,"quote":null}')).toBeNull();
     expect(parseClassifyResponse('{"kind":"thanks","title":"on the build","quote":null}')).toBeNull();
     expect(parseClassifyResponse('nope')).toBeNull();

@@ -130,6 +130,16 @@ export async function classifyEjAsks(): Promise<number> {
   return (await import('./jobs/ej-asks-classify.js')).classifyPendingEjAsks();
 }
 
+/** Away mode: sort settled stretches of the watched work channels (jobs/ej-watch-classify.ts). */
+export async function classifyEjWatch(): Promise<number> {
+  return (await import('./jobs/ej-watch-classify.js')).classifyWatchBatches();
+}
+
+/** The heated-post DM: was EJ's message aimed at someone harsh? (jobs/ej-heat.ts) */
+export async function checkEjHeat(): Promise<number> {
+  return (await import('./jobs/ej-heat.js')).checkEjHeat();
+}
+
 /** POST /api/route-repo: Artie picks the Discord channel for a newly found repo. */
 export async function routeRepo(body: any): Promise<ApiResult> {
   return (await import('./routes/route-repo.js')).routeRepo(wire(body));

@@ -1,6 +1,7 @@
 import { RegisteredCapability } from '../registry.js';
-import { ASK_WINDOW_DAYS, getAsk, listOpenAsks, markAskDone, pickThanks, type AskRow } from '../../../shared/db/ej-asks-store.js';
+import { ASK_WINDOW_DAYS, countBugsByAuthor, getAsk, listOpenAsks, listRecentBugs, markAskDone, pickThanks, type AskRow } from '../../../shared/db/ej-asks-store.js';
 import { readState, writeState } from '../../../shared/db/kv-state.js';
+import { readAwaySettings, writeAwaySettings, type AwaySettings } from '../../../shared/db/away-settings.js';
 import { listPendingActions } from '../../../shared/pending-actions.js';
 
 // =====================================================
@@ -56,6 +57,36 @@ export function formatAsk(a: AskRow, now: number): string {
   return `A${a.id} ${a.title} (${a.author_name}, ${a.channel_name}, ${age(a.created_at, now)}) ${a.url}`;
 }
 
+/** A bug from a watched work channel (away mode): what's broken, who said it, where, the link. */
+function ordinal(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  const suffix: Record<number, string> = { 1: 'st', 2: 'nd', 3: 'rd' };
+  return `${n}${suffix[n % 10] ?? 'th'}`;
+}
+
+/**
+ * "their 4th find in 30 days" (a rolling window, said as one: Codex).
+ * Credit, never correction: the person who found a bug stays a person who keeps helping, not a
+ * name in the way. Counted from stored bug rows, so it's always true; nothing for a first find.
+ */
+export function creditFor(b: AskRow): string {
+  const n = countBugsByAuthor(b.author_id, b.created_at - 30 * DAY_MS, b.created_at);
+  if (n < 2) return '';
+  return `, their ${ordinal(n)} find in 30 days`;
+}
+
+export function formatBug(b: AskRow, now: number): string {
+  return `${b.title} (${b.author_name}${creditFor(b)}, ${b.channel_name}, ${age(b.created_at, now)}) ${b.url}`;
+}
+
+/** DM only: bugs reported in the watched channels over the last day. */
+function bugsLine(now: number): string {
+  const bugs = listRecentBugs(now - DAY_MS);
+  if (bugs.length === 0) return '';
+  return `\n\nBugs reported in the last day:\n${bugs.slice(0, 10).map((b) => `• ${formatBug(b, now)}`).join('\n')}`;
+}
+
 /** Oldest first, grouped by who's waiting (the person waiting longest leads). */
 export function formatAskList(asks: AskRow[], now: number): string {
   const byPerson = new Map<string, AskRow[]>();
@@ -83,6 +114,35 @@ function approvalsLine(): string {
   return `\n\nAlso waiting on you: ${pending.length} of my approvals (${ids}). Say "approvals list" to see them.`;
 }
 
+function describeAway(s: AwaySettings): string {
+  let channels = 'none';
+  if (s.channels.length > 0) channels = s.channels.map((c) => `<#${c}>`).join(', ');
+  let about = '(not set)';
+  if (s.about) about = s.about;
+  let breather = '(not set: the DM carries only the track record)';
+  if (s.breather) breather = `"${s.breather}"`;
+  return `Away mode\nWatched (${s.channels.length}): ${channels}\nAbout: ${about}\nBreather line: ${breather}`;
+}
+
+function awayAction(action: string, params: Record<string, unknown>, here: string | null): string {
+  const s = readAwaySettings();
+  if (action === 'away_show') return describeAway(s);
+  if (action === 'away_watch' || action === 'away_unwatch') {
+    const raw = String(params.channel_id ?? params.channel ?? here ?? '').replace(/[<#>]/g, '').trim();
+    if (!/^\d{5,25}$/.test(raw)) return '❌ Which channel? Give its id or #mention, or ask from inside it.';
+    let channels = s.channels.filter((c) => c !== raw);
+    if (action === 'away_watch') channels = [...channels, raw];
+    return `✅ ${describeAway(writeAwaySettings({ ...s, channels }))}`;
+  }
+  const text = String(params.text ?? '').trim();
+  if (action === 'away_about') {
+    if (!text) return '❌ What should I know about this server? One line.';
+    return `✅ ${describeAway(writeAwaySettings({ ...s, about: text }))}`;
+  }
+  if (action === 'away_breather') return `✅ ${describeAway(writeAwaySettings({ ...s, breather: text }))}`;
+  return `❌ Unknown action ${action}.`;
+}
+
 function parseId(raw: unknown): number | null {
   const m = /^a?(\d+)$/i.exec(String(raw ?? '').trim());
   if (!m) return null;
@@ -101,12 +161,35 @@ export const waitingCapability: RegisteredCapability = {
       who: 'owner',
       params: { id: { type: 'string', description: 'Ask id, e.g. A12', required: true, aliases: ['ask_id'] } },
     },
+    away_show: { effect: 'read', who: 'owner' },
+    away_watch: {
+      effect: 'own',
+      who: 'owner',
+      params: { channel_id: { type: 'string', description: 'Channel id to read in full; omit for the current channel', aliases: ['channel'] } },
+    },
+    away_unwatch: {
+      effect: 'own',
+      who: 'owner',
+      params: { channel_id: { type: 'string', description: 'Channel id to stop reading; omit for the current channel', aliases: ['channel'] } },
+    },
+    away_about: {
+      effect: 'own',
+      who: 'owner',
+      params: { text: { type: 'string', description: 'One line about the server for the sorting prompts', required: true } },
+    },
+    away_breather: {
+      effect: 'own',
+      who: 'owner',
+      params: { text: { type: 'string', description: "The owner's line that opens the heated-post DM, in their words; empty turns it off" } },
+    },
   },
-  supportedActions: ['list', 'done', 'thanks_off', 'thanks_on'],
-  description: `EJ only. "What's waiting on me?": asks people made of EJ in Room 302, Subway Builder and the SB2 alpha (an @ of him or a reply to him) that he hasn't answered yet, oldest first, grouped by who's waiting, each with a jump link. EJ replying, reacting, or posting in that thread closes one by itself; done closes one by hand ("A12 is handled"). Asks older than ${ASK_WINDOW_DAYS} days drop off. In a server you get only that channel's asks plus counts; the full list is in a DM. In a DM the list (and EJ's 08:00 brief) ends with one real thank-you someone gave EJ, quoted in their own words; thanks_off / thanks_on turn that line off or on when he says so.`,
+  supportedActions: ['list', 'done', 'thanks_off', 'thanks_on', 'away_show', 'away_watch', 'away_unwatch', 'away_about', 'away_breather'],
+  description: `Owner only. "What's waiting on me?": asks people made of the owner in the configured servers (an @ of them, a reply to them, or a question for them in a watched channel) that they haven't answered yet, plus (in a DM) bugs reported in the watched channels over the last day, oldest first, grouped by who's waiting, each with a jump link. The owner replying, reacting, or posting in that thread closes one by itself; done closes one by hand ("A12 is handled"). Asks older than ${ASK_WINDOW_DAYS} days drop off. In a server you get only that channel's asks plus counts; the full list is in a DM. In a DM the list (and the owner's morning brief) ends with one real thank-you someone gave the owner, quoted in their own words; thanks_off / thanks_on turn that line off or on when they say so. Away mode (the owner stepping back from Discord): away_show shows its settings; away_watch / away_unwatch add or remove a channel read in full for bugs, decisions and urgent problems (a channel id, or the current channel); away_about sets one line about the server for those prompts; away_breather sets the owner's own line that opens the DM Artie sends ~20 min after a harsh post of theirs aimed at one person (empty = no line).`,
   handler: async (params, _content, context) => {
     const action = String(params.action ?? 'list');
     const now = Date.now();
+
+    if (action.startsWith('away_')) return awayAction(action, params, context?.channelId ?? null);
 
     if (action === 'thanks_off' || action === 'thanks_on') {
       let value = 'on';
@@ -133,8 +216,8 @@ export const waitingCapability: RegisteredCapability = {
       let thanks = '';
       const picked = pickThanksLine(now - ASK_WINDOW_DAYS * DAY_MS);
       if (picked) thanks = `\n\n${picked.line}`;
-      if (all.length === 0) return `📥 Nothing waiting on you from the last ${ASK_WINDOW_DAYS} days.${approvalsLine()}${thanks}`;
-      return `📥 ${all.length} waiting on you, oldest first:\n${formatAskList(all, now)}${approvalsLine()}${thanks}`;
+      if (all.length === 0) return `📥 Nothing waiting on you from the last ${ASK_WINDOW_DAYS} days.${bugsLine(now)}${approvalsLine()}${thanks}`;
+      return `📥 ${all.length} waiting on you, oldest first:\n${formatAskList(all, now)}${bugsLine(now)}${approvalsLine()}${thanks}`;
     }
 
     const here = all.filter((a) => a.channel_id === context?.channelId);
