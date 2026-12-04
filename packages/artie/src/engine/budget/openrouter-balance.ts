@@ -110,7 +110,7 @@ export class CreditMonitor {
   }
 
   /**
-   * DM the operator a low-balance warning, throttled to once per 6 hours.
+   * Log and alert the operator about a low balance, throttled to once per 6 hours.
    */
   private maybeAlertLowBalance(balance: number, critical: boolean): void {
     const now = Date.now();
@@ -126,6 +126,13 @@ export class CreditMonitor {
     }
     this.lastLowBalanceAlertAt = new Date();
     this.lastLowBalanceAlertCritical = critical;
+    // Logged here, behind the throttle: logging every balance check wrote ~700 identical
+    // error lines a day and buried real errors.
+    if (critical) {
+      logger.error(`🚨 CRITICAL: Only $${balance.toFixed(2)} credits remaining!`);
+    } else {
+      logger.warn(`⚠️ LOW CREDITS: $${balance.toFixed(2)} remaining`);
+    }
     let criticalPrefix: string;
     if (critical) {
       criticalPrefix = 'critically ';
@@ -375,10 +382,8 @@ export class CreditMonitor {
           }
           this.markCreditsExhausted();
         } else if (balance <= this.alertThresholds.low_balance_critical) {
-          logger.error(`🚨 CRITICAL: Only $${balance.toFixed(2)} credits remaining!`);
           this.maybeAlertLowBalance(balance, true);
         } else if (balance <= this.alertThresholds.low_balance_warning) {
-          logger.warn(`⚠️ LOW CREDITS: $${balance.toFixed(2)} remaining`);
           this.maybeAlertLowBalance(balance, false);
         } else {
           logger.info(`💳 Credit balance: $${balance.toFixed(2)}`);
