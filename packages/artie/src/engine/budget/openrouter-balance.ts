@@ -126,8 +126,8 @@ export class CreditMonitor {
     }
     this.lastLowBalanceAlertAt = new Date();
     this.lastLowBalanceAlertCritical = critical;
-    // Logged here, behind the throttle: logging every balance check wrote ~700 identical
-    // error lines a day and buried real errors.
+    // Logged here, behind the throttle: logging on every 30-min balance check filled the
+    // error log with identical lines and buried real errors.
     if (critical) {
       logger.error(`🚨 CRITICAL: Only $${balance.toFixed(2)} credits remaining!`);
     } else {
