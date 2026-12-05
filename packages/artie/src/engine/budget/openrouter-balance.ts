@@ -87,7 +87,7 @@ export class CreditMonitor {
       // A real outage — Artie cannot generate at all — so this is the one credit alert that
       // is level 'error'.
       void this.sendOperatorAlert(
-        `Out of OpenRouter credits — Artie is silent everywhere until topped up: https://openrouter.ai/settings/credits`,
+        `Out of OpenRouter credits — Artie is silent everywhere`,
         'credit-monitor-exhausted',
         'error'
       );
@@ -146,7 +146,7 @@ export class CreditMonitor {
       source = 'credit-monitor-low-balance';
     }
     void this.sendOperatorAlert(
-      `OpenRouter balance ${criticalPrefix}low: $${balance.toFixed(2)} — top up: https://openrouter.ai/settings/credits`,
+      `OpenRouter balance ${criticalPrefix}low: $${balance.toFixed(2)}`,
       source,
       'warning'
     );
@@ -649,7 +649,7 @@ export class CreditMonitor {
    */
   private async sendCriticalAlert(alert: CreditAlert): Promise<void> {
     await this.sendOperatorAlert(
-      `${alert.message} — top up: https://openrouter.ai/settings/credits`,
+      alert.message,
       `credit-alert-${alert.alert_type}`,
       'warning'
     );

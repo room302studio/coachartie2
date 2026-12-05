@@ -234,7 +234,7 @@ class VitalsMonitor {
     const minRunway = envNum('VITALS_MIN_RUNWAY_HOURS', 12);
     if (runwayHours !== null && runwayHours < minRunway) {
       breaches.push(
-        `**Credit runway ~${runwayHours.toFixed(1)}h** (floor ${minRunway}h) — top up: https://openrouter.ai/settings/credits`
+        `**Credit runway ~${runwayHours.toFixed(1)}h** (floor ${minRunway}h)`
       );
     }
     if (breaches.length === 0) return;
