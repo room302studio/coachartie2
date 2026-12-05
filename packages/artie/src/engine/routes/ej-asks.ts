@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { listOpenAsks, listRecentBugs, markThanksShown } from '../../shared/db/ej-asks-store.js';
+import { listOpenAsks, listRecentBugs, markThanksShown, type AskRow } from '../../shared/db/ej-asks-store.js';
 import { readFileSync } from 'node:fs';
 import { formatAsk, formatBug, pickThanksLine, thanksLineOn } from '../capabilities/core/waiting.js';
 import { getSteamReviewNotes } from '../../shared/paths.js';
@@ -30,6 +30,34 @@ interface BriefPayload {
   steam_key: string | null;
   /** Away mode: game bugs seen in the watched work channels in the last 24h, oldest first. */
   bugs: string[];
+  /**
+   * The same bugs then asks as data, so the brief can write Discord mentions (<@author_id>) and
+   * timestamps (<t:created:R>) instead of parsing the strings above (2026-12-05).
+   */
+  items: BriefItem[];
+}
+
+interface BriefItem {
+  kind: 'bug' | 'ask';
+  title: string;
+  author_id: string;
+  author_name: string;
+  channel_id: string;
+  url: string;
+  /** Unix seconds, Discord's timestamp unit. */
+  created: number;
+}
+
+function briefItem(kind: BriefItem['kind'], a: AskRow): BriefItem {
+  return {
+    kind,
+    title: a.title ?? '(untitled)', // never the raw excerpt: private threads are never quoted back
+    author_id: a.author_id,
+    author_name: a.author_name,
+    channel_id: a.channel_id,
+    url: a.url,
+    created: Math.floor(a.created_at / 1000),
+  };
 }
 
 /** One brief a day, so a day's window shows each bug once. */
@@ -98,9 +126,11 @@ export function briefLine(now: number = Date.now()): BriefPayload {
       steamKey = st.key;
     }
   }
-  const bugs = listRecentBugs(now - BUGS_SINCE_MS).map((b) => formatBug(b, now));
-  const tail = { thanks, thanks_id: thanksId, steam, steam_key: steamKey, bugs };
+  const bugRows = listRecentBugs(now - BUGS_SINCE_MS);
+  const bugs = bugRows.map((b) => formatBug(b, now));
   const open = listOpenAsks({ now });
+  const items = [...bugRows.map((b) => briefItem('bug', b)), ...open.map((a) => briefItem('ask', a))];
+  const tail = { thanks, thanks_id: thanksId, steam, steam_key: steamKey, bugs, items };
   if (open.length === 0) return { count: 0, line: null, asks: [], ...tail };
   const people = [...new Set(open.map((a) => a.author_name))];
   let who = people.slice(0, 3).join(', ');
