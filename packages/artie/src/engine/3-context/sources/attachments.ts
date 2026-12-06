@@ -80,7 +80,14 @@ export async function addReplyContext(
   // The person in <user_message> is pointing AT this earlier message — it's context they're
   // referencing, NOT the person to answer. Framing it as "Replying to @X" made Artie answer
   // @X (the previous speaker) instead of whoever actually just messaged him.
-  const content = `💬 The person messaging you (see <user_message>) is referencing an earlier message from @${reply.author}: "${reply.content}". Treat that quoted message as CONTEXT only — respond to the person who just messaged you, not to @${reply.author}.`;
+  // When the quoted message is Artie's own, the third-person framing above made him narrate
+  // the follow-up to the room ("Hudson's asking what X means…") instead of just answering.
+  let content: string;
+  if (reply.isSelf) {
+    content = `💬 This is a follow-up to something YOU said earlier: "${reply.content}". Answer them directly, talking to them as "you". Don't restate or describe their question.`;
+  } else {
+    content = `💬 The person messaging you (see <user_message>) is referencing an earlier message from @${reply.author}: "${reply.content}". Treat that quoted message as CONTEXT only — respond to the person who just messaged you, not to @${reply.author}.`;
+  }
 
   sources.push({
     name: 'reply_context',

@@ -36,6 +36,7 @@ export async function fetchReplyContext(message: Message): Promise<{
   author: string;
   content: string;
   timestamp: string;
+  isSelf: boolean;
 } | null> {
   try {
     // Check if this message is a reply
@@ -60,6 +61,8 @@ export async function fetchReplyContext(message: Message): Promise<{
       // doesn't have to guess who a numeric ID is
       content: referencedMessage.cleanContent || referencedMessage.content,
       timestamp: referencedMessage.createdAt.toISOString(),
+      // Replying to Artie's own message is a follow-up to him, not a pointer at a third party.
+      isSelf: referencedMessage.author.id === message.client.user?.id,
     };
   } catch (error) {
     // Handle gracefully - message might be deleted, or we might lack permissions

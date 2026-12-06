@@ -256,6 +256,7 @@ export async function handleMessageAsIntent(
         author: replyContext.author,
         content: replyContext.content,
         timestamp: replyContext.timestamp,
+        isSelf: replyContext.isSelf,
       };
     }
     if (proxyOptions?.isProxyResponse) {
