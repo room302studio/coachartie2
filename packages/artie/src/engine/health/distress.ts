@@ -194,7 +194,10 @@ class DistressMonitor {
         WHERE timestamp > datetime('now', '-1 hour')
       `);
 
-      if (!result || result.total === 0) {
+      // A rate needs a real sample: 3 fallback-recovered errors in 26 calls (2026-12-06) read as
+      // "12% API errors" distress and reached EJ's morning brief. Below the floor, no signal.
+      const minErrors = Number(process.env.DISTRESS_MIN_ERRORS ?? 5);
+      if (!result || result.total === 0 || (result.errors ?? 0) < minErrors) {
         return 0;
       }
 
