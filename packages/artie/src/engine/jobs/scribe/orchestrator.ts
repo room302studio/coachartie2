@@ -17,7 +17,9 @@ import { getErrorMessage } from '../../../shared/errors.js';
 import { isBlockedUser } from '../../../shared/blocklist.js';
 import { GUILD_CONFIGS } from '../../../shared/config/guilds.js';
 import { OWNER_USER_ID } from '../../../shared/config/owner.js';
-import { sendChunkedChannelMessage } from '../../../gateway/api.js';
+import { sendChannelMessage, sendChunkedChannelMessage } from '../../../gateway/api.js';
+import { getPendingAction } from '../../../shared/pending-actions.js';
+import { approvalCard } from '../../../shared/approval-buttons.js';
 import {
   createScribeSession,
   getScribeSession,
@@ -250,7 +252,7 @@ async function summarizeAndFinish(
   }
   let approvalsNote = '';
   if (pendingIds.length > 0) {
-    approvalsNote = `\n\n⏸️ ${pendingIds.length} GitHub action(s) waiting on EJ's approval (#${pendingIds.join(', #')}).`;
+    approvalsNote = `\n\n⏸️ ${pendingIds.length} proposed GitHub change(s) below: Create or Skip each one.`;
   }
   const fullText = `📝 **Scribe summary**\n\n${summaryText}${cappedNote}${approvalsNote}`;
 
@@ -265,12 +267,40 @@ async function summarizeAndFinish(
     logger.error(`📝 Scribe summary post threw for session ${sessionId}:`, getErrorMessage(error));
   }
 
+  if (posted) {
+    await postApprovalCards(session.textChannelId, pendingIds);
+  }
+
   return {
     pendingCount: pendingIds.length,
     textChannelId: session.textChannelId,
     capped: session.capped,
     posted,
   };
+}
+
+/**
+ * One small message per pending action, each with Create / Skip (shared/approval-buttons.ts,
+ * clicks handled in gateway/1-receive/on-approval-click.ts). A failed card is logged and
+ * skipped; the action stays in the queue for approvals:approve either way.
+ */
+export async function postApprovalCards(channelId: string, pendingIds: number[]): Promise<number> {
+  let sent = 0;
+  for (const id of pendingIds) {
+    const pending = getPendingAction(id);
+    if (!pending || pending.status !== 'pending') continue;
+    try {
+      const result = await sendChannelMessage(channelId, approvalCard(pending));
+      if (result.status < 400) {
+        sent += 1;
+      } else {
+        logger.warn(`📝 Approval card #${id} post failed: ${JSON.stringify(result.body)}`);
+      }
+    } catch (error) {
+      logger.warn(`📝 Approval card #${id} post threw: ${getErrorMessage(error)}`);
+    }
+  }
+  return sent;
 }
 
 export function getScribeStatus(guildId: string): ScribeSession | null {

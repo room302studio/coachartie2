@@ -7,12 +7,14 @@ const {
   submitScribeProposalsMock,
   getBrownoutModeMock,
   sendChunkedChannelMessageMock,
+  sendChannelMessageMock,
 } = vi.hoisted(() => ({
   transcribeWavMock: vi.fn(),
   generateScribeSummaryMock: vi.fn(),
   submitScribeProposalsMock: vi.fn(),
   getBrownoutModeMock: vi.fn(),
   sendChunkedChannelMessageMock: vi.fn(),
+  sendChannelMessageMock: vi.fn(),
 }));
 
 vi.mock('../../../../src/engine/jobs/scribe/stt.js', () => ({
@@ -29,6 +31,7 @@ vi.mock('../../../../src/engine/budget/brownout.js', () => ({
 }));
 vi.mock('../../../../src/gateway/api.js', () => ({
   sendChunkedChannelMessage: sendChunkedChannelMessageMock,
+  sendChannelMessage: sendChannelMessageMock,
 }));
 
 import {
@@ -41,6 +44,7 @@ import {
 } from '../../../../src/engine/jobs/scribe/orchestrator.js';
 import { optOut, optIn } from '../../../../src/shared/privacy-opt-out.js';
 import { addScribeUsage, getScribeSession } from '../../../../src/shared/db/scribe-store.js';
+import { createPendingAction } from '../../../../src/shared/pending-actions.js';
 
 function freshSession(guildId = `guild-${randomUUID()}`) {
   const { sessionId } = startScribeSession({
@@ -58,6 +62,7 @@ beforeEach(() => {
   submitScribeProposalsMock.mockReset().mockResolvedValue([]);
   getBrownoutModeMock.mockReset().mockResolvedValue({ mode: 'normal', runwayHours: 100 });
   sendChunkedChannelMessageMock.mockReset().mockResolvedValue({ status: 200, body: {} });
+  sendChannelMessageMock.mockReset().mockResolvedValue({ status: 200, body: {} });
 });
 
 describe('scribeCanStart', () => {
@@ -181,20 +186,31 @@ describe('stopScribeSession', () => {
     expect(getScribeStatus(guildId)).toBeNull();
   });
 
-  it('surfaces pending GitHub approval ids in the posted summary', async () => {
+  it('posts a Create/Skip card for each pending GitHub change after the summary', async () => {
     const { sessionId } = freshSession();
+    const pendingId = createPendingAction({
+      tool: 'github',
+      action: 'create_issue',
+      params: { action: 'create_issue', repo: 'owner/repo', title: 'Bug', body: 'x' },
+      requestedBy: 'owner-1',
+    });
     generateScribeSummaryMock.mockResolvedValue({
       summaryText: 'Action items: file the bug.',
       proposals: [{ kind: 'create', repo: 'owner/repo', title: 'Bug', body: 'x' }],
     });
     submitScribeProposalsMock.mockResolvedValue([
-      { proposal: { kind: 'create', repo: 'owner/repo', title: 'Bug', body: 'x' }, message: 'pending #11', pendingId: 11 },
+      { proposal: { kind: 'create', repo: 'owner/repo', title: 'Bug', body: 'x' }, message: `pending #${pendingId}`, pendingId },
     ]);
 
     const result = await stopScribeSession(sessionId, 'manual-stop');
     expect(result.pendingCount).toBe(1);
     const [, text] = sendChunkedChannelMessageMock.mock.calls[0];
-    expect(text).toContain('#11');
+    expect(text).toContain('1 proposed GitHub change');
+    expect(sendChannelMessageMock).toHaveBeenCalledTimes(1);
+    const [channelId, card] = sendChannelMessageMock.mock.calls[0];
+    expect(channelId).toBe('text-1');
+    expect(card.content).toContain('**Bug**');
+    expect(JSON.stringify(card.components)).toContain(`apv:${pendingId}:approve`);
   });
 
   it('still posts a fallback summary if the summary LLM call throws', async () => {

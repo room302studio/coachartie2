@@ -61,6 +61,8 @@ import {
 import { processUserIntent } from '../4-reply/stream-reply.js';
 import { BEHAVIOR_BUTTON_PREFIX, handleBehaviorButton } from '../behaviors/signals.js';
 import { buttonIdOfForm, handleComponentClick, handleFormSubmit } from './on-component-click.js';
+import { handleApprovalButton } from './on-approval-click.js';
+import { APPROVAL_BUTTON_PREFIX } from '../../shared/approval-buttons.js';
 
 // Routed from the same registry register-commands.ts publishes (commands/registry.ts).
 const commands = new Map<string, any>(globalCommands.map((c) => [c.data.name, c]));
@@ -237,6 +239,11 @@ async function handleButtonInteraction(interaction: ButtonInteraction) {
   if (interaction.customId.startsWith('artie:')) {
     await handleComponentClick(interaction);
     return;
+  }
+
+  // Approval cards (apv:<pendingId>:approve|deny): one-tap Create / Skip, no LLM.
+  if (interaction.customId.startsWith(APPROVAL_BUTTON_PREFIX)) {
+    if (await handleApprovalButton(interaction)) return;
   }
 
   // Forum-behavior "Not helpful" buttons (bhv:dismiss:<postId>).

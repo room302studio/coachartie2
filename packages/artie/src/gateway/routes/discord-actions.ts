@@ -381,7 +381,10 @@ export function signDm(content: string, source?: unknown, kind?: unknown): strin
   }
   const src = cleanLabel(source, 40) || 'unlabeled';
   const k = cleanLabel(kind, 40);
-  const sig = `-# ${src}${k ? ` · ${k}` : ''}`;
+  let sig = `-# ${src}`;
+  if (k) {
+    sig += ` · ${k}`;
+  }
   // Subtext only renders at line start outside a code fence: close an open fence first.
   // Truncate first, then check fences on what's kept: a cut can drop a closing fence (Codex review 2026-11-30).
   let body = content;
@@ -389,8 +392,14 @@ export function signDm(content: string, source?: unknown, kind?: unknown): strin
   if (body.length > budget) {
     body = body.slice(0, budget - 1).trimEnd() + '…';
   }
-  const fence = (body.match(/```/g) || []).length % 2 === 1 ? '\n```' : '';
-  return body ? `${body}${fence}\n\n${sig}` : sig;
+  let fence = '';
+  if ((body.match(/```/g) || []).length % 2 === 1) {
+    fence = '\n```';
+  }
+  if (!body) {
+    return sig;
+  }
+  return `${body}${fence}\n\n${sig}`;
 }
 
 /**
@@ -434,7 +443,11 @@ export async function sendDm(discordClient: Client, body: any): Promise<ApiResul
       logger.warn(`📨 API: DM to ${userId} has no source; signing it "unlabeled"`);
     }
     // Always signed, including file-only DMs (the signature is the content then).
-    messageOptions.content = signDm(message ? String(message) : '', source, kind);
+    let text = '';
+    if (message) {
+      text = String(message);
+    }
+    messageOptions.content = signDm(text, source, kind);
 
     if (fileBase64 && fileName) {
       const buffer = Buffer.from(fileBase64, 'base64');
