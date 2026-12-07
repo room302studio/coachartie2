@@ -17,6 +17,68 @@ function storedBalanceIsFresh(lastUpdated: unknown, now: number = Date.now()): b
   return now - at < STORED_BALANCE_MAX_AGE_MS;
 }
 
+export interface OpenRouterSpend {
+  /** Whole account, every key, all time (/credits total_usage). */
+  accountUsedUsd: number | null;
+  /** Whole account, all credits ever bought (/credits total_credits). */
+  accountCreditsUsd: number | null;
+  /** This key only (/key usage_daily, usage_weekly, usage_monthly, usage), UTC periods. */
+  keyTodayUsd: number | null;
+  keyWeekUsd: number | null;
+  keyMonthUsd: number | null;
+  keyLifetimeUsd: number | null;
+}
+
+function numberOrNull(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  return null;
+}
+
+function usd(value: number): string {
+  return `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+export interface LedgerWindow {
+  days: number;
+  spendUsd: number;
+  requests: number;
+  unpricedRequests: number;
+  firstTimestamp: string | null;
+}
+
+/**
+ * The spend block every spend answer leads with. Pure. OpenRouter's numbers come first and
+ * are called the real bill; the ledger follows as an estimate, with why it runs low.
+ */
+export function formatSpendReport(spend: OpenRouterSpend, ledger: LedgerWindow): string {
+  const lines: string[] = ['**Real bill (OpenRouter):**'];
+  if (spend.accountUsedUsd !== null) {
+    let bought = '';
+    if (spend.accountCreditsUsd !== null) bought = ` of ${usd(spend.accountCreditsUsd)} in credits bought`;
+    lines.push(`- All-time, whole account: ${usd(spend.accountUsedUsd)} spent${bought}`);
+  } else {
+    lines.push('- All-time account total: unavailable right now (OpenRouter read failed)');
+  }
+  const keyBits: string[] = [];
+  if (spend.keyTodayUsd !== null) keyBits.push(`today ${usd(spend.keyTodayUsd)}`);
+  if (spend.keyWeekUsd !== null) keyBits.push(`this week ${usd(spend.keyWeekUsd)}`);
+  if (spend.keyMonthUsd !== null) keyBits.push(`this month ${usd(spend.keyMonthUsd)}`);
+  if (keyBits.length > 0) lines.push(`- Current key: ${keyBits.join(', ')} (UTC)`);
+
+  let since = '';
+  if (ledger.firstTimestamp) since = `; the ledger starts ${ledger.firstTimestamp.slice(0, 10)}`;
+  lines.push('');
+  lines.push(`**My own ledger (estimate, last ${ledger.days} days):** ${usd(ledger.spendUsd)} over ${ledger.requests.toLocaleString('en-US')} requests`);
+  lines.push(
+    `-# Runs low: ${ledger.unpricedRequests.toLocaleString('en-US')} of those calls were logged at $0 (no price on file), older keys aren't in it${since}.`
+  );
+  lines.push('');
+  lines.push(
+    'When asked what you have spent, give the OpenRouter numbers. OpenRouter does not split the all-time total by year: for "this year", say the all-time figure and that it is all-time. Use the ledger only for breakdowns (by day, user, model).'
+  );
+  return lines.join('\n');
+}
+
 interface CreditInfo {
   provider: string;
   credits_remaining?: number;
@@ -285,6 +347,46 @@ export class CreditMonitor {
       logger.debug(`getRemainingBalance failed: ${error}`);
       return null;
     }
+  }
+
+  /**
+   * What OpenRouter itself says was spent: the bill, not Artie's estimate. EJ, 2026-12-07:
+   * Artie answered "this year's total token spend" with the ledger's $410 while OpenRouter
+   * showed $1,228. The ledger only starts 2025-12-30, misses calls it never priced, and
+   * knows nothing of older keys. Null fields when a read fails.
+   */
+  async getOpenRouterSpend(): Promise<OpenRouterSpend> {
+    const baseURL = trimTrailingSlash(process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1');
+    const apiKey = process.env.OPENROUTER_API_KEY;
+    const spend: OpenRouterSpend = {
+      accountUsedUsd: null,
+      accountCreditsUsd: null,
+      keyTodayUsd: null,
+      keyWeekUsd: null,
+      keyMonthUsd: null,
+      keyLifetimeUsd: null,
+    };
+    if (!apiKey) return spend;
+    const headers = { Authorization: `Bearer ${apiKey}` };
+    const read = async (path: string): Promise<Record<string, unknown> | null> => {
+      try {
+        const response = await fetch(`${baseURL}${path}`, { headers });
+        if (!response.ok) return null;
+        const body = (await response.json()) as { data?: Record<string, unknown> };
+        return body.data ?? null;
+      } catch (error) {
+        logger.debug(`getOpenRouterSpend ${path} failed: ${error}`);
+        return null;
+      }
+    };
+    const [credits, key] = await Promise.all([read('/credits'), read('/key')]);
+    spend.accountUsedUsd = numberOrNull(credits?.total_usage);
+    spend.accountCreditsUsd = numberOrNull(credits?.total_credits);
+    spend.keyTodayUsd = numberOrNull(key?.usage_daily);
+    spend.keyWeekUsd = numberOrNull(key?.usage_weekly);
+    spend.keyMonthUsd = numberOrNull(key?.usage_monthly);
+    spend.keyLifetimeUsd = numberOrNull(key?.usage);
+    return spend;
   }
 
   /**
@@ -708,6 +810,28 @@ export class CreditMonitor {
   /**
    * Get credit usage statistics
    */
+  /** The ledger side of formatSpendReport. Never throws. */
+  getLedgerWindow(days: number): LedgerWindow {
+    const window: LedgerWindow = { days, spendUsd: 0, requests: 0, unpricedRequests: 0, firstTimestamp: null };
+    try {
+      const db = getSyncDb();
+      const row = db.get<{ spend: number | null; requests: number; unpriced: number | null }>(
+        `SELECT SUM(estimated_cost) AS spend, COUNT(*) AS requests,
+                SUM(CASE WHEN estimated_cost IS NULL OR estimated_cost = 0 THEN 1 ELSE 0 END) AS unpriced
+         FROM model_usage_stats WHERE timestamp >= datetime('now', ?)`,
+        [`-${days} days`]
+      );
+      const first = db.get<{ first: string | null }>(`SELECT MIN(timestamp) AS first FROM model_usage_stats`);
+      window.spendUsd = row?.spend ?? 0;
+      window.requests = row?.requests ?? 0;
+      window.unpricedRequests = row?.unpriced ?? 0;
+      window.firstTimestamp = first?.first ?? null;
+    } catch (error) {
+      logger.warn(`getLedgerWindow failed: ${error}`);
+    }
+    return window;
+  }
+
   async getUsageStats(days: number = 7): Promise<{
     total_spend: number;
     daily_average: number;
@@ -717,14 +841,12 @@ export class CreditMonitor {
     try {
       const db = getSyncDb();
 
-      const result = db.get(`
-        SELECT 
-          SUM(estimated_cost) as total_spend,
-          COUNT(*) as requests_count,
-          AVG(estimated_cost) as avg_cost_per_request
-        FROM model_usage_stats 
-        WHERE timestamp >= datetime('now', '-${days} days')
-      `);
+      const result = db.get(
+        `SELECT SUM(estimated_cost) as total_spend, COUNT(*) as requests_count,
+                AVG(estimated_cost) as avg_cost_per_request
+         FROM model_usage_stats WHERE timestamp >= datetime('now', ?)`,
+        [`-${days} days`]
+      );
 
       const currentBalance = await this.getCurrentBalance();
       const totalSpend = result?.total_spend || 0;

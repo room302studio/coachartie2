@@ -115,7 +115,7 @@ function userCostsReport(db: ReturnType<typeof getSyncDb>, userId: string): stri
 
   const lines = [
     `## Cost report for <@${userId}>`,
-    `**Lifetime:** $${total.cost.toFixed(2)} — ${total.calls} LLM calls, ${total.tokens.toLocaleString()} tokens`,
+    `**Lifetime (ledger estimate):** $${total.cost.toFixed(2)} — ${total.calls} LLM calls, ${total.tokens.toLocaleString()} tokens`,
     `**Server rank:** #${rank?.rank ?? '?'} by lifetime cost`,
     `**Today:** $${(today?.cost ?? 0).toFixed(2)} (${today?.calls ?? 0} calls)`,
     '',
@@ -159,7 +159,7 @@ function topSpendersReport(
   );
   const lines = [
     `## Top ${rows.length} credit consumers (lifetime, ${scope})`,
-    `Total: $${(serverTotal?.cost ?? 0).toFixed(2)}`,
+    `Total (my ledger, an estimate that runs low; the real bill is credit_status usage_summary): $${(serverTotal?.cost ?? 0).toFixed(2)}`,
     '',
     ...rows.map(
       (r, i) =>

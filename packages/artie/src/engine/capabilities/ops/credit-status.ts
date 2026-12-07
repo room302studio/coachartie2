@@ -1,5 +1,5 @@
 import { logger } from '../../../shared/logger.js';
-import { creditMonitor } from '../../budget/openrouter-balance.js';
+import { creditMonitor, formatSpendReport } from '../../budget/openrouter-balance.js';
 import { costMonitor } from '../../budget/usage-ledger.js';
 import { RegisteredCapability } from '../registry.js';
 
@@ -7,7 +7,8 @@ export const creditStatusCapability: RegisteredCapability = {
   name: 'credit_status',
   emoji: '💳',
   supportedActions: ['check_balance', 'get_alerts', 'acknowledge_alerts', 'usage_summary'],
-  description: 'Monitor API credit balance and usage statistics',
+  description:
+    "Your real spend and credit balance. usage_summary (optional days) answers any 'how much have you spent / token spend / what do you cost' question: it leads with OpenRouter's own bill (all-time account total, this key today/week/month), then your ledger estimate for the window. Quote the OpenRouter numbers; the ledger runs low. check_balance: credits left plus the same spend block.",
   handler: async (params, _content) => {
     const { action = 'check_balance' } = params;
 
@@ -66,10 +67,8 @@ export const creditStatusCapability: RegisteredCapability = {
             });
           }
 
-          statusMessage += '\n📈 **Usage (Last 7 Days):**\n';
-          statusMessage += '- Total Requests: ' + usageStats.requests_count + '\n';
-          statusMessage += '- Total Spend: $' + usageStats.total_spend.toFixed(4) + '\n';
-          statusMessage += '- Daily Average: $' + usageStats.daily_average.toFixed(4);
+          const spend = await creditMonitor.getOpenRouterSpend();
+          statusMessage += '\n' + formatSpendReport(spend, creditMonitor.getLedgerWindow(7));
 
           // Add real-time session stats
           statusMessage += '\n\n⚡ **Current Session:**\n';
@@ -174,26 +173,23 @@ export const creditStatusCapability: RegisteredCapability = {
 
       case 'usage_summary':
         try {
-          const days = parseInt(params.days || '7');
-          const usageStats = await creditMonitor.getUsageStats(days);
+          let days = parseInt(params.days || '7', 10);
+          if (!Number.isFinite(days) || days < 1) days = 7;
+          days = Math.min(days, 3650);
+          const [spend, usageStats] = await Promise.all([
+            creditMonitor.getOpenRouterSpend(),
+            creditMonitor.getUsageStats(days),
+          ]);
+          const ledger = creditMonitor.getLedgerWindow(days);
 
-          let summary = '📊 **Usage Summary (Last ' + days + ' Days):**\n\n';
-          summary += '💰 Total Spend: $' + usageStats.total_spend.toFixed(4) + '\n';
-          summary += '📈 Daily Average: $' + usageStats.daily_average.toFixed(4) + '\n';
-          summary += '🔄 Total Requests: ' + usageStats.requests_count + '\n';
-          summary +=
-            '⏰ Estimated Days Remaining: ' +
-            (usageStats.estimated_days_remaining || 'Unknown') +
-            '\n';
-
-          if (usageStats.daily_average > 0) {
-            const costPerRequest = usageStats.total_spend / usageStats.requests_count;
-            summary += '💸 Average Cost per Request: $' + costPerRequest.toFixed(6);
+          let summary = '📊 **Spend**\n\n' + formatSpendReport(spend, ledger) + '\n';
+          if (usageStats.estimated_days_remaining) {
+            summary += '\n⏰ Estimated days of credit left: ' + usageStats.estimated_days_remaining;
           }
 
           return JSON.stringify({
             success: true,
-            data: usageStats,
+            data: { openrouter: spend, ledger, usage_stats: usageStats },
             message: summary,
           });
         } catch (error) {
