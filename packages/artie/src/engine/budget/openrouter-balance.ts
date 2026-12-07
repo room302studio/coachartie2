@@ -44,6 +44,8 @@ export interface LedgerWindow {
   requests: number;
   unpricedRequests: number;
   firstTimestamp: string | null;
+  /** False when the ledger query failed: the numbers above are then meaningless. */
+  available: boolean;
 }
 
 /**
@@ -68,10 +70,14 @@ export function formatSpendReport(spend: OpenRouterSpend, ledger: LedgerWindow):
   let since = '';
   if (ledger.firstTimestamp) since = `; the ledger starts ${ledger.firstTimestamp.slice(0, 10)}`;
   lines.push('');
-  lines.push(`**My own ledger (estimate, last ${ledger.days} days):** ${usd(ledger.spendUsd)} over ${ledger.requests.toLocaleString('en-US')} requests`);
-  lines.push(
-    `-# Runs low: ${ledger.unpricedRequests.toLocaleString('en-US')} of those calls were logged at $0 (no price on file), older keys aren't in it${since}.`
-  );
+  if (ledger.available) {
+    lines.push(`**My own ledger (estimate, last ${ledger.days} days):** ${usd(ledger.spendUsd)} over ${ledger.requests.toLocaleString('en-US')} requests`);
+    lines.push(
+      `-# Runs low: ${ledger.unpricedRequests.toLocaleString('en-US')} of those calls were logged at $0 (free models or no price on file), older keys aren't in it${since}.`
+    );
+  } else {
+    lines.push(`**My own ledger:** unavailable right now (the database read failed), so no breakdown for the last ${ledger.days} days.`);
+  }
   lines.push('');
   lines.push(
     'When asked what you have spent, give the OpenRouter numbers. OpenRouter does not split the all-time total by year: for "this year", say the all-time figure and that it is all-time. Use the ledger only for breakdowns (by day, user, model).'
@@ -370,7 +376,8 @@ export class CreditMonitor {
     const headers = { Authorization: `Bearer ${apiKey}` };
     const read = async (path: string): Promise<Record<string, unknown> | null> => {
       try {
-        const response = await fetch(`${baseURL}${path}`, { headers });
+        // A stalled read must fail on its own, not hold up the other one or the answer.
+        const response = await fetch(`${baseURL}${path}`, { headers, signal: AbortSignal.timeout(8000) });
         if (!response.ok) return null;
         const body = (await response.json()) as { data?: Record<string, unknown> };
         return body.data ?? null;
@@ -812,7 +819,7 @@ export class CreditMonitor {
    */
   /** The ledger side of formatSpendReport. Never throws. */
   getLedgerWindow(days: number): LedgerWindow {
-    const window: LedgerWindow = { days, spendUsd: 0, requests: 0, unpricedRequests: 0, firstTimestamp: null };
+    const window: LedgerWindow = { days, spendUsd: 0, requests: 0, unpricedRequests: 0, firstTimestamp: null, available: false };
     try {
       const db = getSyncDb();
       const row = db.get<{ spend: number | null; requests: number; unpriced: number | null }>(
@@ -826,6 +833,7 @@ export class CreditMonitor {
       window.requests = row?.requests ?? 0;
       window.unpricedRequests = row?.unpriced ?? 0;
       window.firstTimestamp = first?.first ?? null;
+      window.available = true;
     } catch (error) {
       logger.warn(`getLedgerWindow failed: ${error}`);
     }
