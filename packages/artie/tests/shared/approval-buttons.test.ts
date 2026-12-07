@@ -35,5 +35,6 @@ describe('approval cards', () => {
     expect(approvalOutcomeLine('approve', true, ran)).toBe('✅ https://github.com/o/r/issues/931');
     expect(approvalOutcomeLine('deny', true, '')).toBe('-# skipped');
     expect(approvalOutcomeLine('approve', false, 'Not Found')).toContain('failed: Not Found');
+    expect(approvalOutcomeLine('deny', false, 'No pending action #9.')).toContain('failed');
   });
 });

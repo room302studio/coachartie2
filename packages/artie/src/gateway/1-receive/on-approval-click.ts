@@ -8,7 +8,11 @@ import { MessageFlags, type ButtonInteraction } from 'discord.js';
 import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { isOwner } from '../../shared/config/owner.js';
-import { approvalOutcomeLine, parseApprovalCustomId } from '../../shared/approval-buttons.js';
+import {
+  approvalOutcomeLine,
+  parseApprovalCustomId,
+  type ApprovalChoice,
+} from '../../shared/approval-buttons.js';
 import * as engine from '../../engine/api.js';
 
 export async function handleApprovalButton(interaction: ButtonInteraction): Promise<boolean> {
@@ -20,9 +24,33 @@ export async function handleApprovalButton(interaction: ButtonInteraction): Prom
     return true;
   }
 
+  // A second click while the first is still running (or after it finished) must never touch
+  // the card: its "already approved" result would overwrite the first click's issue link.
+  if (inFlight.has(parsed.pendingId)) {
+    await interaction.reply({ content: 'Already on it.', flags: MessageFlags.Ephemeral });
+    return true;
+  }
+  inFlight.add(parsed.pendingId);
+  try {
+    await runApprovalClick(interaction, parsed.pendingId, parsed.choice);
+  } finally {
+    inFlight.delete(parsed.pendingId);
+  }
+  return true;
+}
+
+const inFlight = new Set<number>();
+
+async function runApprovalClick(
+  interaction: ButtonInteraction,
+  pendingId: number,
+  choice: ApprovalChoice
+): Promise<void> {
+  const parsed = { pendingId, choice };
   await interaction.deferUpdate();
 
   let ok = false;
+  let already = false;
   let result: string;
   try {
     const res = await engine.executeCapability('approvals', {
@@ -35,19 +63,25 @@ export async function handleApprovalButton(interaction: ButtonInteraction): Prom
     ok = res.status < 400 && body.success !== false;
     result = String(body.result ?? body.error ?? '');
     // The capability reports "already approved/denied" as a normal result; say so plainly.
-    if (/^#\d+ was already /.test(result)) {
-      ok = false;
-    }
+    already = /^#\d+ was already /.test(result);
   } catch (error) {
     result = getErrorMessage(error);
   }
 
+  if (already) {
+    // Decided elsewhere (another click, or approvals:approve by hand). Leave the card's text
+    // alone, just tell the clicker.
+    await interaction.followUp({ content: result, flags: MessageFlags.Ephemeral });
+    return;
+  }
+
   const line = approvalOutcomeLine(parsed.choice, ok, result);
   logger.info(`⏸️ Approval card #${parsed.pendingId} ${parsed.choice}: ${line}`);
+  // Buttons go either way: approve claims the row before it runs, so a retry would only ever
+  // read "already approved". A failed run is re-queued by asking Artie again.
   try {
     await interaction.editReply({ content: `${interaction.message.content}\n${line}`, components: [] });
   } catch (error) {
     logger.warn(`⏸️ Couldn't update approval card #${parsed.pendingId}: ${getErrorMessage(error)}`);
   }
-  return true;
 }

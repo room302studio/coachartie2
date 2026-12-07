@@ -90,8 +90,8 @@ export function firstGitHubUrl(text: string): string | null {
 
 /** The line that replaces the buttons once a card is decided. */
 export function approvalOutcomeLine(choice: ApprovalChoice, ok: boolean, result: string): string {
-  if (choice === 'deny') return '-# skipped';
   if (!ok) return `-# ❌ failed: ${oneLine(result, 300)}`;
+  if (choice === 'deny') return '-# skipped';
   const url = firstGitHubUrl(result);
   if (url) return `✅ ${url}`;
   return `✅ ${oneLine(result, 300)}`;
