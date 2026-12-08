@@ -202,7 +202,7 @@ describe('load_tools: any capability is one call away', () => {
     expect(catalog).not.toContain('memory (');
 
     // An old alias (todo → tasks) and a JSON list both work; junk is named back.
-    const said = set.load('["stripe", "todo", "warp-drive", "memory"]');
+    const said = set.load('["stripe", "todo", "warp-drive", "memory"]', true);
     expect(said).toContain('Loaded: stripe, tasks.');
     expect(said).toContain('Already loaded: memory.');
     expect(said).toContain('Not available: warp-drive.');
@@ -218,6 +218,16 @@ describe('load_tools: any capability is one call away', () => {
     set.noteCalled('wolfram');
     expect(names(set.tools())).toContain('wolfram');
     expect(set.loaded).toEqual([]);
+  });
+
+  it('on the last round nothing loads, and the model is told to answer, not to call', () => {
+    const set = new LoadableTools(capabilities, false, [...CORE_TOOLS]);
+    const before = set.tools();
+    const said = set.load('stripe', false);
+    expect(said).toContain('no rounds left');
+    expect(said).not.toContain('Call them now');
+    expect(set.loaded).toEqual([]);
+    expect(set.tools()).toBe(before);
   });
 
   it('with everything loaded there is nothing to list, so no load_tools', () => {
@@ -241,13 +251,13 @@ describe('owner-only stays owner-only', () => {
     for (const hidden of ['hermes', 'sandbox', 'osint', 'approvals', 'system_memory', 'mention_proxy']) {
       expect(catalog, hidden).not.toContain(`${hidden} (`);
     }
-    expect(set.load('hermes, shell')).toBe('Not available: hermes, shell. Use a name from the load_tools list.');
+    expect(set.load('hermes, shell', true)).toBe('Not available: hermes, shell. Use a name from the load_tools list.');
     set.noteCalled('hermes');
     expect(names(set.tools())).not.toContain('hermes');
 
     // A tool with only SOME owner-only actions stays reachable; the registry gates the action.
     expect(catalog).toContain('self-stats (');
-    expect(set.load('self-stats')).toContain('Loaded: self-stats.');
+    expect(set.load('self-stats', true)).toContain('Loaded: self-stats.');
   });
 
   it('EJ gets them from the same words', () => {

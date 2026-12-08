@@ -32,6 +32,7 @@
  */
 
 import { createHash } from 'crypto';
+import { estimateTokens } from '../../shared/async.js';
 
 /**
  * Real tokens in what we send Anthropic models, from characters.
@@ -40,14 +41,27 @@ import { createHash } from 'crypto';
  * billed as 24,316 cache-write tokens (2.57 chars/token) and the whole 74.5k-char prompt as
  * 29,530 (2.52). JSON schemas and Artie's prose came out equally dense. The old chars/4 guess
  * (shared/async.ts estimateTokens) read that prefix as 15,594. estimateTokens still sizes the
- * context budgets, which are tuned against it; this one is for what gets logged and for the
- * cache minimum, where the provider counts real tokens. The turn's log line prints the real
+ * context budgets, which are tuned against it; this one is for what the native tool turn logs
+ * and for its cache-minimum check (prefixTokenEstimate). The turn's log line prints the real
  * prompt_tokens next to it, so drift shows.
  */
 const WIRE_CHARS_PER_TOKEN = 2.5;
 
 export function estimateWireTokens(text: string): number {
   return Math.ceil(text.length / WIRE_CHARS_PER_TOKEN);
+}
+
+/**
+ * The size of a prefix for the cache-minimum check. Only the native tool turn, which decides
+ * per round and passes '5m', counts real tokens. Every other caller keeps the chars/4 rule it
+ * always had: counting denser there would put small one-shot prefixes (a headline, a
+ * classifier, a digest) over the minimum and buy each a 2x one-hour write nothing reads.
+ */
+export function prefixTokenEstimate(text: string, ttl?: '5m'): number {
+  if (ttl === '5m') {
+    return estimateWireTokens(text);
+  }
+  return estimateTokens(text);
 }
 
 /**
@@ -192,7 +206,7 @@ export function applyCacheControl(
   let running = leadingTokens;
   const marked: number[] = [];
   for (const i of breakpoints) {
-    running += estimateWireTokens(messages[i].content);
+    running += prefixTokenEstimate(messages[i].content, ttl);
     if (running >= minimum) marked.push(i);
   }
   const prefixTokens = running;
@@ -241,6 +255,29 @@ export function prefixIsWarm(prefix: string, now: number = Date.now()): boolean 
   }
   prefixLastSent.set(key, now);
   return last !== undefined && now - last < PREFIX_WARM_MS;
+}
+
+/**
+ * Whether a round of a native tool turn carries the breakpoint. A write (1.25x at 5 minutes)
+ * only pays when another request reads the prefix back, so each round asks whether one is in
+ * sight:
+ *  - an earlier round of this turn already marked it: keep reading that entry;
+ *  - the message reads like a tool request, or the thread is busy: mark from round 1;
+ *  - otherwise the turn was expected to be a lone answer. If it loops anyway, the usual shape
+ *    is one call and then the answer, and a write on that answer round is read by nobody. Only
+ *    a round that loaded tools or made two or more calls points at a further round.
+ */
+export function roundWantsCache(round: {
+  alreadyMarked: boolean;
+  toolUseLikely: boolean;
+  warm: boolean;
+  lastRoundCalls: number;
+  lastRoundLoaded: boolean;
+}): boolean {
+  if (round.alreadyMarked || round.toolUseLikely || round.warm) {
+    return true;
+  }
+  return round.lastRoundLoaded || round.lastRoundCalls >= 2;
 }
 
 /**

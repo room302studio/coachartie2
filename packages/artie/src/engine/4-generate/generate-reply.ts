@@ -17,7 +17,8 @@ import {
   type ToolTurnContext,
 } from '../2-turn/tool-exposure.js';
 import { selectTools, turnSignals, LoadableTools, LOAD_TOOLS } from '../2-turn/select-tools.js';
-import { estimateWireTokens, prefixIsWarm } from '../3-context/prompt-cache.js';
+import { estimateWireTokens, prefixIsWarm, roundWantsCache } from '../3-context/prompt-cache.js';
+import { NATIVE_TOOL_MAX_ITERATIONS } from '../5-tool-loop/timeouts.js';
 import { isOwner } from '../../shared/config/owner.js';
 import { capabilityRegistry } from '../capabilities/registry.js';
 import { getErrorMessage } from '../../shared/errors.js';
@@ -104,6 +105,10 @@ class ReplyGenerator {
       const billed = { firstPrompt: 0, prompt: 0, cacheRead: 0, cacheWrite: 0 };
       let round = 0;
       let lastText = '';
+      // Per-round cache decision state (see `marking` below).
+      let marking = false;
+      let lastRoundCalls = 0;
+      let loadedBefore = 0;
 
       const generate: ToolLoopDeps['generate'] = async (msgs, offered) => {
         round++;
@@ -122,12 +127,21 @@ class ReplyGenerator {
         // The cache breakpoint is a bet that the prefix is read back before it expires. Artie
         // is mention-only, so a lone answer loses it: on 2026-12-08 a no-tool reply paid a 2x
         // write on 24k tokens that nothing read ($0.19 of a $0.235 turn). A breakpoint goes on
-        // only where a read is in sight: a round after the first (the loop re-sends the
-        // prefix), a message that reads like a tool request, or a busy thread. All three
-        // re-read within minutes, so the 5-minute entry (1.25x) is the one to write: it pays
-        // from the second round (1.35 prefixes against 2).
+        // only where a read is in sight (prompt-cache.ts roundWantsCache): a message that reads
+        // like a tool request, a busy thread, or a loop whose last round points at another
+        // one. Those re-read within minutes, so the 5-minute entry (1.25x) is the one to
+        // write: one read pays for it (1.35 prefixes against 2).
+        const loadedNow = toolSet.loaded.length;
+        marking = roundWantsCache({
+          alreadyMarked: marking,
+          toolUseLikely: selection.toolUseLikely,
+          warm,
+          lastRoundCalls,
+          lastRoundLoaded: loadedNow > loadedBefore,
+        });
+        loadedBefore = loadedNow;
         let promptCache: 'skip' | '5m' = 'skip';
-        if (round > 1 || selection.toolUseLikely || warm) {
+        if (marking) {
           promptCache = '5m';
         }
         const result = await openRouterService.generateWithTools(
@@ -161,7 +175,12 @@ class ReplyGenerator {
             // Not a capability call, so not in `called`: the tool it loads is, and that is
             // what marks the selector's miss in tool_turn_log without skewing the shadows.
             if (invocation.name === LOAD_TOOLS) {
-              return toolSet.load(String(invocation.params.names ?? ''));
+              // After the last round (or the deadline) the loop only asks for a final answer
+              // with tool_choice none, so a tool loaded now could never be called.
+              const roundsLeft =
+                round < NATIVE_TOOL_MAX_ITERATIONS &&
+                (deps.deadlineAt === undefined || Date.now() < deps.deadlineAt);
+              return toolSet.load(String(invocation.params.names ?? ''), roundsLeft);
             }
             called.push(invocation.name);
             toolSet.noteCalled(invocation.name);
@@ -169,6 +188,7 @@ class ReplyGenerator {
           },
           deadlineAt: deps.deadlineAt,
           onStep: (step) => {
+            lastRoundCalls = step.toolCalls;
             if (step.content.trim()) lastText = step.content;
             deps.onStep?.(step);
           },

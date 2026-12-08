@@ -30,7 +30,7 @@ import { getErrorMessage } from '../../shared/errors.js';
 import { UsageLedger, TokenUsage } from '../budget/usage-ledger.js';
 import {
   applyCacheControl,
-  estimateWireTokens,
+  prefixTokenEstimate,
   readCacheUsage,
   wireContentLength,
   type ChatMessage,
@@ -848,9 +848,13 @@ class OpenRouterService {
         // Mark the static system prefix cacheable. No-op for non-Anthropic models and for
         // prefixes under the model's minimum — see prompt-cache.ts for why both matter.
         // On a tool turn the tool list sits ahead of the system prompt in that prefix.
+        let cacheTtlChoice: '5m' | undefined;
+        if (options?.promptCache === '5m') {
+          cacheTtlChoice = '5m';
+        }
         let toolTokens: number;
         if (sendTools) {
-          toolTokens = estimateWireTokens(JSON.stringify(sendTools.tools));
+          toolTokens = prefixTokenEstimate(JSON.stringify(sendTools.tools), cacheTtlChoice);
         } else {
           toolTokens = 0;
         }
@@ -858,7 +862,7 @@ class OpenRouterService {
         if (options?.promptCache === 'skip') {
           cache = { messages, applied: false, reason: 'no reuse expected', prefixTokens: 0 };
         } else {
-          cache = applyCacheControl(messages, model, toolTokens, options?.promptCache);
+          cache = applyCacheControl(messages, model, toolTokens, cacheTtlChoice);
         }
         let toolsLabel: string;
         if (sendTools) {

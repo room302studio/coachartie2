@@ -200,4 +200,32 @@ describe('the native tool loop', () => {
     expect(String(toolMsg?.content)).toMatch(/^Error: /);
     handler.mockRestore();
   }, 30000);
+
+  it('load_tools on the last round promises nothing: the next request is the forced final answer', async () => {
+    let calls = 0;
+    createMock.mockImplementation(async (params: { tool_choice: string }) => {
+      if (params.tool_choice === 'none') {
+        return reply({ content: 'here is what I have' });
+      } else {
+        calls++;
+        return reply({
+          content: null,
+          tool_calls: [
+            { id: `call_${calls}`, type: 'function', function: { name: 'load_tools', arguments: '{"names":"stripe"}' } },
+          ],
+        });
+      }
+    });
+
+    const result = await turnRunner.orchestrateMessage(incoming('keep loading') as never);
+
+    expect(result).toBe('here is what I have');
+    const final = createMock.mock.calls.at(-1)![0];
+    expect(final.tool_choice).toBe('none');
+    const results = (final.messages as WireMsg[]).filter((m) => m.role === 'tool').map((m) => String(m.content));
+    expect(results).toHaveLength(8);
+    expect(results[0]).toBe('Loaded: stripe. Call them now.');
+    expect(results[7]).toContain('no rounds left');
+    expect(results[7]).not.toContain('Call them now');
+  }, 30000);
 });

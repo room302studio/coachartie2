@@ -3,6 +3,7 @@ import {
   stripUserMessagePlaceholder,
   applyCacheControl,
   prefixIsWarm,
+  roundWantsCache,
 } from '../../../src/engine/3-context/prompt-cache.js';
 
 // Shape of PROMPT_SYSTEM in scripts/restore-prompts.ts: persona + examples, then a bare
@@ -64,5 +65,29 @@ describe('cache writes only where a read is in sight', () => {
     expect(prefixIsWarm('opus\ntools-a\nsystem', t0 + 60_000)).toBe(true);
     expect(prefixIsWarm('opus\ntools-b\nsystem', t0 + 60_000)).toBe(false);
     expect(prefixIsWarm('opus\ntools-a\nsystem', t0 + 60_000 + 5 * 60_000)).toBe(false);
+  });
+
+  it('an uncued, cold turn marks a later round only when another round is likely', () => {
+    const cold = { alreadyMarked: false, toolUseLikely: false, warm: false, lastRoundCalls: 0, lastRoundLoaded: false };
+    expect(roundWantsCache(cold)).toBe(false); // round 1
+    // One call, then the answer: the common two-round turn. A write here is read by nobody.
+    expect(roundWantsCache({ ...cold, lastRoundCalls: 1 })).toBe(false);
+    expect(roundWantsCache({ ...cold, lastRoundCalls: 2 })).toBe(true);
+    expect(roundWantsCache({ ...cold, lastRoundLoaded: true })).toBe(true);
+    // Once marked, later rounds keep the breakpoint so they read the entry.
+    expect(roundWantsCache({ ...cold, alreadyMarked: true, lastRoundCalls: 1 })).toBe(true);
+    expect(roundWantsCache({ ...cold, toolUseLikely: true })).toBe(true);
+    expect(roundWantsCache({ ...cold, warm: true })).toBe(true);
+  });
+
+  it('only the native tool turn counts real tokens toward the cache minimum', () => {
+    // 12k chars: 3,000 by the chars/4 rule one-shot callers keep, 4,800 real. Haiku needs 4,096.
+    const oneShot = [{ role: 'system' as const, content: 'x'.repeat(12_000) }];
+    const byDefault = applyCacheControl(oneShot, 'anthropic/claude-haiku-4.5');
+    expect(byDefault.applied).toBe(false);
+    expect(byDefault.prefixTokens).toBe(3000);
+    const toolTurn = applyCacheControl(oneShot, 'anthropic/claude-haiku-4.5', 0, '5m');
+    expect(toolTurn.applied).toBe(true);
+    expect(toolTurn.prefixTokens).toBe(4800);
   });
 });

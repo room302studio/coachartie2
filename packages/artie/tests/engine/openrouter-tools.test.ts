@@ -335,7 +335,7 @@ describe('wire shape helpers', () => {
   });
 
   it("tool definitions count toward the cache minimum (Haiku's 4096) on a tool turn", () => {
-    const system = [{ role: 'system' as const, content: 'x'.repeat(7500) }]; // ~3000 real tokens
+    const system = [{ role: 'system' as const, content: 'x'.repeat(4 * 3000) }]; // ~3000 tok
     expect(applyCacheControl(system, 'anthropic/claude-haiku-4.5').applied).toBe(false);
     const withTools = applyCacheControl(system, 'anthropic/claude-haiku-4.5', 9000);
     expect(withTools.applied).toBe(true);

@@ -418,8 +418,15 @@ export class LoadableTools {
     return this.built;
   }
 
-  /** load_tools: add the named tools to the next round. Returns what the model is told. */
-  load(requested: string): string {
+  /**
+   * load_tools: add the named tools to the next round. Returns what the model is told.
+   * `roundsLeft` false means the turn is on its last round or past its deadline: nothing is
+   * added, and the model is told to answer rather than promised a call it can't make.
+   */
+  load(requested: string, roundsLeft: boolean): string {
+    if (!roundsLeft) {
+      return 'Nothing loaded: this turn has no rounds left. Answer with what you have, and say what you could not do.';
+    }
     const added: string[] = [];
     const already: string[] = [];
     const unknown: string[] = [];
