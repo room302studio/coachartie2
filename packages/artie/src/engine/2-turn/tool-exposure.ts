@@ -5,8 +5,10 @@
  * Why (EJ, 2026-10-31): "collect better data so we don't have to run shit like that" — the
  * alternative was paying to replay old turns against a smaller tool list. With this, every
  * live turn is an eval sample: a router's recall is just "was the tool he actually used in
- * the set it would have shown", measured on real traffic for free. Routers here are shadows
- * only; nothing they compute changes what the model sees.
+ * the set it would have shown", measured on real traffic for free. top12 and top8_channel24h
+ * are shadows only. Since 2026-12-08 the live selector (select-tools.ts) is logged beside them
+ * as `diet`: `offered` is what the turn started with, and a miss (hit=false) is a turn that
+ * had to call load_tools or named a tool it wasn't handed.
  *
  * Joins: message_id = generation_traces.message_id (input/response text, model, 👍/👎),
  * and capability_invocations via trace_id for params/results.
@@ -15,11 +17,11 @@ import { createHash } from 'crypto';
 import { getSyncDb } from '../../shared/db/client.js';
 import { logger } from '../../shared/logger.js';
 import type { ToolDefinition } from '../5-tool-loop/tool-schema.js';
+import { estimateWireTokens } from '../3-context/prompt-cache.js';
 
 const POPULAR_WINDOW_DAYS = 30;
 const CHANNEL_WINDOW_HOURS = 24;
 const POPULAR_CACHE_MS = 10 * 60_000;
-const CHARS_PER_TOKEN = 2.7; // observed for Anthropic models (prompt-cache.ts header)
 // started_at is ISO ("2026-10-31T14:56:05.587Z"); datetime() would give "2026-10-31 14:56:05",
 // and comparing those as strings lets a whole boundary day through.
 const ISO_CUTOFF = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)`;
@@ -72,6 +74,19 @@ function popularTools(now: number): string[] {
   return popularCache.names;
 }
 
+/**
+ * Tools used in this channel recently, for the live selector (select-tools.ts): a thread that
+ * used github an hour ago gets it again. Never throws; a turn without it is only a bit leaner.
+ */
+export function toolsUsedHereRecently(channelId: string | undefined): string[] {
+  try {
+    return recentChannelTools(channelId);
+  } catch (error) {
+    logger.debug('Tool exposure: recent channel tools unavailable', error);
+    return [];
+  }
+}
+
 /** Tools used in this channel recently: usage is bursty (a day of tts), so this carries most signal. */
 function recentChannelTools(channelId: string | undefined): string[] {
   if (!channelId) return [];
@@ -113,7 +128,7 @@ function toolBlockStats(offered: ToolDefinition[]): { hash: string; tokens: numb
   const json = JSON.stringify(offered);
   return {
     hash: createHash('sha256').update(json).digest('hex').slice(0, 16),
-    tokens: Math.round(json.length / CHARS_PER_TOKEN),
+    tokens: estimateWireTokens(json),
   };
 }
 

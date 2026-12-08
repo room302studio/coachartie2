@@ -10,8 +10,15 @@ import { isAutoRouted } from '../../shared/model-spec.js';
 import { experimentManager } from '../3-context/experiments.js';
 import { errorTracker, ERROR_TYPES } from '../health/error-tracker.js';
 import { runToolLoop, type ToolLoopDeps } from '../5-tool-loop/native-loop.js';
-import { registryToTools } from '../5-tool-loop/tool-schema.js';
-import { recordToolTurn, shadowRouters, type ToolTurnContext } from '../2-turn/tool-exposure.js';
+import {
+  recordToolTurn,
+  shadowRouters,
+  toolsUsedHereRecently,
+  type ToolTurnContext,
+} from '../2-turn/tool-exposure.js';
+import { selectTools, turnSignals, LoadableTools, LOAD_TOOLS } from '../2-turn/select-tools.js';
+import { estimateWireTokens, prefixIsWarm } from '../3-context/prompt-cache.js';
+import { isOwner } from '../../shared/config/owner.js';
 import { capabilityRegistry } from '../capabilities/registry.js';
 import { getErrorMessage } from '../../shared/errors.js';
 
@@ -53,6 +60,9 @@ class ReplyGenerator {
    * generateWithTools and the given executeTool. Tool turns are non-streaming; the caller
    * hands the final text to onPartialResponse.
    *
+   * The turn carries a selected tool list, not the registry (2-turn/select-tools.ts), and
+   * decides per round whether a prompt-cache write can pay off.
+   *
    * If a later round fails after the model already said something (e.g. every model 5xx on
    * round 3), that text is the reply instead of an error.
    */
@@ -64,8 +74,6 @@ class ReplyGenerator {
   ): Promise<string> {
     try {
       const turn = await this.prepareTurn(message, undefined);
-      // Built per turn (skills can register after boot); same registry → same bytes.
-      const tools = registryToTools(capabilityRegistry.list());
       // Tool exposure log: what he was offered, what he called, what shadow routers would
       // have offered (EJ, 2026-10-31: every live turn should be an eval sample).
       const exposure: ToolTurnContext = {
@@ -75,8 +83,25 @@ class ReplyGenerator {
         guildId: message.context?.guildId,
         channelId: message.context?.channelId,
       };
-      const shadow = shadowRouters(exposure);
+      // Which schemas ride on this turn (select-tools.ts). Read per turn: skills can register
+      // after boot. The same selection yields the same bytes.
+      const capabilities = capabilityRegistry.list();
+      const selection = selectTools(
+        turnSignals(message, turn.modelAwareMessages, toolsUsedHereRecently(exposure.channelId)),
+        capabilities
+      );
+      const toolSet = new LoadableTools(capabilities, isOwner(message.userId), selection.names);
+      const offeredAtStart = toolSet.tools();
+      const toolTokens = estimateWireTokens(JSON.stringify(offeredAtStart));
+      const promptEstimate =
+        toolTokens + turn.modelAwareMessages.reduce((sum, m) => sum + estimateWireTokens(m.content), 0);
+      // A busy thread: this exact prefix went out minutes ago, so a cache entry gets read.
+      const warm = prefixIsWarm(
+        [turn.smartModel, JSON.stringify(offeredAtStart), turn.modelAwareMessages[0]?.content ?? ''].join('\n')
+      );
+      const shadow = { ...shadowRouters(exposure), diet: { offered: selection.names } };
       const called: string[] = [];
+      const billed = { firstPrompt: 0, prompt: 0, cacheRead: 0, cacheWrite: 0 };
       let round = 0;
       let lastText = '';
 
@@ -94,14 +119,31 @@ class ReplyGenerator {
         } else {
           toolChoice = 'none';
         }
+        // The cache breakpoint is a bet that the prefix is read back before it expires. Artie
+        // is mention-only, so a lone answer loses it: on 2026-12-08 a no-tool reply paid a 2x
+        // write on 24k tokens that nothing read ($0.19 of a $0.235 turn). A breakpoint goes on
+        // only where a read is in sight: a round after the first (the loop re-sends the
+        // prefix), a message that reads like a tool request, or a busy thread. All three
+        // re-read within minutes, so the 5-minute entry (1.25x) is the one to write: it pays
+        // from the second round (1.35 prefixes against 2).
+        let promptCache: 'skip' | '5m' = 'skip';
+        if (round > 1 || selection.toolUseLikely || warm) {
+          promptCache = '5m';
+        }
         const result = await openRouterService.generateWithTools(
           msgs,
-          tools, // the full list every round, so the cached prefix never changes
+          toolSet.tools(), // grows only when the model loads or calls a tool it wasn't handed
           message.userId,
           messageId,
           turn.smartModel,
-          { ...turn.generationOptions, toolChoice }
+          { ...turn.generationOptions, toolChoice, promptCache }
         );
+        if (round === 1) {
+          billed.firstPrompt = result.usage.prompt_tokens;
+        }
+        billed.prompt += result.usage.prompt_tokens;
+        billed.cacheRead += result.usage.cached_tokens ?? 0;
+        billed.cacheWrite += result.usage.cache_write_tokens ?? 0;
         let returnToolCalls: typeof result.toolCalls;
         if (offered.length > 0) {
           returnToolCalls = result.toolCalls;
@@ -113,10 +155,14 @@ class ReplyGenerator {
 
       let finalText: string;
       try {
-        const result = await runToolLoop(turn.modelAwareMessages, tools, {
+        const result = await runToolLoop(turn.modelAwareMessages, offeredAtStart, {
           generate,
-          executeTool: (invocation) => {
+          executeTool: async (invocation) => {
             called.push(invocation.name);
+            if (invocation.name === LOAD_TOOLS) {
+              return toolSet.load(String(invocation.params.names ?? ''));
+            }
+            toolSet.noteCalled(invocation.name);
             return deps.executeTool(invocation);
           },
           deadlineAt: deps.deadlineAt,
@@ -139,7 +185,16 @@ class ReplyGenerator {
           throw loopError;
         }
       } finally {
-        recordToolTurn({ ctx: exposure, offered: tools, called, shadow });
+        recordToolTurn({ ctx: exposure, offered: offeredAtStart, called, shadow });
+        // One line per turn, to check the diet in prod: what was sent and why, what had to be
+        // loaded, and the estimate beside what the provider counted.
+        const why = selection.groups.map((g) => `${g.why}[${g.tools.join(', ')}]`).join(' ');
+        logger.info(
+          `🔧 Tools sent: ${selection.names.length} of ${capabilities.length} (~${toolTokens}tok est) ${why}` +
+            ` | loaded mid-turn: ${toolSet.loaded.join(', ') || 'none'} | called: ${called.join(', ') || 'none'}` +
+            ` | prompt ~${promptEstimate}tok est, ${billed.firstPrompt} billed on round 1;` +
+            ` ${round} round(s) billed ${billed.prompt} prompt tokens, cache read ${billed.cacheRead}, write ${billed.cacheWrite}`
+        );
       }
 
       return this.disarmWarden(this.stripThinkingTags(finalText, message.userId, message.id), turn);

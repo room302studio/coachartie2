@@ -31,7 +31,24 @@
  * apart by cache_write_tokens, which readCachedTokens also returns.
  */
 
-import { estimateTokens } from '../../shared/async.js';
+import { createHash } from 'crypto';
+
+/**
+ * Real tokens in what we send Anthropic models, from characters.
+ *
+ * Calibrated on one traced Opus 5.5 turn (2026-12-08): a 62.4k-char tools + system prefix was
+ * billed as 24,316 cache-write tokens (2.57 chars/token) and the whole 74.5k-char prompt as
+ * 29,530 (2.52). JSON schemas and Artie's prose came out equally dense. The old chars/4 guess
+ * (shared/async.ts estimateTokens) read that prefix as 15,594. estimateTokens still sizes the
+ * context budgets, which are tuned against it; this one is for what gets logged and for the
+ * cache minimum, where the provider counts real tokens. The turn's log line prints the real
+ * prompt_tokens next to it, so drift shows.
+ */
+const WIRE_CHARS_PER_TOKEN = 2.5;
+
+export function estimateWireTokens(text: string): number {
+  return Math.ceil(text.length / WIRE_CHARS_PER_TOKEN);
+}
 
 /**
  * Minimum cacheable prefix, in tokens, keyed by OpenRouter model id.
@@ -78,8 +95,8 @@ const UNKNOWN_ANTHROPIC_MIN = 4096;
  * Set PROMPT_CACHE_TTL=5m to go back if traffic ever becomes dense enough that nearly every
  * request lands inside 5 minutes, where the cheaper write wins.
  */
-function cacheTtl(): { type: 'ephemeral'; ttl?: '1h' } {
-  if (process.env.PROMPT_CACHE_TTL === '5m') {
+function cacheTtl(ttl?: '5m'): { type: 'ephemeral'; ttl?: '1h' } {
+  if (ttl === '5m' || process.env.PROMPT_CACHE_TTL === '5m') {
     return { type: 'ephemeral' };
   }
   return { type: 'ephemeral', ttl: '1h' };
@@ -148,7 +165,12 @@ export function applyCacheControl(
    * turn, the tool definitions (Anthropic orders tools → system → messages). They count toward
    * the model's minimum, so a system prompt just under Haiku's 4096 still caches with tools.
    */
-  leadingTokens = 0
+  leadingTokens = 0,
+  /**
+   * '5m' for a caller whose reuse comes within seconds (a tool loop's next round): the
+   * 5-minute write costs 1.25x where the default 1-hour one costs 2x.
+   */
+  ttl?: '5m'
 ): CacheDecision {
   if (!supportsPromptCaching(model)) {
     return { messages, applied: false, reason: 'non-anthropic model', prefixTokens: 0 };
@@ -170,7 +192,7 @@ export function applyCacheControl(
   let running = leadingTokens;
   const marked: number[] = [];
   for (const i of breakpoints) {
-    running += estimateTokens(messages[i].content);
+    running += estimateWireTokens(messages[i].content);
     if (running >= minimum) marked.push(i);
   }
   const prefixTokens = running;
@@ -191,13 +213,34 @@ export function applyCacheControl(
     if (marked.includes(i)) {
       return {
         role: m.role,
-        content: [{ type: 'text' as const, text: m.content, cache_control: cacheTtl() }],
+        content: [{ type: 'text' as const, text: m.content, cache_control: cacheTtl(ttl) }],
       };
     }
     return { ...m };
   });
 
   return { messages: wire, applied: true, reason: `ok (${marked.length} breakpoint(s))`, prefixTokens };
+}
+
+const PREFIX_WARM_MS = 5 * 60_000;
+const PREFIX_MEMORY = 500;
+const prefixLastSent = new Map<string, number>();
+
+/**
+ * Notes that this prefix (model + tools + static system text) is going out now, and says
+ * whether the same one also went out in the last 5 minutes: a busy thread, where a cache
+ * entry written now gets read. In-memory on purpose; after a restart the first turn is cold.
+ */
+export function prefixIsWarm(prefix: string, now: number = Date.now()): boolean {
+  const key = createHash('sha256').update(prefix).digest('hex');
+  const last = prefixLastSent.get(key);
+  if (prefixLastSent.size >= PREFIX_MEMORY) {
+    for (const [k, at] of prefixLastSent) {
+      if (now - at >= PREFIX_WARM_MS) prefixLastSent.delete(k);
+    }
+  }
+  prefixLastSent.set(key, now);
+  return last !== undefined && now - last < PREFIX_WARM_MS;
 }
 
 /**

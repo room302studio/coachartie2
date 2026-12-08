@@ -120,6 +120,49 @@ describe('the native tool loop', () => {
     handler.mockRestore();
   }, 20000);
 
+  it('sends a short tool list, and load_tools adds a schema for the next round of the same turn', async () => {
+    const wolfram = capabilityRegistry.get('wolfram', 'query');
+    const handler = vi.spyOn(wolfram, 'handler').mockResolvedValue('1.989e30 kg');
+    const toolCall = (id: string, name: string, args: string) =>
+      reply({ content: null, tool_calls: [{ id, type: 'function', function: { name, arguments: args } }] });
+
+    createMock.mockImplementation(async (params: { messages: WireMsg[] }) => {
+      const results = params.messages.filter((m) => m.role === 'tool').length;
+      if (results === 0) {
+        return toolCall('call_load', 'load_tools', '{"names":"wolfram"}');
+      } else if (results === 1) {
+        return toolCall('call_w', 'wolfram', '{"action":"query","input":"mass of the sun"}');
+      } else {
+        return reply({ content: 'about 2e30 kg' });
+      }
+    });
+
+    const result = await turnRunner.orchestrateMessage(incoming('mass of the sun?') as never);
+
+    expect(result).toBe('about 2e30 kg');
+    const toolNames = (call: number) =>
+      (createMock.mock.calls[call][0].tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
+    // Round 1: the core tools and the loader, not the whole registry.
+    expect(toolNames(0)).toEqual(['calculator', 'discord-reaction', 'memory', 'promises', 'web', 'load_tools']);
+    // Round 2 carries the loaded schema, and the model can call it.
+    const second = createMock.mock.calls[1][0];
+    expect(second.messages.at(-1)).toEqual({
+      role: 'tool',
+      tool_call_id: 'call_load',
+      content: 'Loaded: wolfram. Call them now.',
+    });
+    expect(toolNames(1)).toContain('wolfram');
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    // No cue for a tool and a cold prefix (this is the first core-only turn in the file, so
+    // it sits above the next test): round 1 writes no cache entry. Once the turn is
+    // looping, the prefix is marked with the 5-minute entry (no ttl field).
+    expect(typeof createMock.mock.calls[0][0].messages[0].content).toBe('string');
+    expect(second.messages[0].content[0].cache_control).toEqual({ type: 'ephemeral' });
+    expect(createMock.mock.calls[2][0].messages[0].content[0].cache_control).toEqual({ type: 'ephemeral' });
+    handler.mockRestore();
+  }, 30000);
+
   it('a failing tool comes back to the model as an error result, not a dead turn', async () => {
     // wolfram has no retry-wrapper fallback (calculator does), so its failure surfaces.
     const wolfram = capabilityRegistry.get('wolfram', 'query');
