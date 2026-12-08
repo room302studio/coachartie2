@@ -30,6 +30,7 @@ import { getErrorMessage } from '../../shared/errors.js';
 import { UsageLedger, TokenUsage } from '../budget/usage-ledger.js';
 import {
   applyCacheControl,
+  prefixTokenEstimate,
   readCacheUsage,
   wireContentLength,
   type ChatMessage,
@@ -138,6 +139,13 @@ interface GenerateOptions {
    * returned no content (github-headline probe, 2026-11-17). Overrides the auto-router default.
    */
   reasoning?: Record<string, unknown>;
+  /**
+   * The caller's call on the prompt-cache breakpoint, for a caller that knows whether the
+   * prefix will be read back (generate-reply.ts, per tool round). 'skip': no breakpoint, so no
+   * write premium on a prefix nobody re-reads. '5m': the 1.25x write, for reuse within
+   * minutes. Unset: the default (prompt-cache.ts, PROMPT_CACHE_TTL).
+   */
+  promptCache?: 'skip' | '5m';
 }
 
 /** One generate turn's result. `toolCalls` is always [] unless the turn offered tools. */
@@ -146,6 +154,8 @@ interface GenerateTurnResult {
   toolCalls: ToolCall[];
   /** The model the request went to (after any tool-capable pin). */
   model: string;
+  /** What the provider counted for this call. */
+  usage: TokenUsage;
 }
 
 /**
@@ -838,17 +848,22 @@ class OpenRouterService {
         // Mark the static system prefix cacheable. No-op for non-Anthropic models and for
         // prefixes under the model's minimum — see prompt-cache.ts for why both matter.
         // On a tool turn the tool list sits ahead of the system prompt in that prefix.
+        let cacheTtlChoice: '5m' | undefined;
+        if (options?.promptCache === '5m') {
+          cacheTtlChoice = '5m';
+        }
         let toolTokens: number;
         if (sendTools) {
-          toolTokens = estimateTokens(JSON.stringify(sendTools.tools));
+          toolTokens = prefixTokenEstimate(JSON.stringify(sendTools.tools), cacheTtlChoice);
         } else {
           toolTokens = 0;
         }
-        const cache = applyCacheControl(
-          messages,
-          model,
-          toolTokens
-        );
+        let cache: ReturnType<typeof applyCacheControl>;
+        if (options?.promptCache === 'skip') {
+          cache = { messages, applied: false, reason: 'no reuse expected', prefixTokens: 0 };
+        } else {
+          cache = applyCacheControl(messages, model, toolTokens, cacheTtlChoice);
+        }
         let toolsLabel: string;
         if (sendTools) {
           toolsLabel = 'tools + ';
@@ -1083,7 +1098,7 @@ class OpenRouterService {
           `✅ Generated response for user ${userId} using ${model} (${usage.total_tokens} tokens, $${estimatedCost.toFixed(4)})`
         );
         logger.info(`🔄 Rotated to next model: ${this.getCurrentModel()}`);
-        return { content: response, toolCalls, model };
+        return { content: response, toolCalls, model, usage };
       } catch (error: unknown) {
         const errorMessage = getErrorMessage(error);
         const errorStatus = (error as { status?: number }).status;

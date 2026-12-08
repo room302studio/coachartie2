@@ -99,10 +99,11 @@ describe('generateWithTools: the request', () => {
     expect(params.tools).toEqual(TOOLS);
     expect(params.tool_choice).toBe('auto');
     expect(params.stream).toBeUndefined();
-    expect(out).toEqual({
+    expect(out).toMatchObject({
       content: '',
       toolCalls: [{ id: 'call_1', name: 'web', arguments: '{"action":"search","query":"nyc"}' }],
       model: 'anthropic/claude-sonnet-5',
+      usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
     });
   });
 

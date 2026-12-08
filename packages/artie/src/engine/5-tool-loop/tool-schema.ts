@@ -53,7 +53,7 @@ const DECLARED_NOT_A_PARAM = new Set(['name', 'action', 'content', 'guildId']);
 
 const DESCRIPTION_FIRST_LINE_MAX = 200;
 // One example per tool: optional param names are already declared in the schema, so the
-// example only has to show a call's shape. The whole list rides on every tool turn.
+// example only has to show a call's shape.
 const EXAMPLE_MAX = 200;
 const EXAMPLES_SHOWN = 1;
 
@@ -167,8 +167,8 @@ export function capabilityToTool(cap: RegisteredCapability): ToolDefinition {
   }
 
   // Most handlers also accept free-text `content` (the CapabilityHandler 2nd arg).
-  // The whole list rides on every tool turn (~63 tools), so per-tool text stays short: the
-  // action enum already lists the actions, and this one description is repeated 63 times.
+  // Per-tool text stays short: the action enum already lists the actions, and this one
+  // description repeats on every tool that takes it.
   // A tool that declares typed params has been audited: `content` is offered only when an action
   // declares it reads it (ActionSpec.content), so the model is not handed a free-text field
   // the handler ignores. Tools with no declared params keep the generic field.

@@ -60,7 +60,7 @@ shared/     DB client and schema, config, logger, paths, queue names, small pure
 | Stage | Folder | Job |
 |---|---|---|
 | 1 | `1-intake/` | `turns.ts` (the /chat routes: submit, watch, get a turn), `queue-worker.ts`, `job-tracker.ts`, rate limiting, pending attachments and components. |
-| 2 | `2-turn/` | `run-turn.ts` (`TurnRunner`): the spine. Trace, fast paths, which tools to expose, failure policy. |
+| 2 | `2-turn/` | `run-turn.ts` (`TurnRunner`): the spine. Trace, fast paths, failure policy. `select-tools.ts`: which tool schemas ride on a turn (a small core, what the message cues, and `load_tools` for the rest); `tool-exposure.ts` logs what was sent and called. |
 | 3 | `3-context/` | `assemble.ts` (`ContextAssembler`): system prompt and message chain from `sources/`. `prompt-store.ts` (DB prompts), `prompt-cache.ts`, `xml-teaching.ts` (scrubs old XML tool teaching out of DB prompt rows). |
 | 4 | `4-generate/` | `generate-reply.ts` (`ReplyGenerator`), `openrouter.ts`, the model catalog. |
 | 5 | `5-tool-loop/` | The model's tool calls and nothing else: `native-loop.ts`, `execute-tool-call.ts` (taint checks, then the registry), `tool-schema.ts` (capabilities as the `tools` schema), `timeouts.ts`. |
