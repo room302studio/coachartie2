@@ -143,7 +143,15 @@ describe('the native tool loop', () => {
     const toolNames = (call: number) =>
       (createMock.mock.calls[call][0].tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
     // Round 1: the core tools and the loader, not the whole registry.
-    expect(toolNames(0)).toEqual(['calculator', 'discord-reaction', 'memory', 'promises', 'web', 'load_tools']);
+    expect(toolNames(0)).toEqual([
+      'calculator',
+      'discord-reaction',
+      'discord-ui',
+      'memory',
+      'promises',
+      'web',
+      'load_tools',
+    ]);
     // Round 2 carries the loaded schema, and the model can call it.
     const second = createMock.mock.calls[1][0];
     expect(second.messages.at(-1)).toEqual({

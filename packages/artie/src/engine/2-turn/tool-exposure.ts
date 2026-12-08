@@ -8,7 +8,7 @@
  * the set it would have shown", measured on real traffic for free. top12 and top8_channel24h
  * are shadows only. Since 2026-12-08 the live selector (select-tools.ts) is logged beside them
  * as `diet`: `offered` is what the turn started with, and a miss (hit=false) is a turn that
- * had to call load_tools or named a tool it wasn't handed.
+ * called a tool it had to load first (or named one it wasn't handed).
  *
  * Joins: message_id = generation_traces.message_id (input/response text, model, 👍/👎),
  * and capability_invocations via trace_id for params/results.

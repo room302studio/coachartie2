@@ -158,10 +158,12 @@ class ReplyGenerator {
         const result = await runToolLoop(turn.modelAwareMessages, offeredAtStart, {
           generate,
           executeTool: async (invocation) => {
-            called.push(invocation.name);
+            // Not a capability call, so not in `called`: the tool it loads is, and that is
+            // what marks the selector's miss in tool_turn_log without skewing the shadows.
             if (invocation.name === LOAD_TOOLS) {
               return toolSet.load(String(invocation.params.names ?? ''));
             }
+            called.push(invocation.name);
             toolSet.noteCalled(invocation.name);
             return deps.executeTool(invocation);
           },

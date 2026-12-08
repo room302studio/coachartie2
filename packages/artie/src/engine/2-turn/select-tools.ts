@@ -6,8 +6,8 @@
  *
  *   1. CORE_TOOLS: the few whose need a message's words don't announce.
  *   2. Whatever ROUTES match: words in the message, a link, an attachment.
- *   3. Tools the assembled prompt itself names in call notation (a DB prompt that teaches
- *      discord-ui buttons, the metro-file hint), so the model is never told to use a tool it
+ *   3. Tools the assembled prompt itself names in call notation (a DB prompt row with a
+ *      scheduler example, the metro-file hint), so the model is never told to use a tool it
  *      wasn't handed.
  *   4. Tools called in this channel in the last day (tool-exposure.ts recentChannelTools).
  *   5. `load_tools`, whose description lists every other capability by name. Calling it adds
@@ -28,11 +28,19 @@ export const LOAD_TOOLS = 'load_tools';
 
 /**
  * Always sent. Kept to tools Artie reaches for unprompted: remembering, looking something up,
- * a quick sum, an emoji reaction, noting a promise he just made. Everything with a cue in
- * the message belongs in ROUTES instead. tests/engine/2-turn/select-tools.test.ts pins the
- * size of this set on the wire.
+ * a quick sum, an emoji reaction, noting a promise he just made, and discord-ui, which the
+ * Discord system prompt tells him to use on his own judgment (assemble.ts UI modality rules).
+ * Everything with a cue in the message belongs in ROUTES instead.
+ * tests/engine/2-turn/select-tools.test.ts pins the size of this set on the wire.
  */
-export const CORE_TOOLS: readonly string[] = ['calculator', 'discord-reaction', 'memory', 'promises', 'web'];
+export const CORE_TOOLS: readonly string[] = [
+  'calculator',
+  'discord-reaction',
+  'discord-ui',
+  'memory',
+  'promises',
+  'web',
+];
 
 /** What the selector reads about a turn. Everything here exists before the first LLM call. */
 export interface TurnSignals {
@@ -122,7 +130,7 @@ export const ROUTES: readonly Route[] = [
   },
   {
     why: 'poll',
-    tools: ['discord-poll', 'discord-ui'],
+    tools: ['discord-poll'],
     words: /\b(polls?|vote|voting|buttons?|dropdown|modal|survey)\b/i,
   },
   {

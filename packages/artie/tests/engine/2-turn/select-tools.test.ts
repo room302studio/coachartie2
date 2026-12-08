@@ -20,6 +20,9 @@ import { OWNER_ONLY_REFUSAL } from '../../../src/engine/capabilities/policy.js';
 import { registryToTools } from '../../../src/engine/5-tool-loop/tool-schema.js';
 import { executeNativeToolCall } from '../../../src/engine/5-tool-loop/execute-tool-call.js';
 import { estimateWireTokens } from '../../../src/engine/3-context/prompt-cache.js';
+import { promptStore } from '../../../src/engine/3-context/prompt-store.js';
+import { contextAssembler } from '../../../src/engine/3-context/assemble.js';
+import { getSyncDb } from '../../../src/shared/db/client.js';
 import {
   CORE_TOOLS,
   LOAD_TOOLS,
@@ -55,8 +58,13 @@ beforeAll(async () => {
 }, 20000);
 
 describe('selectTools', () => {
-  it('the gravity and grade question gets the core tools only', () => {
-    // As it arrived: from EJ (the owner), in a forum thread, with train talk above it.
+  it('the gravity and grade question gets the core tools only', async () => {
+    // As it arrived: from EJ (the owner), in a forum thread, with train talk above it, and
+    // with the prompt the real assembler builds for a Discord turn.
+    getSyncDb().run(
+      `INSERT OR REPLACE INTO prompts (name, content, category, is_active) VALUES (?, ?, ?, 1)`,
+      ['PROMPT_SYSTEM', '<role>\nyou are coach artie (test persona).\n</role>', 'system']
+    );
     const message = {
       id: 'm-gravity',
       timestamp: new Date(),
@@ -77,11 +85,25 @@ describe('selectTools', () => {
         recentAttachments: [],
       },
     };
-    const turn = turnSignals(
-      message as never,
-      [{ role: 'system', content: 'you are coach artie.\n\nUse the provided tools; never write <capability> tags.' }],
-      []
+    const { messages } = await contextAssembler.buildMessageChain(
+      GRAVITY,
+      OWNER_USER_ID,
+      await promptStore.getCapabilityInstructions(GRAVITY),
+      undefined,
+      {
+        source: 'discord',
+        channelId: 'channel-gravity',
+        discordChannelHistory: message.context.channelHistory,
+        discordContext: message.context,
+        enableMemories: false,
+        enableRules: false,
+      } as never
     );
+    getSyncDb().run(`DELETE FROM prompts WHERE name = ?`, ['PROMPT_SYSTEM']);
+    // The Discord prompt teaches discord-ui by name, which is why it is a core tool.
+    expect(messages[0].content).toContain('discord-ui(action="buttons"');
+
+    const turn = turnSignals(message as never, messages, []);
     expect(turn.isOwner).toBe(true);
     const selection = selectTools(turn, capabilities);
 
@@ -92,19 +114,13 @@ describe('selectTools', () => {
     // The before/after for the report, from the real schemas.
     const before = JSON.stringify(registryToTools(capabilities));
     const after = JSON.stringify(new LoadableTools(capabilities, true, selection.names).tools());
-    // In prod the Discord UI prompt names discord-ui, which then rides along (see the
-    // "named in prompt" case below); that figure is the realistic floor.
-    const withUi = JSON.stringify(
-      new LoadableTools(capabilities, true, [...selection.names, 'discord-ui']).tools()
-    );
     console.log(
       `TOOL_DIET gravity turn: before ${capabilities.length} tools, ${before.length} chars, ~${estimateWireTokens(before)} tokens; ` +
-        `after ${selection.names.length} tools + ${LOAD_TOOLS}, ${after.length} chars, ~${estimateWireTokens(after)} tokens; ` +
-        `with discord-ui ${withUi.length} chars, ~${estimateWireTokens(withUi)} tokens`
+        `after ${selection.names.length} tools + ${LOAD_TOOLS}, ${after.length} chars, ~${estimateWireTokens(after)} tokens`
     );
     // The floor every turn pays: core schemas plus the load_tools list of everything else.
     expect(after.length).toBeLessThan(before.length / 4);
-  });
+  }, 30000);
 
   it('a GitHub issue request gets the github tools', () => {
     const selection = selectTools(signals('can you make a github issue for the signal bug'), capabilities);
@@ -155,12 +171,12 @@ describe('selectTools', () => {
   it('a tool the prompt names in call notation is sent, and so is one used here recently', () => {
     const selection = selectTools(
       signals(GRAVITY, {
-        prompt: 'CHOICE → USE BUTTONS: discord-ui(action="buttons", labels="A | B")',
+        prompt: 'For a nudge later: scheduler(action="remind", message="stretch", durationMinutes="20")',
         recentChannelTools: ['tts', 'not-a-tool'],
       }),
       capabilities
     );
-    expect(selection.names).toEqual([...CORE_TOOLS, 'discord-ui', 'tts'].sort());
+    expect(selection.names).toEqual([...CORE_TOOLS, 'scheduler', 'tts'].sort());
     expect(selection.toolUseLikely).toBe(false);
   });
 
