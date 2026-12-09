@@ -54,6 +54,12 @@ export interface ToolLoopDeps {
    * LLM call or tool round and returns the best text it already has.
    */
   deadlineAt?: number;
+  /**
+   * The name a called tool is counted under for SPREE_DISTINCT_TOOLS: an old alias and its
+   * registered name are one tool, and a name that is no tool at all (undefined) is not
+   * counted. Without it every raw name counts as itself.
+   */
+  countAs?: (toolName: string) => string | undefined;
   /** Clock, injectable for tests. */
   now?: () => number;
   /** Progress hook: called after every LLM turn with the text that came with it. */
@@ -156,7 +162,13 @@ export async function runToolLoop(
         let result: string;
         try {
           const invocation = toolCallToInvocation(tc.name, args);
-          toolsCalled.add(invocation.name);
+          let counted: string | undefined = invocation.name;
+          if (deps.countAs) {
+            counted = deps.countAs(invocation.name);
+          }
+          if (counted) {
+            toolsCalled.add(counted);
+          }
           result = await deps.executeTool(invocation);
         } catch (error) {
           result = `Error: ${getErrorMessage(error)}`;

@@ -177,6 +177,25 @@ describe('runToolLoop', () => {
     expect(executeTool).toHaveBeenCalledTimes(3);
   });
 
+  it('a spree is counted in registered tools: aliases are one tool, unknown names none', async () => {
+    const run = async (toolNames: string[], countAs?: (name: string) => string | undefined) => {
+      let round = 0;
+      const generate = vi.fn(async (_m: ToolLoopMessage[], tools: ToolDefinition[]) => {
+        if (tools.length === 0) return { content: 'done', toolCalls: [] };
+        const name = toolNames[round];
+        round++;
+        if (!name) return { content: 'done', toolCalls: [] };
+        return { content: '', toolCalls: [call(`c${round}`, name, { action: 'x' })] };
+      });
+      return runToolLoop(base(), TOOLS, { generate, executeTool: vi.fn().mockResolvedValue('ok'), countAs });
+    };
+    const seven = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    expect(await run(seven)).toMatchObject({ stoppedReason: 'spree', iterations: 7 });
+    // Seven names for one tool, or seven names that are no tool, is not a spree.
+    expect(await run(seven, () => 'same-tool')).toMatchObject({ stoppedReason: 'max_iterations' });
+    expect(await run(seven, () => undefined)).toMatchObject({ stoppedReason: 'max_iterations' });
+  });
+
   it('defaults maxIterations to the timeouts.ts constant (8)', async () => {
     expect(NATIVE_TOOL_MAX_ITERATIONS).toBe(8);
     const generate = vi.fn(async (_m: ToolLoopMessage[], tools: ToolDefinition[]) => {

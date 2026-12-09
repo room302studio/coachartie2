@@ -440,7 +440,6 @@ export class LoadableTools {
     if (this.loadCalls >= MAX_LOAD_CALLS || this.loaded.length >= MAX_LOADED_TOOLS) {
       return LOAD_BUDGET_SPENT;
     }
-    this.loadCalls++;
     const added: string[] = [];
     const already: string[] = [];
     const unknown: string[] = [];
@@ -461,6 +460,8 @@ export class LoadableTools {
     }
     const parts: string[] = [];
     if (added.length > 0) {
+      // Only a call that loaded something spends one: a typo or an already-loaded name is free.
+      this.loadCalls++;
       parts.push(`Loaded: ${added.join(', ')}. Call them now.`);
     }
     if (already.length > 0) {

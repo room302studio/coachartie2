@@ -20,7 +20,7 @@ import { selectTools, turnSignals, LoadableTools, LOAD_TOOLS } from '../2-turn/s
 import { estimateWireTokens, prefixIsWarm, roundWantsCache } from '../3-context/prompt-cache.js';
 import { NATIVE_TOOL_MAX_ITERATIONS, PER_REQUEST_TIMEOUT_MS } from '../5-tool-loop/timeouts.js';
 import { isOwner } from '../../shared/config/owner.js';
-import { capabilityRegistry } from '../capabilities/registry.js';
+import { capabilityRegistry, resolveCapabilityAlias } from '../capabilities/registry.js';
 import { getErrorMessage } from '../../shared/errors.js';
 
 /** Per-turn options handed to every openRouterService call in this turn. */
@@ -220,6 +220,12 @@ class ReplyGenerator {
             return deps.executeTool(invocation);
           },
           deadlineAt: deps.deadlineAt,
+          countAs: (toolName) => {
+            if (toolName === LOAD_TOOLS) return LOAD_TOOLS;
+            const name = String(resolveCapabilityAlias(toolName, '', undefined, { log: false }).name);
+            if (capabilityRegistry.has(name)) return name;
+            return undefined;
+          },
           onStep: (step) => {
             lastRoundCalls = step.toolCalls;
             if (step.content.trim()) lastText = step.content;
@@ -239,7 +245,13 @@ class ReplyGenerator {
         const inTime =
           deps.deadlineAt === undefined || Date.now() + PER_REQUEST_TIMEOUT_MS < deps.deadlineAt;
         if (!finalText.trim() && inTime && message.context?.addressed === true) {
-          const retryModel = await openRouterService.namedToolModel();
+          // Through the brownout route like every other reply: at runway-critical the retry
+          // goes to the critical model, not to SMART_MODEL.
+          const named = await openRouterService.namedToolModel();
+          let retryModel: string | undefined;
+          if (named) {
+            retryModel = brownoutRoute(turn.brownout, named).model;
+          }
           if (retryModel) {
             logger.warn(`🔧 Empty final answer for ${message.id}: one more try on ${retryModel}`);
             const msgs = [...turn.modelAwareMessages];
@@ -254,7 +266,9 @@ class ReplyGenerator {
                 message.userId,
                 `${message.id}_final_retry`,
                 retryModel,
-                { ...turn.generationOptions, toolChoice: 'none', promptCache: 'skip' }
+                // One model, one request: an empty answer here is final, not a reason to
+                // re-send the whole prompt down the ladder this late in the turn.
+                { ...turn.generationOptions, toolChoice: 'none', promptCache: 'skip', onlyThisModel: true }
               );
               billed.prompt += retry.usage.prompt_tokens;
               finalText = retry.content ?? '';

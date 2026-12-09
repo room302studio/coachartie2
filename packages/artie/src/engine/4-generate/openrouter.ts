@@ -154,6 +154,12 @@ interface GenerateOptions {
    * answered round 1 and names the auto spec here).
    */
   fallbackModel?: string;
+  /**
+   * Tool turns only: try the requested model and nothing after it. The final-answer retry
+   * (generate-reply.ts) is one more request late in a turn; walking the ladder there re-sends
+   * the whole prompt per model and can run past the job's hard timeout.
+   */
+  onlyThisModel?: boolean;
 }
 
 /** One generate turn's result. `toolCalls` is always [] unless the turn offered tools. */
@@ -620,22 +626,6 @@ class OpenRouterService {
   }
 
   /**
-   * The models a tool turn may use, in order.
-   *
-   * An open openrouter/auto can route to a model with no tool support, so a tool turn never
-   * goes there; neither does a model the catalog says lacks `tools` in supported_parameters.
-   * Those get replaced by the first tool-capable OPENROUTER_MODELS entry (logged). A concrete
-   * model the catalog has no data on (catalog fetch failed, or a new id) is trusted rather
-   * than blocked: failing closed would silence Artie whenever openrouter.ai/models is down.
-   *
-   * The one auto spec a tool turn does take (EJ, 2026-12-08: let the router pick per reply
-   * among frontier models) is `auto:<tier>:<allowed>` with every allowed model named exactly:
-   * then the router can only land on models we checked. A listed model the catalog says lacks
-   * tools is dropped from the list (logged); a wildcard or an empty list is the open case
-   * above. The entry stays a spec string, so the request goes to openrouter/auto with the
-   * router plugin.
-   */
-  /**
    * One named model for the second try at a final answer (generate-reply.ts): SMART_MODEL when
    * it names a model, else the first OPENROUTER_MODELS entry that is a named, tool-capable
    * model. Never an auto spec: the retry exists because whatever the router picked said
@@ -651,6 +641,22 @@ class OpenRouterService {
     return undefined;
   }
 
+  /**
+   * The models a tool turn may use, in order.
+   *
+   * An open openrouter/auto can route to a model with no tool support, so a tool turn never
+   * goes there; neither does a model the catalog says lacks `tools` in supported_parameters.
+   * Those get replaced by the first tool-capable OPENROUTER_MODELS entry (logged). A concrete
+   * model the catalog has no data on (catalog fetch failed, or a new id) is trusted rather
+   * than blocked: failing closed would silence Artie whenever openrouter.ai/models is down.
+   *
+   * The one auto spec a tool turn does take (EJ, 2026-12-08: let the router pick per reply
+   * among frontier models) is `auto:<tier>:<allowed>` with every allowed model named exactly:
+   * then the router can only land on models we checked. A listed model the catalog says lacks
+   * tools is dropped from the list (logged); a wildcard or an empty list is the open case
+   * above. The entry stays a spec string, so the request goes to openrouter/auto with the
+   * router plugin.
+   */
   async toolModelsToTry(requested: string | undefined, thenSpec?: string): Promise<string[]> {
     const verdict = async (spec: string): Promise<{ model: string; ok: boolean; why: string }> => {
       const model = resolveModelSpec(spec).model;
@@ -791,7 +797,9 @@ class OpenRouterService {
     // A tool turn always runs an explicit, tool-capable list (toolModelsToTry): the requested
     // model first when it can take tools, otherwise the pin, then the other capable models.
     let toolModels: string[] | undefined;
-    if (toolSpec) {
+    if (toolSpec && options?.onlyThisModel && effectiveModel) {
+      toolModels = [effectiveModel];
+    } else if (toolSpec) {
       toolModels = await this.toolModelsToTry(effectiveModel, options?.fallbackModel);
     } else {
       toolModels = undefined;

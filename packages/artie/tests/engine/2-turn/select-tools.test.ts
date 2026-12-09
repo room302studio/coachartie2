@@ -220,6 +220,17 @@ describe('load_tools: any capability is one call away', () => {
     expect(set.loaded).toEqual([]);
   });
 
+  it('a turn has two loading calls; a call that loads nothing does not spend one', () => {
+    const set = new LoadableTools(capabilities, false, [...CORE_TOOLS]);
+    expect(set.load('warp-drive', true)).toContain('Not available');
+    expect(set.load('memory', true)).toContain('Already loaded');
+    expect(set.load('stripe', true)).toContain('Loaded: stripe.');
+    expect(set.load('stripe, warp-drive', true)).toContain('Already loaded');
+    expect(set.load('wolfram', true)).toContain('Loaded: wolfram.');
+    expect(set.load('tasks', true)).toBe('The tool budget for this turn is spent; answer with what you have.');
+    expect(set.loaded).toEqual(['stripe', 'wolfram']);
+  });
+
   it('on the last round nothing loads, and the model is told to answer, not to call', () => {
     const set = new LoadableTools(capabilities, false, [...CORE_TOOLS]);
     const before = set.tools();

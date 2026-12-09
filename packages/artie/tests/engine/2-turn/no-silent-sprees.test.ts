@@ -13,11 +13,26 @@
  */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 
-const { createMock } = vi.hoisted(() => {
+const { createMock, brownout } = vi.hoisted(() => {
   process.env.OPENROUTER_MODELS = 'anthropic/claude-haiku-4.5,anthropic/claude-sonnet-5';
   process.env.SMART_MODEL = 'auto:high:google/gemini-4-neon,anthropic/claude-sonnet-5';
+  process.env.BROWNOUT_CRITICAL_MODEL = 'anthropic/claude-sonnet-5';
   process.env.OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY || 'dummy';
-  return { createMock: vi.fn() };
+  return { createMock: vi.fn(), brownout: { critical: false } };
+});
+
+vi.mock('../../../src/engine/budget/brownout.js', async (original) => {
+  const actual = await original<typeof import('../../../src/engine/budget/brownout.js')>();
+  return {
+    ...actual,
+    getBrownoutMode: async () => {
+      const status = await actual.getBrownoutMode();
+      if (brownout.critical) {
+        return { ...status, runwayMode: 'critical' as const };
+      }
+      return status;
+    },
+  };
 });
 
 vi.mock('openai', () => ({
@@ -42,6 +57,7 @@ import { getSyncDb } from '../../../src/shared/db/client.js';
 
 const GEMINI = 'google/gemini-4-neon';
 const NAMED = 'anthropic/claude-haiku-4.5';
+const CRITICAL = 'anthropic/claude-sonnet-5';
 
 type WireMsg = { role: string; content: unknown };
 type WireRequest = { model: string; tools?: unknown[]; tool_choice?: string; messages: WireMsg[] };
@@ -178,10 +194,10 @@ describe('a one-word DM that sets off a tool spree', () => {
     const reply = await turnRunner.orchestrateMessage(dm() as never);
     expect(String(reply ?? '').trim()).toBe('');
     const requests = createMock.mock.calls.map((c) => c[0] as WireRequest).filter((p) => p.tools);
-    // One retry, which openrouter.ts walks down its own ladder of named models; no new rounds.
+    // One retry, one model, one request: its empty answer is final. No ladder, no new rounds.
     expect(requests.filter((p) => p.tool_choice === 'auto')).toHaveLength(4);
     const finals = requests.filter((p) => p.tool_choice === 'none').map((p) => p.model);
-    expect(finals.slice(1)).toEqual([NAMED, 'anthropic/claude-sonnet-5']);
+    expect(finals.slice(1)).toEqual([NAMED]);
 
     // A turn nobody asked for (an unprompted reply) that comes up empty is not pushed to speak.
     createMock.mockClear();
@@ -192,5 +208,20 @@ describe('a one-word DM that sets off a tool spree', () => {
       .map((c) => c[0] as WireRequest)
       .filter((p) => p.tools && p.tool_choice === 'none');
     expect(unpromptedFinals).toHaveLength(1);
+  }, 30000);
+
+  it('at runway-critical the retry goes to the brownout model, not SMART_MODEL', async () => {
+    brownout.critical = true;
+    try {
+      scriptedModel('unused: the critical model is not the named one');
+      await turnRunner.orchestrateMessage(dm() as never);
+      const models = createMock.mock.calls
+        .map((c) => c[0] as WireRequest)
+        .filter((p) => p.tools && p.tool_choice === 'none')
+        .map((p) => p.model);
+      expect(models).toEqual([CRITICAL, CRITICAL]);
+    } finally {
+      brownout.critical = false;
+    }
   }, 30000);
 });
