@@ -21,12 +21,8 @@ vi.mock('../../../src/gateway/api.js', async (original) => ({
   botUserId: () => 'bot-1',
 }));
 
-import {
-  AUTO_FILED_LABEL,
-  SB2_ENGINEERING_CHANNEL,
-  closeFiledIssue,
-  runSb2Nightly,
-} from '../../../src/engine/jobs/sb2-nightly.js';
+import { SB2_ENGINEERING_CHANNEL, closeFiledIssue, runSb2Nightly } from '../../../src/engine/jobs/sb2-nightly.js';
+import { AUTO_FILED_LABEL } from '../../../src/engine/capabilities/issue-filing.js';
 import { capabilityRegistry } from '../../../src/engine/capabilities/registry.js';
 import { githubCapability } from '../../../src/engine/capabilities/dev/github.js';
 import { openRouterService } from '../../../src/engine/4-generate/openrouter.js';

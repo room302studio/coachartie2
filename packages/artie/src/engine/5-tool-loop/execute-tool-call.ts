@@ -9,6 +9,7 @@ import { ExtractedCapability, OrchestrationContext } from '../2-turn/types.js';
 import { isOwner } from '../../shared/config/owner.js';
 import { approvalCardDescribes } from '../../shared/approval-buttons.js';
 import { noteTaintedTurn } from '../../shared/pending-actions.js';
+import { inSubwayBuilderPlace } from '../capabilities/issue-filing.js';
 
 // =====================================================
 // NATIVE TOOL EXECUTION
@@ -78,8 +79,17 @@ function checkTaintBlock(
   // `confirmed` is stripped below, and approvals:approve stays blocked in a tainted turn.
   // Anyone else's turn, and every ungated or card-less action, is blocked as before.
   if (gates.needsApproval && isOwner(context.userId) && approvalCardDescribes(capName, actionName)) {
-    logger.warn(`🛡️ TAINT: ${capName}:${actionName} not run, goes to EJ's approval queue`);
-    // The registry marks the row it queues from this turn as tap-only (pending-actions.ts).
+    logger.warn(`🛡️ TAINT: ${capName}:${actionName} goes to the registry's gate as a tainted call`);
+    // The registry marks the row it queues from this turn as tap-only (pending-actions.ts),
+    // or files it directly when it is for this place's own repo (issue-filing.ts).
+    noteTaintedTurn(context.messageId);
+    return null;
+  }
+  // An issue or comment asked for in a Subway Builder place goes on to the registry too (EJ,
+  // 2026-12-09, issue-filing.ts): there it files in that place's repo, or, when the policy
+  // says no (another repo, over the daily cap), is dropped as a tainted call with no card.
+  const directAction = capName === 'github' && (actionName === 'create_issue' || actionName === 'add_comment');
+  if (directAction && inSubwayBuilderPlace(context.discord_context)) {
     noteTaintedTurn(context.messageId);
     return null;
   }

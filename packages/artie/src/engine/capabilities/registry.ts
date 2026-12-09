@@ -7,6 +7,7 @@ import {
   ParameterSchema,
 } from './call-errors.js';
 import { isNightlySweepWrite, isOwnerConfirmed } from './approval-gate.js';
+import { afterDirectFiling, fileDirectly, prepareDirectFiling } from './issue-filing.js';
 import { resolveChannelParams } from './channel-names.js';
 import {
   gatesFor,
@@ -563,7 +564,17 @@ export class CapabilityRegistry {
     // sign-off, unless EJ is the one calling and explicitly confirmed. resolveCapabilityAlias already
     // ran, so `name` is canonical here.
     // The one standing exception is the nightly SB2 sweep's own issue writes (approval-gate.ts).
-    const ungated = isOwnerConfirmed(context, params) || isNightlySweepWrite(context, name, action, params);
+    // A typed request for an issue or a comment files at once where EJ's policy says so
+    // (issue-filing.ts fileDirectly, 2026-12-09); the canonical params are what is sent.
+    const direct =
+      gates.needsApproval &&
+      name === 'github' &&
+      fileDirectly(context, action, params?.repo, isTaintedTurn(context?.messageId));
+    if (direct && context) {
+      params = await prepareDirectFiling(context, action, params);
+    }
+    const ungated =
+      direct || isOwnerConfirmed(context, params) || isNightlySweepWrite(context, name, action, params);
     if (gates.needsApproval && !ungated) {
       // An identical ask already waiting (a model retry, a re-proposed scribe issue) reuses
       // that row instead of stacking a duplicate EJ would have to deny, and pings nobody.
@@ -708,6 +719,9 @@ export class CapabilityRegistry {
 
     try {
       const result = await capability.handler(handlerParams, content, context);
+      if (direct && context) {
+        return await afterDirectFiling(context, action, String(params.repo), result);
+      }
       return result;
     } catch (error) {
       logger.error(`❌ Capability '${name}:${action}' failed:`, error);

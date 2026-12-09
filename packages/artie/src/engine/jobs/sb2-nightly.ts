@@ -39,6 +39,8 @@ import { mintTrusted } from '../../shared/trusted-ids.js';
 import { parseModelJson } from '../../shared/model-json.js';
 import type { JsonOutputSpec } from '../../shared/structured-output.js';
 import { filedCloseRow } from '../../shared/filed-issue-buttons.js';
+import { plainForGitHub } from '../../shared/github-writes.js';
+import { AUTO_FILED_LABEL } from '../capabilities/issue-filing.js';
 import {
   filedSince,
   getFiled,
@@ -59,7 +61,6 @@ export const SB2_TESTING_BUGS_FORUM = '1566120769979682836';
 /** #sb2-engineering in Room 302: where the digest goes. */
 export const SB2_ENGINEERING_CHANNEL = '1565387787484790886';
 export const SWEEP_SOURCE = 'sweep';
-export const AUTO_FILED_LABEL = 'artie-filed';
 
 const MAX_CREATES_PER_NIGHT = 15;
 const MAX_COMMENTS_PER_NIGHT = 15;
@@ -145,14 +146,6 @@ function isNewer(messageId: string, thanId: string | null): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * Tester text as plain characters in GitHub markdown: nothing a tester typed can format, link,
- * open an HTML comment (the provenance marker is one) or notify a GitHub user by @name.
- */
-export function plainForGitHub(text: string): string {
-  return text.replace(/[\\`*_~[\]()<>#|!]/g, '\\$&').replace(/@/g, '@\u200b');
 }
 
 function plainForDiscord(text: string): string {

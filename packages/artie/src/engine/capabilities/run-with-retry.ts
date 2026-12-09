@@ -2,6 +2,7 @@ import { logger } from '../../shared/logger.js';
 import { mintTrusted } from '../../shared/trusted-ids.js';
 import { delay } from '../../shared/async.js';
 import { capabilityRegistry } from './registry.js';
+import { markTypedTurn } from './issue-filing.js';
 import { GlobalVariableStore, scopedOutputPrefix } from './variables.js';
 import Handlebars from 'handlebars';
 import {
@@ -394,14 +395,18 @@ class CapabilityRunner {
       capability.action,
       ungatedParams,
       interpolatedContent,
-      mintTrusted(
-        {
-          userId: context.userId,
-          messageId: context.messageId,
-          channelId: context.channelId,
-          guildId: context.guildId,
-        },
-        'discord-turn'
+      // Marked as a typed turn: the one thing that lets an issue request file without a card
+      // (issue-filing.ts). This is the only place that mark is given.
+      markTypedTurn(
+        mintTrusted(
+          {
+            userId: context.userId,
+            messageId: context.messageId,
+            channelId: context.channelId,
+            guildId: context.guildId,
+          },
+          'discord-turn'
+        )
       )
     );
   }

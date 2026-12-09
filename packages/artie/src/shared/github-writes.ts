@@ -212,3 +212,11 @@ export function canonicalGithubWrite(
 
   return { params, problem: problems[0] ?? null };
 }
+
+/**
+ * Someone else's text as plain characters in GitHub markdown: nothing they typed can format,
+ * link, open an HTML comment (the provenance marker is one) or notify a GitHub user by @name.
+ */
+export function plainForGitHub(text: string): string {
+  return text.replace(/[\\`*_~[\]()<>#|!]/g, '\\$&').replace(/@/g, '@\u200b');
+}

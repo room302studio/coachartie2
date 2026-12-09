@@ -3,9 +3,8 @@ import { clampInt } from '../args.js';
 
 import { RegisteredCapability, type CapabilityContext } from '../registry.js';
 import { CallerError } from '../../../shared/errors.js';
-import { issueRepoFor } from '../../../shared/config/guilds.js';
 import { canonicalGithubWrite, isGithubWrite, normalizeLabels } from '../../../shared/github-writes.js';
-import * as gateway from '../../../gateway/api.js';
+import { placeRepo } from '../issue-filing.js';
 
 // =====================================================
 // Issue-clerk helpers (2026-11-13). Shared by the write actions and the triage reads.
@@ -231,7 +230,7 @@ export const githubCapability: RegisteredCapability = {
   // approval note has to land inside that; tests/engine/issue-clerk-surfaces.test.ts checks it.
   description:
     'GitHub issues: read, search, find_similar_issues (duplicates), list_triage. ' +
-    "Writes (create/update_issue, add_comment, add_labels, remove_label) wait for EJ's approval.",
+    "Writes wait for EJ's approval, except create_issue/add_comment where they file at once (the result says which).",
   requiredParams: ['action'],
   // The first example is the one the native tool schema shows; all of them teach param names.
   examples: [
@@ -273,19 +272,6 @@ function asCallerError(error: unknown): unknown {
 
 function hasText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
-}
-
-/** The repo issues from this conversation's channel go to (shared/config/guilds.ts), if any. */
-function placeRepo(context: CapabilityContext | undefined): string | null {
-  if (!context?.guildId) {
-    return null;
-  }
-  let channelName: string | undefined;
-  if (context.channelId) {
-    // A thread is filed under its parent channel: its own name is a title, not a place.
-    channelName = gateway.channelOrParentName(context.channelId);
-  }
-  return issueRepoFor(context.guildId, channelName);
 }
 
 /**
