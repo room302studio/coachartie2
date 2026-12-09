@@ -32,6 +32,7 @@ vi.mock('../../../../src/engine/budget/brownout.js', () => ({
 vi.mock('../../../../src/gateway/api.js', () => ({
   sendChunkedChannelMessage: sendChunkedChannelMessageMock,
   sendChannelMessage: sendChannelMessageMock,
+  guildChannelEntries: () => [{ id: 'text-sb2', name: '🚇sb2-engineering', public: true }],
 }));
 
 import {
@@ -41,6 +42,7 @@ import {
   stopScribeSession,
   getScribeStatus,
   scribeMaxAudioSeconds,
+  defaultScribeRepo,
 } from '../../../../src/engine/jobs/scribe/orchestrator.js';
 import { optOut, optIn } from '../../../../src/shared/privacy-opt-out.js';
 import { addScribeUsage, getScribeSession } from '../../../../src/shared/db/scribe-store.js';
@@ -63,6 +65,15 @@ beforeEach(() => {
   getBrownoutModeMock.mockReset().mockResolvedValue({ mode: 'normal', runwayHours: 100 });
   sendChunkedChannelMessageMock.mockReset().mockResolvedValue({ status: 200, body: {} });
   sendChannelMessageMock.mockReset().mockResolvedValue({ status: 200, body: {} });
+});
+
+describe('defaultScribeRepo', () => {
+  it("is the meeting channel's issue repo, else the guild's first synced repo", () => {
+    const room302 = '932719842522443928';
+    expect(defaultScribeRepo(room302, 'text-sb2')).toBe('Subway-Builder/subway-builder-2');
+    expect(defaultScribeRepo(room302, 'some-other-channel')).toBe('Subway-Builder/metro-maker4');
+    expect(defaultScribeRepo('no-such-guild')).toBeNull();
+  });
 });
 
 describe('scribeCanStart', () => {

@@ -76,6 +76,24 @@ export function guildChannelEntries(guildId: string): Array<{ id: string; name: 
   return out;
 }
 
+/**
+ * The name of the channel a conversation belongs to: the channel's own name, or for a thread
+ * its parent's (a thread's name is a title someone typed, not a place). Undefined when the
+ * gateway isn't up or the channel isn't cached.
+ */
+export function channelOrParentName(channelId: string): string | undefined {
+  const ch = liveClient?.channels.cache.get(channelId) as
+    | { name?: string; isThread?: () => boolean; parent?: { name?: string } | null }
+    | undefined;
+  if (!ch) {
+    return undefined;
+  }
+  if (ch.isThread?.()) {
+    return ch.parent?.name || undefined;
+  }
+  return ch.name || undefined;
+}
+
 /** The guilds Artie is in, as {id, name}. Empty when the gateway isn't up. */
 export function listBotGuilds(): Array<{ id: string; name: string }> {
   if (!liveClient) {

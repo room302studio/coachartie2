@@ -1,7 +1,11 @@
 import { logger } from '../../../shared/logger.js';
 import { clampInt } from '../args.js';
 
-import { RegisteredCapability } from '../registry.js';
+import { RegisteredCapability, type CapabilityContext } from '../registry.js';
+import { CallerError } from '../../../shared/errors.js';
+import { issueRepoFor } from '../../../shared/config/guilds.js';
+import { canonicalGithubWrite, isGithubWrite, normalizeLabels } from '../../../shared/github-writes.js';
+import * as gateway from '../../../gateway/api.js';
 
 // =====================================================
 // Issue-clerk helpers (2026-11-13). Shared by the write actions and the triage reads.
@@ -49,42 +53,8 @@ function requireIssueNumber(params: Record<string, unknown>, action: string): nu
   return n;
 }
 
-/**
- * Labels arrive as strings from the native tool loop (every schema param is typed string) and
- * as attributes from the XML loop, so accept a real array, a JSON array string, or a csv.
- * Before this, create/update_issue called .join/.length on whatever came in, and a csv string
- * went to GitHub as a bare string (422).
- */
-export function normalizeLabels(raw: unknown): string[] {
-  let items: unknown[] = [];
-  if (Array.isArray(raw)) {
-    items = raw;
-  } else if (typeof raw === 'string') {
-    const text = raw.trim();
-    if (text.startsWith('[')) {
-      try {
-        const parsed = JSON.parse(text);
-        if (Array.isArray(parsed)) {
-          items = parsed;
-        }
-      } catch {
-        items = text.slice(1, -1).split(',');
-      }
-    } else {
-      items = text.split(',');
-    }
-  }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of items) {
-    const label = String(item ?? '').trim().replace(/^["']|["']$/g, '');
-    if (label && !seen.has(label)) {
-      seen.add(label);
-      out.push(label);
-    }
-  }
-  return out;
-}
+// normalizeLabels moved to shared/github-writes.ts (the approval card needs it too).
+export { normalizeLabels };
 
 /** Hidden marker on everything Artie writes, so tools (and the echo filter) can recognize it. */
 export const ARTIE_WRITE_MARKER = '<!-- coachartie -->';
@@ -260,7 +230,101 @@ export const githubCapability: RegisteredCapability = {
     '<capability name="github" action="search_issues" repo="owner/repo" keywords="save crash" />',
   ],
 
-  handler: async (params: any, _content: string | undefined) => {
+  prepare: prepareGithubCall,
+
+  handler: async (params: any, content: string | undefined) => {
+    try {
+      return await runGithubAction(params, content);
+    } catch (error) {
+      throw asCallerError(error);
+    }
+  },
+};
+
+/**
+ * A call that is wrong as asked (a missing or malformed param, a repo that isn't there) fails
+ * the same way every time: CallerError, so the retry wrapper returns it to the model at once
+ * instead of running it three times (2026-12-09: list_issues with no repo, 3 attempts).
+ * Network and API failures stay ordinary errors and keep their retries.
+ */
+const WRONG_AS_ASKED = /^(Missing required parameter|Missing or (invalid|unknown) |Invalid |\w+ needs "|Repository "[^"]*" not found)/;
+
+function asCallerError(error: unknown): unknown {
+  if (error instanceof Error && !(error instanceof CallerError) && WRONG_AS_ASKED.test(error.message)) {
+    return new CallerError(error.message);
+  }
+  return error;
+}
+
+function hasText(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/** The repo issues from this conversation's channel go to (shared/config/guilds.ts), if any. */
+function placeRepo(context: CapabilityContext | undefined): string | null {
+  if (!context?.guildId) {
+    return null;
+  }
+  let channelName: string | undefined;
+  if (context.channelId) {
+    // A thread is filed under its parent channel: its own name is a title, not a place.
+    channelName = gateway.channelOrParentName(context.channelId);
+  }
+  return issueRepoFor(context.guildId, channelName);
+}
+
+/**
+ * Before the gates (registry.ts `prepare`):
+ *  - search_repositories takes the words models actually send (`keywords`, `q`...) as `query`;
+ *  - a call with no repo gets this place's repo, so the queued call and its approval card are
+ *    complete, and nobody searches GitHub or Discord for a name the config already knows;
+ *  - a write is reduced to one key per field (shared/github-writes.ts), so the stored call,
+ *    its card and what runs on approval cannot differ, and one that could never run (no repo,
+ *    no title, nothing to change) is refused here instead of queued for a tap that fails.
+ */
+function prepareGithubCall(
+  action: string,
+  params: Record<string, unknown>,
+  context?: CapabilityContext,
+  content?: string
+): Record<string, unknown> {
+  if (isGithubWrite(action)) {
+    let raw = params;
+    if (![params.repo, params.repository, params.project, params.query].some(hasText)) {
+      raw = { ...params, repo: placeRepo(context) ?? undefined };
+    }
+    const write = canonicalGithubWrite(action, raw, content);
+    if (write.problem) {
+      throw new CallerError(write.problem);
+    }
+    // `confirmed` is the owner's approval replay (approval-gate.ts); the tool loop strips it
+    // from anything a model sends.
+    if (params.confirmed !== undefined) {
+      return { ...write.params, confirmed: params.confirmed };
+    }
+    return write.params;
+  }
+  if (action === 'search_repositories') {
+    if (hasText(params.query)) {
+      return params;
+    }
+    const alias = [params.keywords, params.q, params.search, params.term, params.name].find(hasText);
+    if (alias) {
+      return { ...params, query: alias };
+    }
+    return params;
+  }
+  let out = params;
+  if (![params.repo, params.repository, params.project, params.query].some(hasText)) {
+    const repo = placeRepo(context);
+    if (repo) {
+      out = { ...params, repo };
+    }
+  }
+  return out;
+}
+
+async function runGithubAction(params: any, _content: string | undefined): Promise<string> {
     const action = params.action;
 
     switch (action) {
@@ -301,8 +365,7 @@ export const githubCapability: RegisteredCapability = {
           `Missing or unknown github "action" (you sent action="${action ?? '(none)'}"). You MUST include an action attribute, e.g. <capability name="github" action="create_issue" repo="owner/repo" title="Bug title" body="Details" />. Available actions: ${githubCapability.supportedActions.join(', ')}`
         );
     }
-  },
-};
+}
 
 const githubActions = {
   get_releases: async (params: { repo?: string; query?: string; limit?: number }) => {

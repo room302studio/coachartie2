@@ -16,8 +16,16 @@ import {
   type CapabilityActions,
 } from './policy.js';
 import { isOwner } from '../../shared/config/owner.js';
-import { createPendingAction, findPendingDuplicate } from '../../shared/pending-actions.js';
-import { pingApprovalNeeded } from './approval-ping.js';
+import {
+  createPendingAction,
+  findPendingDuplicate,
+  getPendingAction,
+  isTaintedTurn,
+  markPendingActionTainted,
+  resolvePendingAction,
+} from '../../shared/pending-actions.js';
+import { pingApprovalNeeded, postApprovalCardHere, APPROVAL_CARD_NOTE } from './approval-ping.js';
+import { CallerError } from '../../shared/errors.js';
 import { trackRegistryCall, setLedgerNameCheck, type RegistryCallRecord } from './ledger.js';
 
 /**
@@ -54,6 +62,18 @@ export interface RegisteredCapability {
    * approval gates are derived from this (policy.ts). Undeclared = open + flagged.
    */
   actions?: CapabilityActions;
+  /**
+   * Fill in or tidy params BEFORE the gates run (a default repo, an obvious param alias), so
+   * what gets queued for approval is the complete call and replays as shown on its card.
+   * Sync and idempotent (an approved call passes through here again). Throw CallerError for a
+   * call that could never run as asked, so it is refused instead of queued.
+   */
+  prepare?: (
+    action: string,
+    params: Record<string, unknown>,
+    context?: CapabilityContext,
+    content?: string
+  ) => Record<string, unknown>;
 }
 
 /**
@@ -527,6 +547,18 @@ export class CapabilityRegistry {
       return OWNER_ONLY_REFUSAL;
     }
 
+    // The capability's own defaults and param aliases, before the gate stores the call.
+    const prepare = this.capabilities.get(name)?.prepare;
+    if (prepare && params && typeof params === 'object') {
+      try {
+        params = prepare(action, params, context, content);
+      } catch (error) {
+        rec.outcome = 'invalid_args';
+        rec.errorClass = 'prepare_rejected';
+        throw error;
+      }
+    }
+
     // Approval gate: money and anything leaving Discord (effect outside/money) needs EJ's
     // sign-off, unless EJ is the one calling and explicitly confirmed. resolveCapabilityAlias already
     // ran, so `name` is canonical here.
@@ -534,10 +566,20 @@ export class CapabilityRegistry {
       // An identical ask already waiting (a model retry, a re-proposed scribe issue) reuses
       // that row instead of stacking a duplicate EJ would have to deny, and pings nobody.
       rec.outcome = 'queued_approval';
+      // The turn had read outside content before asking for this (the tool loop let it through
+      // to be queued, execute-tool-call.ts). The row is then tap-only: only EJ's click on a card
+      // that shows the whole call approves it (approvals.ts).
+      const tainted = isTaintedTurn(context?.messageId);
       const existingId = findPendingDuplicate({ tool: name, action, params, content });
       if (existingId !== null) {
         logger.info(`⏸️ Gated call already pending: ${name}:${action} (#${existingId})`);
-        return `⏸️ This ${name}:${action} call needs EJ's approval first and is already waiting (pending #${existingId}). EJ can review it with the approvals tool.`;
+        if (tainted && getPendingAction(existingId)?.tainted === false) {
+          // Asked again from a tainted turn: the waiting row becomes tap-only too, and gets a
+          // fresh card with the full text (its first one may show only the start of the body).
+          markPendingActionTainted(existingId);
+          await postApprovalCardHere({ id: existingId, tool: name, action, context });
+        }
+        return `⏸️ This ${name}:${action} call needs EJ's approval first and is already waiting (pending #${existingId}). Nothing more to do for it: don't queue it again and don't ask anyone to type an approval.`;
       }
       const id = createPendingAction({
         tool: name,
@@ -546,8 +588,26 @@ export class CapabilityRegistry {
         content,
         context,
         requestedBy: context?.userId || 'unknown-user',
+        tainted,
       });
       logger.info(`⏸️ Gated call blocked pending approval: ${name}:${action} (#${id})`);
+      // EJ asked for it himself, in a channel: the approval is one tap on a card posted right
+      // there (approval-ping.ts). Everything else gets the #robot line, as before.
+      if (await postApprovalCardHere({ id, tool: name, action, context })) {
+        return `⏸️ This ${name}:${action} call needs EJ's approval first (pending #${id}). ${APPROVAL_CARD_NOTE}`;
+      }
+      if (tainted) {
+        // A tap-only row with no card could never be approved, and nobody would have seen
+        // what it writes. It does not wait in the queue.
+        resolvePendingAction(id, 'denied', 'no-card');
+        // Nothing is waiting, so the ledger must not say it queued.
+        rec.outcome = 'blocked_taint';
+        rec.errorClass = 'tainted_no_card';
+        logger.warn(`⏸️ Tainted call #${id} dropped: its approval card could not be posted`);
+        throw new CallerError(
+          `This ${name}:${action} call was not queued: this turn had read outside content, and the approval card that would show EJ the whole call could not be posted. Tell EJ it did not go through; he can ask again.`
+        );
+      }
       pingApprovalNeeded({ id, tool: name, action, params });
       return `⏸️ This ${name}:${action} call needs EJ's approval first (pending #${id}). EJ can review it with the approvals tool.`;
     }
@@ -569,7 +629,10 @@ export class CapabilityRegistry {
       if (owner) {
         errorMessage += ` The action "${action}" belongs to capability "${owner.name}" — use <capability name="${owner.name}" action="${action}" ... />`;
       }
-      throw new Error(errorMessage);
+      // CallerError here and below: a wrong name, action or param set fails the same way every
+      // time, so the retry wrapper hands it back at once (2026-12-09: a missing `repo` was
+      // retried three times).
+      throw new CallerError(errorMessage);
     }
 
     // Auto-correct known action synonyms before validating, so a wrong-but-clear
@@ -589,7 +652,7 @@ export class CapabilityRegistry {
       rec.errorClass = 'action_not_supported';
       const structuredError = this.createActionError(name, action, capability);
       logger.warn(`⚠️ ${formatStructuredErrorCompact(structuredError)}`);
-      throw new Error(JSON.stringify(structuredError));
+      throw new CallerError(JSON.stringify(structuredError));
     }
 
     // Declared aliases (forum_id) become their canonical names (forumId) first.
@@ -624,7 +687,7 @@ export class CapabilityRegistry {
             capability
           );
           logger.warn(`⚠️ ${formatStructuredErrorCompact(structuredError)}`);
-          throw new Error(JSON.stringify(structuredError));
+          throw new CallerError(JSON.stringify(structuredError));
         }
 
         logger.info(

@@ -15,9 +15,9 @@ import { logger } from '../../../shared/logger.js';
 import { mintTrusted } from '../../../shared/trusted-ids.js';
 import { getErrorMessage } from '../../../shared/errors.js';
 import { isBlockedUser } from '../../../shared/blocklist.js';
-import { GUILD_CONFIGS } from '../../../shared/config/guilds.js';
+import { GUILD_CONFIGS, issueRepoFor } from '../../../shared/config/guilds.js';
 import { OWNER_USER_ID } from '../../../shared/config/owner.js';
-import { sendChannelMessage, sendChunkedChannelMessage } from '../../../gateway/api.js';
+import { guildChannelEntries, sendChannelMessage, sendChunkedChannelMessage } from '../../../gateway/api.js';
 import { getPendingAction } from '../../../shared/pending-actions.js';
 import { approvalCard } from '../../../shared/approval-buttons.js';
 import {
@@ -52,7 +52,15 @@ export function scribeMaxAudioSeconds(env: NodeJS.ProcessEnv = process.env): num
 
 /** Room 302's configured GitHub-sync repo — the "most plausible configured repo" the build
  *  spec asks for when a proposal doesn't name one explicitly. */
-export function defaultScribeRepo(guildId: string): string | null {
+export function defaultScribeRepo(guildId: string, textChannelId?: string): string | null {
+  // The meeting's own channel first (issueRepoFor: #sb2-engineering files to subway-builder-2,
+  // not the guild's first synced repo, which was always metro-maker4).
+  let channelName: string | undefined;
+  if (textChannelId) {
+    channelName = guildChannelEntries(guildId).find((c) => c.id === textChannelId)?.name;
+  }
+  const here = issueRepoFor(guildId, channelName);
+  if (here) return here;
   const config = Object.values(GUILD_CONFIGS).find((c) => c.id === guildId);
   return config?.githubSync?.repos?.[0]?.repo ?? null;
 }
@@ -209,7 +217,7 @@ async function summarizeAndFinish(
 ): Promise<StopScribeSessionResult> {
   const { sessionId } = session;
   const utterances = listScribeUtterances(sessionId);
-  const defaultRepo = defaultScribeRepo(session.guildId) ?? 'room302studio/coachartie2';
+  const defaultRepo = defaultScribeRepo(session.guildId, session.textChannelId) ?? 'room302studio/coachartie2';
 
   let summaryText: string;
   let pendingIds: number[] = [];
@@ -289,8 +297,10 @@ export async function postApprovalCards(channelId: string, pendingIds: number[])
   for (const id of pendingIds) {
     const pending = getPendingAction(id);
     if (!pending || pending.status !== 'pending') continue;
+    const card = approvalCard(pending);
+    if (!card) continue;
     try {
-      const result = await sendChannelMessage(channelId, approvalCard(pending));
+      const result = await sendChannelMessage(channelId, card);
       if (result.status < 400) {
         sent += 1;
       } else {

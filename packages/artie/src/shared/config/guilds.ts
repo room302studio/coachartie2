@@ -88,7 +88,17 @@ export interface GuildConfig {
    * 'never': strictly mention/reply/DM — the judgment isn't consulted at all.
    */
   ambientMode?: 'gated' | 'never';
+  /** The GitHub repo ("owner/name") issues raised in this guild go to (see issueRepoFor). */
+  issueRepo?: string;
+  /**
+   * Per-channel issue repos, keyed by channel name (lowercase, no # or emoji). A named channel
+   * wins over the guild's issueRepo. Names, not ids: these are the channels people call by name.
+   */
+  channelIssueRepos?: Record<string, string>;
 }
+
+const SB_REPO = 'Subway-Builder/metro-maker4';
+const SB2_REPO = 'Subway-Builder/subway-builder-2';
 
 /**
  * Guild configurations with type specifications
@@ -108,6 +118,13 @@ export const GUILD_CONFIGS: Record<string, GuildConfig> = {
     proactiveCooldownSeconds: 120,  // 2 min between proactive responses
     // Strict mention/reply/DM (EJ, 2026-10-21): the cheap "should I speak?" judge isn't consulted.
     ambientMode: 'never',
+    // No guild-wide repo: the studio talks about many projects. Only the game channels have one.
+    channelIssueRepos: {
+      'subwaybuilder-2': SB2_REPO,
+      'sb2-engineering': SB2_REPO,
+      subwaybuilder: SB_REPO,
+      'subwaybuilder-engineering': SB_REPO,
+    },
     githubSync: {
       enabled: true,
       defaultPollIntervalMinutes: 3,
@@ -135,6 +152,7 @@ EJ'S CORE VALUES (internalize): preparation as practice (build tools before you 
     id: '1420846272545296470',
     type: 'working',
     name: 'Subwaybuilder',
+    issueRepo: SB_REPO,
     // MENTION-ONLY (EJ, 2026-07-19): no unprompted jump-ins anywhere. He was chiming into
     // 🤖prison-yard chatter every 3 min ("why is he talking about riga") via respondToAll.
     proactiveAnswering: false,
@@ -194,6 +212,7 @@ Keep it short, keep it unhinged, keep it warm underneath.`,
     id: '1561813873089323219',
     type: 'working',
     name: 'Subway Builder 2 - pre-Alpha Testing',
+    issueRepo: SB2_REPO,
     observationChannels: [],
     proactiveAnswering: false,
     proactiveChannels: [],
@@ -204,6 +223,31 @@ Keep it short, keep it unhinged, keep it warm underneath.`,
 Running bit here: Artie once insisted, with total confidence, that Charlie Kirk was still alive (stale training data) and even handed out timeouts over it, then had to own the mistake. The server thinks Artie's overconfident wrongness is hilarious. If someone says 'Charlie Kirk', 'the timeouts', or 'keep doing that' about it, that's the bit: be in on it, self-deprecating about your own error. The joke is Artie being wrong, never Kirk's death.`,
   },
 };
+
+/**
+ * Where an issue raised in this place goes, so Artie never has to search for the repo (EJ,
+ * 2026-12-09: asked for three issues in the SB2 server, he called search_repositories, then
+ * searched Discord for the repo name). The channel's own repo when it has one (matched on the
+ * exact channel name, emoji and # ignored), else the guild's; null when the place has none.
+ * A thread carries its own title, not its parent's name, so it gets the guild's repo.
+ */
+export function issueRepoFor(guildId: string | null | undefined, channelName?: string | null): string | null {
+  if (!guildId) return null;
+  const config = Object.values(GUILD_CONFIGS).find((c) => c.id === guildId);
+  if (!config) return null;
+  const name = String(channelName ?? '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-')
+    .replace(/[^\p{L}\p{M}\p{N}-]/gu, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  const channels = config.channelIssueRepos ?? {};
+  if (name && Object.hasOwn(channels, name)) {
+    return channels[name];
+  }
+  return config.issueRepo ?? null;
+}
 
 /**
  * Guilds where /scribe (voice meeting scribe) may run at all. EJ, 2026-10-26: "on the Room

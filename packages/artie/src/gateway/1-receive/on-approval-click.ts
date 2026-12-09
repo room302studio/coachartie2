@@ -53,12 +53,18 @@ async function runApprovalClick(
   let already = false;
   let result: string;
   try {
-    const res = await engine.executeCapability('approvals', {
-      action: parsed.choice,
-      params: { id: parsed.pendingId },
-      userId: interaction.user.id,
-      channelId: interaction.channelId,
-    });
+    let res: engine.ApiResult;
+    if (parsed.choice === 'approve') {
+      // The tap itself, not the approvals capability: only this approves a tap-only row.
+      res = await engine.approveFromCard({ id: parsed.pendingId, userId: interaction.user.id });
+    } else {
+      res = await engine.executeCapability('approvals', {
+        action: parsed.choice,
+        params: { id: parsed.pendingId },
+        userId: interaction.user.id,
+        channelId: interaction.channelId,
+      });
+    }
     const body = res.body as { success?: boolean; result?: string; error?: string };
     ok = res.status < 400 && body.success !== false;
     result = String(body.result ?? body.error ?? '');

@@ -153,6 +153,20 @@ export async function executeCapability(
   return (await import('./routes/capability-registry.js')).executeCapability({ name }, wire(body));
 }
 
+/**
+ * EJ's tap on an approval card's approve button. Not a route and not a capability call: the
+ * only caller is the button handler, which is what lets it approve a tap-only row
+ * (capabilities/ops/approvals.ts). Same result shape as executeCapability.
+ */
+export async function approveFromCard(body: { id: number; userId: string }): Promise<ApiResult> {
+  try {
+    const { approveFromCard: approve } = await import('./capabilities/ops/approvals.js');
+    return { status: 200, body: { success: true, result: await approve(body.id, body.userId) } };
+  } catch (error) {
+    return { status: 500, body: { success: false, error: String((error as Error)?.message ?? error) } };
+  }
+}
+
 /** POST /api/traces/link-discord: tie a Discord reply to its generation trace. */
 export async function linkDiscordMessage(body: { jobId: string; discordMessageId: string }): Promise<ApiResult> {
   return (await import('./routes/observability.js')).linkDiscordMessage(wire(body));
