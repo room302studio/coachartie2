@@ -163,9 +163,10 @@ export function openRouterUser(userId: string | undefined | null): string | unde
   return 'ca_' + createHmac('sha256', userSalt()).update(userId).digest('hex').slice(0, 24);
 }
 
-export function resolveModelSpec(spec: string): ResolvedModel {
+/** The tier and allowed models of an `auto:<tier>[:<allowed>]` spec; undefined for anything else. */
+export function parseAutoSpec(spec: string): { tier: string; allowed: string[] } | undefined {
   const match = /^auto(?::([a-z]+))?(?::(.+))?$/.exec(spec.trim());
-  if (!match) return { model: spec };
+  if (!match) return undefined;
   let tier: string;
   if (match[1] && TIERS.has(match[1])) {
     tier = match[1];
@@ -176,6 +177,13 @@ export function resolveModelSpec(spec: string): ResolvedModel {
     .split(',')
     .map((m) => m.trim())
     .filter(Boolean);
+  return { tier, allowed };
+}
+
+export function resolveModelSpec(spec: string): ResolvedModel {
+  const auto = parseAutoSpec(spec);
+  if (!auto) return { model: spec };
+  const { tier, allowed } = auto;
   const routerConfig: Record<string, unknown> = { id: 'auto-router', cost_tier: routerCostTier(tier) };
   if (allowed.length) {
     routerConfig.allowed_models = allowed;

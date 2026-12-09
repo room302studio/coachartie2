@@ -6,7 +6,7 @@ import { promptStore } from '../3-context/prompt-store.js';
 import { contextAssembler } from '../3-context/assemble.js';
 import { preflightAnalyzer } from './preflight.js';
 import { getBrownoutMode, applyBrevityNote, brownoutRoute } from '../budget/brownout.js';
-import { isAutoRouted } from '../../shared/model-spec.js';
+import { isAutoRouted, resolveModelSpec } from '../../shared/model-spec.js';
 import { experimentManager } from '../3-context/experiments.js';
 import { errorTracker, ERROR_TYPES } from '../health/error-tracker.js';
 import { runToolLoop, type ToolLoopDeps } from '../5-tool-loop/native-loop.js';
@@ -109,6 +109,8 @@ class ReplyGenerator {
       let marking = false;
       let lastRoundCalls = 0;
       let loadedBefore = 0;
+      // The model that answered round 1 of an auto-routed turn (see roundModel below).
+      let pinnedModel: string | undefined;
 
       const generate: ToolLoopDeps['generate'] = async (msgs, offered) => {
         round++;
@@ -144,14 +146,39 @@ class ReplyGenerator {
         if (marking) {
           promptCache = '5m';
         }
+        // An auto spec is routed once per turn. Each round is its own request, so the router
+        // could answer round 2 from another provider: the cache entry round 1 paid for is
+        // never read, and one provider's tool calls get replayed to another. Later rounds go
+        // to the model that answered round 1, with that model's own reasoning budget; the
+        // auto spec is only what to try if it fails.
+        let roundModel = turn.smartModel;
+        const roundOptions: Parameters<typeof openRouterService.generateWithTools>[5] = {
+          ...turn.generationOptions,
+          toolChoice,
+          promptCache,
+        };
+        if (pinnedModel) {
+          roundModel = pinnedModel;
+          roundOptions.fallbackModel = turn.smartModel;
+          if (turn.brownout.mode === 'normal') {
+            roundOptions.reasoning = { max_tokens: reasoningBudget() };
+          }
+        }
         const result = await openRouterService.generateWithTools(
           msgs,
           toolSet.tools(), // grows only when the model loads or calls a tool it wasn't handed
           message.userId,
           messageId,
-          turn.smartModel,
-          { ...turn.generationOptions, toolChoice, promptCache }
+          roundModel,
+          roundOptions
         );
+        if (
+          !pinnedModel &&
+          isAutoRouted(resolveModelSpec(turn.smartModel).model) &&
+          !isAutoRouted(result.model)
+        ) {
+          pinnedModel = result.model;
+        }
         if (round === 1) {
           billed.firstPrompt = result.usage.prompt_tokens;
         }
@@ -359,7 +386,7 @@ class ReplyGenerator {
         // A short reply doesn't need to think first. "none" falls back to hidden low effort
         // on reasoning-mandatory models (openrouter.ts createCompletion).
         generationOptions.reasoning = { effort: 'none' };
-      } else if (!isAutoRouted(smartModel)) {
+      } else if (!isAutoRouted(resolveModelSpec(smartModel).model)) {
         // OpenRouter adds nothing for this: the budget is carved OUT of max_tokens, and
         // wireMaxTokens adds it on top of the answer ceiling. Minimum 1024 (OpenRouter).
         generationOptions.reasoning = { max_tokens: reasoningBudget() };

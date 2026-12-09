@@ -303,6 +303,7 @@ class ContextAssembler {
           hasDiscordTranscript: !!(
             options.discordChannelHistory && options.discordChannelHistory.length > 0
           ),
+          renderedTranscript: groupTranscript,
         }
       );
 
@@ -507,6 +508,8 @@ Important:
       enableMemories?: boolean;
       enableRules?: boolean;
       hasDiscordTranscript?: boolean;
+      /** The channel transcript as rendered for this prompt (reply_context dedupes on it). */
+      renderedTranscript?: string;
     } = {}
   ): Promise<ContextSource[]> {
     if (DEBUG) {
@@ -570,7 +573,7 @@ Important:
     }
 
     // Reply context - the message being replied to (if any)
-    await addReplyContext(message, sources);
+    await addReplyContext(message, sources, featureFlags.renderedTranscript ?? '');
 
     // Ongoing per-user "vibe" profile — what Artie has learned about this speaker
     await addUserScores(message, sources);

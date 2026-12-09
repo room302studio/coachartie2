@@ -1,4 +1,4 @@
-import { ChannelType } from 'discord.js';
+import { ChannelType, MessageReferenceType, MessageType } from 'discord.js';
 import type { Message, Collection } from 'discord.js';
 import Chance from 'chance';
 import { logger } from '../../shared/logger.js';
@@ -27,48 +27,87 @@ function getSafeUsername(uname: string): string {
 const MIN_CHANNEL_HISTORY = 10; // Minimum messages to fetch
 const MAX_CHANNEL_HISTORY = 25; // Maximum messages to fetch
 
-/**
- * Fetch the message this one is replying to (if any), as reply context.
- * Blocked users are invisible — a reply to one of their messages yields null.
- */
-export async function fetchReplyContext(message: Message): Promise<{
+/** One message in the chain of replies above the incoming one. */
+export interface ReplyHop {
   messageId: string;
   author: string;
   content: string;
   timestamp: string;
   isSelf: boolean;
-} | null> {
+}
+
+/** How far up a reply chain to walk. The engine caps the text (reply_context). */
+const REPLY_CHAIN_MAX_HOPS = 5;
+/** Ceiling on the whole walk, however many fetches it took. */
+const REPLY_CHAIN_MAX_MS = 1500;
+
+/**
+ * The chain of replies this message hangs off, oldest first: the message it replies to, the
+ * one THAT replied to, and so on (EJ, 2026-12-08: someone replied "Charlie Kirk" two hops
+ * below the message that explained the joke, and Artie, shown only the one message above,
+ * called it a non-sequitur). The last entry is the direct parent. Each hop is one fetch,
+ * served from discord.js's cache when the message is recent; hops reach back past the
+ * transcript window, which is the point.
+ *
+ * The walk stops quietly at whatever it can't follow: a deleted or unreadable message, a
+ * reply into another channel, or a blocked user (invisible to Artie, so their words are not
+ * smuggled in as context and nothing above them is reached through them). What was collected
+ * below that point is still returned.
+ *
+ * Only replies are followed. A forward and a "pinned a message" notice carry a reference
+ * too, and neither is a reply: a forward's reference is not walked at all, and a hop that
+ * is not an ordinary message or a reply is the top of the chain.
+ *
+ * The whole walk gets REPLY_CHAIN_MAX_MS. discord.js waits out a rate limit instead of
+ * failing, so without a ceiling five uncached hops could hold the reply for as long as
+ * Discord says; at the ceiling the hops collected so far are what the reply gets.
+ */
+export async function fetchReplyChain(message: Message): Promise<ReplyHop[]> {
+  const chain: ReplyHop[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outOfTime = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), REPLY_CHAIN_MAX_MS);
+  });
   try {
-    // Check if this message is a reply
-    if (!message.reference?.messageId) {
-      return null;
+    let reference = message.reference;
+    while (reference?.messageId && chain.length < REPLY_CHAIN_MAX_HOPS) {
+      // Discord leaves `type` off older references; unset means a reply.
+      if ((reference.type ?? MessageReferenceType.Default) !== MessageReferenceType.Default) {
+        break;
+      }
+      if (reference.channelId && reference.channelId !== message.channelId) {
+        break;
+      }
+      const hopId = reference.messageId;
+      const hop: Message | null = await Promise.race([
+        message.channel.messages.fetch(hopId).catch((error: unknown) => {
+          logger.debug(`Reply chain for ${message.id} stops at ${hopId}:`, error);
+          return null;
+        }),
+        outOfTime,
+      ]);
+      if (!hop || isBlockedUser(hop.author.id)) {
+        break;
+      }
+      chain.unshift({
+        messageId: hop.id,
+        author: hop.author.displayName || hop.author.username,
+        // cleanContent resolves <@id> mentions to readable @names so the LLM
+        // doesn't have to guess who a numeric ID is
+        content: hop.cleanContent || hop.content,
+        timestamp: hop.createdAt.toISOString(),
+        // Replying to Artie's own message is a follow-up to him, not a pointer at a third party.
+        isSelf: hop.author.id === message.client.user?.id,
+      });
+      if (hop.type !== MessageType.Default && hop.type !== MessageType.Reply) {
+        break;
+      }
+      reference = hop.reference;
     }
-
-    // Fetch the referenced message
-    const referencedMessage = await message.channel.messages.fetch(message.reference.messageId);
-
-    // Blocked users are invisible to Artie — a reply to one of their messages
-    // gets no reply context rather than smuggling their words into the prompt.
-    if (!referencedMessage || isBlockedUser(referencedMessage.author.id)) {
-      return null;
-    }
-
-    // Return formatted reply context
-    return {
-      messageId: referencedMessage.id,
-      author: referencedMessage.author.displayName || referencedMessage.author.username,
-      // cleanContent resolves <@id> mentions to readable @names so the LLM
-      // doesn't have to guess who a numeric ID is
-      content: referencedMessage.cleanContent || referencedMessage.content,
-      timestamp: referencedMessage.createdAt.toISOString(),
-      // Replying to Artie's own message is a follow-up to him, not a pointer at a third party.
-      isSelf: referencedMessage.author.id === message.client.user?.id,
-    };
-  } catch (error) {
-    // Handle gracefully - message might be deleted, or we might lack permissions
-    logger.debug(`Could not fetch reply context for message ${message.id}:`, error);
-    return null;
+  } finally {
+    clearTimeout(timer);
   }
+  return chain;
 }
 
 /**

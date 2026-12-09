@@ -67,16 +67,95 @@ export async function addUserScores(
   }
 }
 
+/** One message of the reply chain, as the gateway sends it (channel-history.ts ReplyHop). */
+interface ReplyHop {
+  author: string;
+  content: string;
+  timestamp: string;
+  isSelf: boolean;
+}
+
+/** Ceiling on the quoted text of a whole reply chain (the direct parent included). */
+const REPLY_CHAIN_MAX_TOKENS = 1200;
+/** A hop the transcript already shows is only pointed at, with this much of its text. */
+const SEEN_HOP_EXCERPT = 80;
+
+function ago(timestamp: string, now: number): string {
+  const minutes = Math.round((now - new Date(timestamp).getTime()) / 60_000);
+  if (!Number.isFinite(minutes) || minutes < 1) {
+    return 'just now';
+  }
+  if (minutes < 60) {
+    return `${minutes} min ago`;
+  }
+  if (minutes < 48 * 60) {
+    return `${Math.round(minutes / 60)}h ago`;
+  }
+  return `${Math.round(minutes / (24 * 60))} days ago`;
+}
+
+function clipTo(text: string, max: number): string {
+  if (text.length <= max) {
+    return text;
+  }
+  return `${text.slice(0, max - 1).trimEnd()}…`;
+}
+
+/**
+ * The messages above the direct parent in the reply chain, oldest first, one line each with
+ * author and age. Nearest hops are kept in full until the chain's token ceiling; older ones
+ * past it are dropped, never cut mid-message. A hop the transcript already carries is not
+ * repeated: it gets a short excerpt so the order of the chain still reads.
+ */
+function replyChainLines(
+  earlier: ReplyHop[],
+  renderedTranscript: string,
+  budget: number,
+  now: number
+): string[] {
+  const lines: string[] = [];
+  let left = budget;
+  for (const hop of [...earlier].reverse()) {
+    let who = `@${hop.author}`;
+    if (hop.isSelf) {
+      who = 'YOU';
+    }
+    // "Already shown" means its words are in the transcript as rendered, not merely in the
+    // fetched history: the renderer keeps fewer messages than were fetched, cuts to a token
+    // ceiling and drops some of Artie's own lines, and a hop it left out must arrive whole.
+    const text = hop.content.trim();
+    let line: string;
+    if (text.length > 0 && renderedTranscript.includes(text)) {
+      line = `- ${who}, ${ago(hop.timestamp, now)} (also in the recent messages): "${clipTo(hop.content, SEEN_HOP_EXCERPT)}"`;
+    } else {
+      line = `- ${who}, ${ago(hop.timestamp, now)}: "${hop.content}"`;
+    }
+    const cost = estimateTokens(line);
+    if (cost > left) {
+      break;
+    }
+    left -= cost;
+    lines.unshift(line);
+  }
+  return lines;
+}
+
 export async function addReplyContext(
   message: IncomingMessage,
-  sources: ContextSource[]
+  sources: ContextSource[],
+  /** The channel transcript as it goes into this prompt ('' when there is none). */
+  renderedTranscript = '',
+  now: number = Date.now()
 ): Promise<void> {
   const ctx = message.context;
   if (!ctx || !ctx.replyContext) {
     return;
   }
 
-  const reply = ctx.replyContext;
+  const reply = {
+    ...ctx.replyContext,
+    content: clipTo(String(ctx.replyContext.content ?? ''), REPLY_CHAIN_MAX_TOKENS * 4),
+  };
   // The person in <user_message> is pointing AT this earlier message — it's context they're
   // referencing, NOT the person to answer. Framing it as "Replying to @X" made Artie answer
   // @X (the previous speaker) instead of whoever actually just messaged him.
@@ -87,6 +166,25 @@ export async function addReplyContext(
     content = `💬 This is a follow-up to something YOU said earlier: "${reply.content}". Answer them directly, talking to them as "you". Don't restate or describe their question.`;
   } else {
     content = `💬 The person messaging you (see <user_message>) is referencing an earlier message from @${reply.author}: "${reply.content}". Treat that quoted message as CONTEXT only — respond to the person who just messaged you, not to @${reply.author}.`;
+  }
+
+  // The chain above that message (EJ, 2026-12-08: "Charlie Kirk", replied two hops below the
+  // message that explained the bit, read as a non-sequitur). The gateway sends the whole
+  // chain oldest first, its last entry being the message quoted above.
+  let earlier: ReplyHop[] = [];
+  if (Array.isArray(ctx.replyChain)) {
+    earlier = ctx.replyChain.slice(0, -1);
+  }
+  const chain = replyChainLines(
+    earlier,
+    renderedTranscript,
+    REPLY_CHAIN_MAX_TOKENS - estimateTokens(reply.content),
+    now
+  );
+  // The banter line rides only with a chain: a lone reply ("no, wrong") is not a bit.
+  if (chain.length > 0) {
+    content += `\nThat message is itself part of a chain of replies. What led up to it, oldest first (each one replied to the one above it):\n${chain.join('\n')}`;
+    content += `\nA terse reply into a chain is usually continuing that chain's bit: answer in its spirit, and don't ask what they meant unless it is genuinely ambiguous.`;
   }
 
   sources.push({

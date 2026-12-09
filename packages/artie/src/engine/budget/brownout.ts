@@ -274,7 +274,9 @@ interface BrownoutRoute {
  * swaps; the $3/day mute ends the day instead.
  *
  * The critical model must be a concrete, tool-capable model (BROWNOUT_CRITICAL_MODEL, default
- * Sonnet): the native tool loop can't use openrouter/auto. History: until 11-17 this sent the
+ * Sonnet): the native tool loop takes openrouter/auto only with a named, tool-capable model
+ * list (openrouter.ts toolModelsToTry), and a low-credit reply should not be a router's pick
+ * anyway. History: until 11-17 this sent the
  * final third of either tank to openrouter/auto, which the tool loop silently pinned to the
  * first tool-capable OPENROUTER_MODELS entry (Haiku in prod), so lean meant Haiku and nobody
  * had chosen that.

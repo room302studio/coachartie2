@@ -5,6 +5,7 @@ import { assertGenerationAllowed } from '../../shared/kill-switch.js';
 import { assertGuildBudget } from '../../shared/guild-budget.js';
 import {
   resolveModelSpec,
+  parseAutoSpec,
   isAutoRouted,
   autoReasoningFor,
   openRouterUser,
@@ -30,6 +31,7 @@ import { getErrorMessage } from '../../shared/errors.js';
 import { UsageLedger, TokenUsage } from '../budget/usage-ledger.js';
 import {
   applyCacheControl,
+  cacheModelAmong,
   prefixTokenEstimate,
   readCacheUsage,
   wireContentLength,
@@ -146,13 +148,19 @@ interface GenerateOptions {
    * minutes. Unset: the default (prompt-cache.ts, PROMPT_CACHE_TTL).
    */
   promptCache?: 'skip' | '5m';
+  /**
+   * Tool turns only: the model spec to try right after the requested model, ahead of the
+   * OPENROUTER_MODELS ladder (generate-reply.ts pins a loop's later rounds to the model that
+   * answered round 1 and names the auto spec here).
+   */
+  fallbackModel?: string;
 }
 
 /** One generate turn's result. `toolCalls` is always [] unless the turn offered tools. */
 interface GenerateTurnResult {
   content: string;
   toolCalls: ToolCall[];
-  /** The model the request went to (after any tool-capable pin). */
+  /** The model that answered: what OpenRouter served (auto resolves there), else the request. */
   model: string;
   /** What the provider counted for this call. */
   usage: TokenUsage;
@@ -590,7 +598,8 @@ class OpenRouterService {
    * One NATIVE tool turn (wave 8): the same request path as generateFromMessageChain — kill
    * switch, guild/daily budget, credit short-circuit, usage ledger, affordability retry, the
    * reasoning-mandatory retry, the model fallback ladder — plus `tools` and `tool_choice`.
-   * Non-streaming by design. The model is pinned to a tool-capable one (toolModelsToTry).
+   * Non-streaming by design. The model is a tool-capable one, or an auto spec whose named
+   * models all are (toolModelsToTry).
    *
    * `toolChoice: 'none'` keeps the tool list on the wire (Anthropic rejects tool_use/
    * tool_result history without tool definitions, and an identical list keeps the cached
@@ -613,17 +622,37 @@ class OpenRouterService {
   /**
    * The models a tool turn may use, in order.
    *
-   * openrouter/auto can route to a model with no tool support, so a tool turn never goes
-   * there; neither does a model the catalog says lacks `tools` in supported_parameters. Those
-   * get replaced by the first tool-capable OPENROUTER_MODELS entry (logged). A concrete model
-   * the catalog has no data on (catalog fetch failed, or a new id) is trusted rather than
-   * blocked: failing closed would silence Artie whenever openrouter.ai/models is down.
-   * Brownout's final-third route is openrouter/auto, so its downgrade lands here too and stays
-   * inside the tool-capable set; brownout's max_tokens cap and brevity note still apply.
+   * An open openrouter/auto can route to a model with no tool support, so a tool turn never
+   * goes there; neither does a model the catalog says lacks `tools` in supported_parameters.
+   * Those get replaced by the first tool-capable OPENROUTER_MODELS entry (logged). A concrete
+   * model the catalog has no data on (catalog fetch failed, or a new id) is trusted rather
+   * than blocked: failing closed would silence Artie whenever openrouter.ai/models is down.
+   *
+   * The one auto spec a tool turn does take (EJ, 2026-12-08: let the router pick per reply
+   * among frontier models) is `auto:<tier>:<allowed>` with every allowed model named exactly:
+   * then the router can only land on models we checked. A listed model the catalog says lacks
+   * tools is dropped from the list (logged); a wildcard or an empty list is the open case
+   * above. The entry stays a spec string, so the request goes to openrouter/auto with the
+   * router plugin.
    */
-  async toolModelsToTry(requested: string | undefined): Promise<string[]> {
+  async toolModelsToTry(requested: string | undefined, thenSpec?: string): Promise<string[]> {
     const verdict = async (spec: string): Promise<{ model: string; ok: boolean; why: string }> => {
       const model = resolveModelSpec(spec).model;
+      const auto = parseAutoSpec(spec);
+      if (auto && auto.allowed.length > 0 && !auto.allowed.some((m) => m.includes('*'))) {
+        const kept: string[] = [];
+        for (const allowed of auto.allowed) {
+          if ((await openRouterModelsService.supportsTools(allowed)) === false) {
+            logger.warn(`🔧 Tool turn: ${allowed} lacks tools, dropped from ${spec}`);
+          } else {
+            kept.push(allowed);
+          }
+        }
+        if (kept.length === 0) {
+          return { model, ok: false, why: 'auto-routed with no tool-capable model in its list' };
+        }
+        return { model: `auto:${auto.tier}:${kept.join(',')}`, ok: true, why: 'auto-routed, tool-capable list' };
+      }
       if (isAutoRouted(model)) return { model, ok: false, why: 'auto-routed' };
       const tools = await openRouterModelsService.supportsTools(model);
       if (tools === false) {
@@ -646,7 +675,16 @@ class OpenRouterService {
 
     if (requested && requested.trim()) {
       const v = await verdict(requested);
-      if (v.ok) return [v.model, ...capable.filter((m) => m !== v.model)];
+      if (v.ok) {
+        const ladder = [v.model];
+        // A later round of a tool loop is pinned to the model that answered round 1; the
+        // spec that picked it is the first thing to try if that model fails.
+        if (thenSpec && thenSpec.trim()) {
+          const then = await verdict(thenSpec);
+          if (then.ok && then.model !== v.model) ladder.push(then.model);
+        }
+        return [...ladder, ...capable.filter((m) => !ladder.includes(m))];
+      }
       if (capable.length > 0) {
         logger.warn(`🔧 Tool turn: ${requested} is ${v.why} → pinned to ${capable[0]}`);
         return capable;
@@ -738,7 +776,7 @@ class OpenRouterService {
     // model first when it can take tools, otherwise the pin, then the other capable models.
     let toolModels: string[] | undefined;
     if (toolSpec) {
-      toolModels = await this.toolModelsToTry(effectiveModel);
+      toolModels = await this.toolModelsToTry(effectiveModel, options?.fallbackModel);
     } else {
       toolModels = undefined;
     }
@@ -787,12 +825,22 @@ class OpenRouterService {
       const resolved = resolveModelSpec(modelSpec);
       const model = resolved.model;
       // The auto-router plugin belongs to openrouter/auto. A tool turn pinned off auto (the
-      // brownout route) must not carry it to the concrete model it was pinned to.
+      // brownout route) must not carry it to the concrete model it was pinned to. A tool turn
+      // that does go to auto got there on a list toolModelsToTry checked, so it carries that
+      // spec's own plugin and never a caller's wider one.
       let plugins: unknown[] | undefined;
       if (toolSpec && !isAutoRouted(model)) {
         plugins = undefined;
+      } else if (toolSpec) {
+        plugins = resolved.plugins;
       } else {
         plugins = options?.plugins ?? resolved.plugins;
+      }
+      // Caching is decided against a model the request can land on: the model itself, or for
+      // an auto spec with named Anthropic models, the strictest of those (cacheModelAmong).
+      let cacheModel = model;
+      if (isAutoRouted(model)) {
+        cacheModel = cacheModelAmong(parseAutoSpec(modelSpec)?.allowed ?? []) ?? model;
       }
       let attemptUsage: { billed: string; usage: TokenUsage; cost: number } | undefined;
 
@@ -862,7 +910,7 @@ class OpenRouterService {
         if (options?.promptCache === 'skip') {
           cache = { messages, applied: false, reason: 'no reuse expected', prefixTokens: 0 };
         } else {
-          cache = applyCacheControl(messages, model, toolTokens, cacheTtlChoice);
+          cache = applyCacheControl(messages, cacheModel, toolTokens, cacheTtlChoice);
         }
         let toolsLabel: string;
         if (sendTools) {
@@ -1005,7 +1053,7 @@ class OpenRouterService {
         const cacheUsage = readCacheUsage(completion.usage);
         // read AND write, because read=0 alone can't tell "just warmed it" from "broken".
         logger.info(
-          `🗄️ Cache usage: read ${cacheUsage.read}, write ${cacheUsage.write} of ${usage.prompt_tokens} prompt tokens (${model})`
+          `🗄️ Cache usage: read ${cacheUsage.read}, write ${cacheUsage.write} of ${usage.prompt_tokens} prompt tokens (${billedModel})`
         );
 
         // Check for credit/billing info in OpenRouter response
@@ -1085,7 +1133,7 @@ class OpenRouterService {
         // Context Alchemy: Update trace with model and cost info
         if (traceId) {
           await traceManager.updateTrace(traceId, {
-            modelUsed: model,
+            modelUsed: billedModel,
             modelTier: this.getModelTier(model),
             responseTokens: usage.completion_tokens,
             estimatedCost,
@@ -1094,11 +1142,15 @@ class OpenRouterService {
           });
         }
 
+        let routedNote = '';
+        if (isAutoRouted(model)) {
+          routedNote = ' (auto-routed)';
+        }
         logger.info(
-          `✅ Generated response for user ${userId} using ${model} (${usage.total_tokens} tokens, $${estimatedCost.toFixed(4)})`
+          `✅ Generated response for user ${userId} using ${billedModel}${routedNote} (${usage.total_tokens} tokens, $${estimatedCost.toFixed(4)})`
         );
         logger.info(`🔄 Rotated to next model: ${this.getCurrentModel()}`);
-        return { content: response, toolCalls, model, usage };
+        return { content: response, toolCalls, model: billedModel, usage };
       } catch (error: unknown) {
         const errorMessage = getErrorMessage(error);
         const errorStatus = (error as { status?: number }).status;
@@ -1586,7 +1638,7 @@ class OpenRouterService {
         // Context Alchemy: Update trace with model and cost info
         if (traceId) {
           await traceManager.updateTrace(traceId, {
-            modelUsed: model,
+            modelUsed: billedModel,
             modelTier: this.getModelTier(model),
             responseTokens: usage.completion_tokens,
             estimatedCost,
@@ -1596,7 +1648,7 @@ class OpenRouterService {
         }
 
         logger.info(
-          `✅ Streaming completed for user ${userId} using ${model} (${usage.total_tokens} tokens, $${estimatedCost.toFixed(4)})`
+          `✅ Streaming completed for user ${userId} using ${billedModel} (${usage.total_tokens} tokens, $${estimatedCost.toFixed(4)})`
         );
         logger.info(`🔄 Rotated to next model: ${this.getCurrentModel()}`);
         if (finishReason === 'length') {
