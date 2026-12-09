@@ -15,11 +15,15 @@
  *    tools. The scribe's voice-chat proposals keep their Create/Skip cards: they are not a
  *    typed turn, so nothing here applies to them.
  *
- * "Typed" is a context object the live turn's tool path marked (markTypedTurn, called only in
- * run-with-retry.ts). It is object identity, so a job, the scribe, an approval replay or the
- * local HTTP route cannot produce one by sending ids.
+ * "Typed" means the gateway saw one person's own addressed Discord message and said so
+ * (`typedMessage` in the turn's context, set only in gateway/1-receive/on-message.ts). The
+ * tool path turns that into a mark on the context object (markTypedTurn, called only in
+ * run-with-retry.ts), so a job, the scribe or an approval replay cannot have one. The local
+ * HTTP /chat route cannot either: it forces `source: 'api'` (engine/1-intake/turns.ts), and a
+ * turn is typed only when its source is the gateway's. A button, select or modal click, a
+ * proactive answer, a reminder and a regenerate reaction are turns too, and are not typed.
  *
- * To revert to cards everywhere: make fileDirectly return false.
+ * To revert to cards everywhere: make fileDirectly return null.
  */
 import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
@@ -37,6 +41,7 @@ const DIRECT_ACTIONS: readonly string[] = ['create_issue', 'add_comment'];
 const SUBWAY_BUILDER_REPOS: readonly string[] = [SB2_REPO, SB_REPO];
 const MAX_PER_PERSON_PER_DAY = 5;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const SAME_CALL_MS = 10 * 60 * 1000;
 
 interface Place {
   guildId?: string;
@@ -71,45 +76,27 @@ export function inSubwayBuilderPlace(context: Place | undefined): boolean {
 }
 
 /**
- * The whole policy. `repo` is the canonical repo of the call (after github `prepare`), and
- * `tainted` is whether this turn had read outside content before asking for the write.
+ * A yes from fileDirectly. It holds what must be given back exactly once when the call ends,
+ * however it ends (releaseDirectFiling): the in-flight key, and for someone other than EJ one
+ * of their five slots for the day.
  */
-export function fileDirectly(
-  context: TrustedContextIds | undefined,
-  action: string,
-  repo: unknown,
-  tainted: boolean
-): boolean {
-  if (!context || !typedTurns.has(context) || !context.userId) return false;
-  if (!DIRECT_ACTIONS.includes(action) || typeof repo !== 'string' || !repo) return false;
-  const place = placeRepo(context);
-  if (isOwner(context.userId)) {
-    return !tainted || repo === place;
-  }
-  if (place === null || !SUBWAY_BUILDER_REPOS.includes(place) || repo !== place) return false;
-  // A round's tool calls run at once, so a yes holds a slot until the write is recorded
-  // (afterDirectFiling) or fails (releaseDirectFiling); a slot nobody released lapses.
-  const now = Date.now();
-  const held = (reserved.get(context.userId) ?? []).filter((at) => now - at < RESERVATION_MS);
-  const today = filedSince(CHAT_SOURCE, now - DAY_MS, context.userId);
-  if (today.length + held.length >= MAX_PER_PERSON_PER_DAY) {
-    reserved.set(context.userId, held);
-    return false;
-  }
-  reserved.set(context.userId, [...held, now]);
-  return true;
+export interface DirectFiling {
+  userId: string;
+  tainted: boolean;
+  /** user + repo + action + issue + title: the identity of "the same call". */
+  key: string;
+  /** What is recorded as the title: an issue's title, or the start of a comment. */
+  title: string;
+  holdsSlot: boolean;
+  released: boolean;
+  /** Set when this exact call was already filed, or is being filed right now: the answer. */
+  sameCall: string | null;
 }
 
-const RESERVATION_MS = 2 * 60 * 1000;
-const reserved = new Map<string, number[]>();
-
-/** Give back the slot a yes from fileDirectly held. */
-export function releaseDirectFiling(context: TrustedContextIds): void {
-  const held = reserved.get(context.userId ?? '');
-  if (held && held.length > 0) held.shift();
-}
-
-const SAME_CALL_MS = 10 * 60 * 1000;
+/** Calls being filed right now, by key. A round's tool calls run at once. */
+const inFlight = new Set<string>();
+/** Slots held by calls being filed right now, per person. */
+const slotsHeld = new Map<string, number>();
 
 function filedTitle(action: string, params: Record<string, unknown>): string {
   if (action === 'create_issue') return String(params.title ?? '');
@@ -117,48 +104,115 @@ function filedTitle(action: string, params: Record<string, unknown>): string {
 }
 
 /**
- * The same call, already filed by this person in the last ten minutes: a model that asks twice
- * gets the first one's link back, not a second issue. (An approval card absorbed a re-ask by
- * reusing its pending row; a direct filing has no row.) Null when this is new.
+ * The whole policy. `params` are the canonical params of the call (after github `prepare`),
+ * and `tainted` is whether this turn had read outside content before asking for the write.
+ * Null means the gate applies as before. Everything here is synchronous, so two calls of one
+ * round cannot both pass the same check; a non-null answer must go to releaseDirectFiling.
  */
-export function alreadyFiled(
-  context: TrustedContextIds,
+export function fileDirectly(
+  context: TrustedContextIds | undefined,
   action: string,
-  params: Record<string, unknown>
-): string | null {
+  params: Record<string, unknown> | undefined,
+  tainted: boolean
+): DirectFiling | null {
+  const repo = params?.repo;
+  if (!context || !typedTurns.has(context) || !context.userId || !params) return null;
+  if (!DIRECT_ACTIONS.includes(action) || typeof repo !== 'string' || !repo) return null;
+  const userId: string = context.userId;
+  const place = placeRepo(context);
+  const owner = isOwner(userId);
+  if (owner && tainted && repo !== place) return null;
+  if (!owner && (place === null || !SUBWAY_BUILDER_REPOS.includes(place) || repo !== place)) return null;
+
   const title = filedTitle(action, params);
-  const match = filedSince(CHAT_SOURCE, Date.now() - SAME_CALL_MS, context.userId).find(
+  const key = JSON.stringify([userId, repo, action, params.issueNumber ?? null, title]);
+  const filing: DirectFiling = { userId, tainted, key, title, holdsSlot: false, released: false, sameCall: null };
+
+  // The same call again (a model that asks twice): the first one's link, never a second
+  // issue. An approval card absorbed a re-ask by reusing its pending row; this is that.
+  if (inFlight.has(key)) {
+    filing.released = true;
+    filing.sameCall = JSON.stringify({
+      success: true,
+      note: 'This same call is already being filed right now; not filed again.',
+    });
+    return filing;
+  }
+  const now = Date.now();
+  const before = filedSince(CHAT_SOURCE, now - SAME_CALL_MS, userId).find(
     (row) =>
-      row.repo === params.repo &&
+      row.repo === repo &&
       row.title === title &&
       (action === 'create_issue') === (row.kind === 'create') &&
       (action === 'create_issue' || row.issue_number === params.issueNumber)
   );
-  if (!match) return null;
-  return JSON.stringify({
-    success: true,
-    data: { issueNumber: match.issue_number, issueUrl: match.issue_url },
-    note: 'Already filed a moment ago by this same call; not filed again. Give the link in your reply.',
-  });
+  if (before) {
+    filing.released = true;
+    filing.sameCall = JSON.stringify({
+      success: true,
+      data: { issueNumber: before.issue_number, issueUrl: before.issue_url },
+      note: 'Already filed a moment ago by this same call; not filed again. Give the link in your reply.',
+    });
+    return filing;
+  }
+
+  if (!owner) {
+    const held = slotsHeld.get(userId) ?? 0;
+    const today = filedSince(CHAT_SOURCE, now - DAY_MS, userId).length;
+    if (today + held >= MAX_PER_PERSON_PER_DAY) return null;
+    slotsHeld.set(userId, held + 1);
+    filing.holdsSlot = true;
+  }
+  inFlight.add(key);
+  return filing;
 }
 
-const labelSeen = new Set<string>();
+/** Give back what a yes from fileDirectly held. Safe to call more than once. */
+export function releaseDirectFiling(filing: DirectFiling): void {
+  if (filing.released) return;
+  filing.released = true;
+  inFlight.delete(filing.key);
+  if (filing.holdsSlot) {
+    slotsHeld.set(filing.userId, Math.max(0, (slotsHeld.get(filing.userId) ?? 1) - 1));
+  }
+}
+
+interface RepoLabels {
+  at: number;
+  names: string[];
+}
+const LABELS_FRESH_MS = 10 * 60 * 1000;
+const repoLabels = new Map<string, RepoLabels>();
+
+/** The repo's label names (first 100), remembered for ten minutes. Throws when GitHub will not say. */
+async function labelNames(repo: string): Promise<string[]> {
+  const known = repoLabels.get(repo);
+  if (known && Date.now() - known.at < LABELS_FRESH_MS) return known.names;
+  // Loaded here, not at the top: dev/github.ts imports this file for placeRepo.
+  const { githubApi } = await import('./dev/github.js');
+  const response = await githubApi('GET', `/repos/${repo}/labels?per_page=100`);
+  if (!response.ok) {
+    throw new Error(`Could not read the labels of ${repo}: GitHub ${response.status}`);
+  }
+  const names = ((await response.json()) as Array<{ name: string }>).map((l) => l.name);
+  repoLabels.set(repo, { at: Date.now(), names });
+  return names;
+}
 
 /** Make sure the repo has the `artie-filed` label. Throws when GitHub will not say. */
-export async function ensureAutoFiledLabel(repo: string): Promise<void> {
-  if (labelSeen.has(repo)) return;
-  // Loaded here, not at the top: dev/github.ts imports this file for placeRepo.
+async function ensureAutoFiledLabel(repo: string, existing: string[]): Promise<void> {
+  if (existing.includes(AUTO_FILED_LABEL)) return;
   const { githubApi } = await import('./dev/github.js');
   const made = await githubApi('POST', `/repos/${repo}/labels`, {
     name: AUTO_FILED_LABEL,
     color: 'ededed',
     description: 'Filed automatically by Coach Artie from Discord; not triaged by a person',
   });
-  // 422: it already exists.
+  // 422: it already exists (past the first 100).
   if (!made.ok && made.status !== 422) {
     throw new Error(`Could not create the ${AUTO_FILED_LABEL} label in ${repo}: GitHub ${made.status}`);
   }
-  labelSeen.add(repo);
+  existing.push(AUTO_FILED_LABEL);
 }
 
 /** "@" followed by a zero-width space, as plainForGitHub writes it. */
@@ -169,27 +223,37 @@ function breakMentions(text: string): string {
 }
 
 /**
- * What a direct filing for someone other than EJ is allowed to send: the same guardrails as
- * the nightly sweep. Mentions are broken everywhere (an @name in an issue notifies that GitHub
- * user), quoted lines are plain characters, the issue carries `artie-filed`, and the footer
- * says nobody reviewed it. The canonical call (#108) has no assignees or milestone to send.
+ * What a direct filing sends.
+ *
+ * For someone other than EJ, the same guardrails as the nightly sweep: mentions are broken
+ * everywhere (an @name in an issue notifies that GitHub user), quoted lines are plain
+ * characters, the only labels kept are ones the repo already has (a new label is a write
+ * nobody asked EJ about) plus `artie-filed`, and the footer says nobody reviewed it. The
+ * canonical call (#108) has no assignees or milestone to send.
+ *
  * EJ's own filings are sent as he asked for them, with a footer that says he asked (he did not
  * read the text first, so "approved by EJ", the footer of a tapped card, would not be true).
+ * When his turn had read outside content, mentions are broken too: that text may have shaped
+ * the body.
  */
 export async function prepareDirectFiling(
-  context: TrustedContextIds,
+  filing: DirectFiling,
   action: string,
   params: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
   const { ARTIE_WRITE_MARKER } = await import('./dev/github.js');
   const out = { ...params };
-  if (isOwner(context.userId ?? '')) {
-    const asked = String(params.body ?? '').replaceAll(ARTIE_WRITE_MARKER, '').trimEnd();
-    out.body = `${asked}\n\n---\n<sub>Posted by Coach Artie (Room 302's Discord bot) at EJ's request.</sub>\n${ARTIE_WRITE_MARKER}`;
+  const asked = String(params.body ?? '').replaceAll(ARTIE_WRITE_MARKER, '');
+  if (isOwner(filing.userId)) {
+    let body = asked.trimEnd();
+    if (filing.tainted) {
+      body = breakMentions(body);
+      if (action === 'create_issue') out.title = breakMentions(String(params.title ?? ''));
+    }
+    out.body = `${body}\n\n---\n<sub>Posted by Coach Artie (Room 302's Discord bot) at EJ's request.</sub>\n${ARTIE_WRITE_MARKER}`;
     return out;
   }
-  const body = String(params.body ?? '')
-    .replaceAll(ARTIE_WRITE_MARKER, '')
+  const body = asked
     .split('\n')
     .map((line) => {
       const quoted = /^(\s*>+\s?)(.*)$/.exec(line);
@@ -202,11 +266,14 @@ export async function prepareDirectFiling(
     `not reviewed by a person. If this is noise, close it.</sub>\n${ARTIE_WRITE_MARKER}`;
   if (action === 'create_issue') {
     out.title = breakMentions(String(params.title ?? ''));
+    const existing = await labelNames(String(params.repo));
     const labels: string[] = [];
-    if (Array.isArray(params.labels)) labels.push(...params.labels.map(String));
-    if (!labels.includes(AUTO_FILED_LABEL)) labels.push(AUTO_FILED_LABEL);
+    if (Array.isArray(params.labels)) {
+      labels.push(...params.labels.map(String).filter((l) => l !== AUTO_FILED_LABEL && existing.includes(l)));
+    }
+    await ensureAutoFiledLabel(String(params.repo), existing);
+    labels.push(AUTO_FILED_LABEL);
     out.labels = labels;
-    await ensureAutoFiledLabel(String(params.repo));
   }
   return out;
 }
@@ -217,13 +284,12 @@ export async function prepareDirectFiling(
  * the channel the request came from. Returns what the model is told.
  */
 export async function afterDirectFiling(
+  filing: DirectFiling,
   context: TrustedContextIds,
   action: string,
-  params: Record<string, unknown>,
+  repo: string,
   result: string
 ): Promise<string> {
-  releaseDirectFiling(context);
-  const repo = String(params.repo);
   let data: Record<string, unknown> | undefined;
   try {
     data = (JSON.parse(result) as { data?: Record<string, unknown> }).data;
@@ -240,21 +306,20 @@ export async function afterDirectFiling(
   if (!data || typeof url !== 'string' || !Number.isInteger(number) || number <= 0) {
     return result;
   }
-  const title = filedTitle(action, params);
   const filedId = recordFiled({
     repo,
     issue_number: number,
     issue_url: url,
-    title,
+    title: filing.title,
     kind,
     source: CHAT_SOURCE,
     thread_id: null,
-    user_id: context.userId ?? null,
+    user_id: filing.userId,
   });
   if (kind === 'create' && context.channelId) {
     try {
       await gateway.sendChannelMessage(context.channelId, {
-        content: `Filed ${repo.split('/')[1]}#${number}: ${plainForGitHub(title).slice(0, 150)}\n<${url}>`,
+        content: `Filed ${repo.split('/')[1]}#${number}: ${plainForGitHub(filing.title).slice(0, 150)}\n<${url}>`,
         components: [filedCloseRow(filedId)],
       });
     } catch (error) {

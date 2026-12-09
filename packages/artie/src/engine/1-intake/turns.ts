@@ -62,9 +62,23 @@ export interface ChatResponse {
   endTime?: string;
 }
 
+/**
+ * What POST /chat hands to submitTurn. The source is always 'api', whatever the body says: a
+ * turn whose source is the gateway's can file a GitHub issue under its userId with no approval
+ * card (capabilities/issue-filing.ts), and anything on this machine can reach this route. The
+ * gateway does not come through here; it calls submitTurn in-process (engine/api.ts).
+ */
+export function httpChatBody(body: unknown): Record<string, unknown> {
+  if (!body || typeof body !== 'object') return { source: 'api' };
+  return { ...(body as Record<string, unknown>), source: 'api' };
+}
+
 // POST /chat - Process message and return AI response immediately (or wait with ?wait=true)
 router.post('/', rateLimiter(50, 60000), async (req: Request, res: Response) =>
-  sendResult(res, await submitTurn(req.body, { wait: req.query.wait === 'true', deps: engineDeps(req) }))
+  sendResult(
+    res,
+    await submitTurn(httpChatBody(req.body), { wait: req.query.wait === 'true', deps: engineDeps(req) })
+  )
 );
 
 // GET /chat/health - Simple health check for chat endpoint

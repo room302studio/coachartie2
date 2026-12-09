@@ -50,14 +50,18 @@ export const TAINTING_CAPABILITIES = new Set([
 // didn't exist (read/list instead of read_file/list_directory), and hermes was missing.
 
 /**
- * A person's own typed Discord message ('message' in-process, 'discord' from the queue), not a
- * reminder firing under their id ('capabilities'), the local chat route ('api'), a reddit
- * mention, or a reaction that re-runs somebody's earlier message. Only such a turn may file an
- * issue without a card (capabilities/issue-filing.ts).
+ * One person's own addressed Discord message. Two things must both hold:
+ *  - the gateway said so: `typedMessage` in the turn's context, which only
+ *    gateway/1-receive/on-message.ts sets (never a button, select or modal click, whose label
+ *    a model wrote; never a proactive answer; never a regenerate reaction);
+ *  - the turn came from the gateway: the HTTP /chat route forces source 'api'
+ *    (1-intake/turns.ts), so a local caller cannot send the flag with someone's id. A reminder
+ *    ('capabilities') and a reddit mention fail here too.
+ * Only such a turn may file an issue without a card (capabilities/issue-filing.ts).
  */
 function isTypedTurn(context: OrchestrationContext): boolean {
-  const live = context.source === 'message' || context.source === 'discord';
-  return live && context.discord_context?.isRegenerateRequest !== true;
+  const fromGateway = context.source === 'message' || context.source === 'discord';
+  return fromGateway && context.discord_context?.typedMessage === true;
 }
 
 /**

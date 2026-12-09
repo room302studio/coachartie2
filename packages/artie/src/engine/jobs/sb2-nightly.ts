@@ -352,16 +352,31 @@ interface SearchIssue {
   pull_request?: unknown;
 }
 
+/**
+ * GitHub's search API allows 30 requests a minute, and each new thread costs one (two after a
+ * crash). Searches are spaced so a backlog of any size finishes in one night instead of
+ * failing from the 31st thread on.
+ */
+const SEARCH_PAUSE_MS = 2100;
+let searchGapMs = SEARCH_PAUSE_MS;
+let nextSearchAt = 0;
+
+async function searchIssues(path: string, what: string): Promise<{ items?: SearchIssue[] }> {
+  const wait = nextSearchAt - Date.now();
+  nextSearchAt = Math.max(Date.now(), nextSearchAt) + searchGapMs;
+  if (wait > 0) {
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+  return githubJson<{ items?: SearchIssue[] }>(path, what);
+}
+
 /** Open issues, and closed ones touched in the last 30 days, whose titles share words with this one. */
 async function similarIssues(title: string, now: number): Promise<Candidate[]> {
   const terms = titleTerms(title);
   if (terms.length === 0) return [];
   const words = [...terms].sort((a, b) => b.length - a.length).slice(0, 6);
   const q = `repo:${SB2_REPO} is:issue ${words.join(' OR ')} in:title`;
-  const data = await githubJson<{ items?: SearchIssue[] }>(
-    `/search/issues?q=${encodeURIComponent(q)}&per_page=50`,
-    'Searching for similar issues'
-  );
+  const data = await searchIssues(`/search/issues?q=${encodeURIComponent(q)}&per_page=50`, 'Searching for similar issues');
   return (data.items ?? [])
     .filter((i) => !i.pull_request)
     .filter((i) => i.state === 'open' || now - Date.parse(i.updated_at) < RECENTLY_CLOSED_MS)
@@ -375,10 +390,7 @@ async function similarIssues(title: string, now: number): Promise<Candidate[]> {
 /** An issue whose body or comments already carry this thread's link (a write whose row was lost). */
 async function issueLinkedToThread(threadId: string): Promise<Candidate | null> {
   const q = `repo:${SB2_REPO} is:issue ${threadId} in:body,comments`;
-  const data = await githubJson<{ items?: SearchIssue[] }>(
-    `/search/issues?q=${encodeURIComponent(q)}&per_page=5`,
-    'Checking for an earlier write'
-  );
+  const data = await searchIssues(`/search/issues?q=${encodeURIComponent(q)}&per_page=5`, 'Checking for an earlier write');
   const hit = (data.items ?? []).find((i) => !i.pull_request);
   if (!hit) return null;
   return { number: hit.number, title: hit.title, state: hit.state, url: hit.html_url };
@@ -522,8 +534,28 @@ async function fileItem(item: PlanItem, context: CapabilityContext, now: number)
       last_message_id: before?.last_message_id ?? null,
       replied: 0,
     });
+  } else if (before) {
+    // A follow-up's intent is the thread's own row: its messages are marked seen before the
+    // comment is written, so a crash between the two cannot repost the comment every night.
+    saveThread({ ...before, last_message_id: item.lastMessageId });
   }
 
+  try {
+    return await writeItem(item, context, now, before);
+  } catch (error) {
+    // GitHub said no (as opposed to the process dying): the messages are unseen again, and
+    // tomorrow's run retries them.
+    if (item.followUp && before) saveThread(before);
+    throw error;
+  }
+}
+
+async function writeItem(
+  item: PlanItem,
+  context: CapabilityContext,
+  now: number,
+  before: ThreadRow | undefined
+): Promise<FiledRow> {
   let result: string;
   if (item.kind === 'create') {
     // No assignees, no milestone: the call has no such fields, and the canonical create_issue
@@ -597,16 +629,22 @@ let running = false;
  * things get filed twice. `dry` plans (it does call the model) and writes nothing anywhere.
  */
 export async function runSb2Nightly(
-  opts: { dry?: boolean; now?: number; pauseMs?: number } = {}
+  opts: { dry?: boolean; now?: number; pauseMs?: number; searchPauseMs?: number } = {}
 ): Promise<SweepResult> {
   const dry = opts.dry === true;
   const now = opts.now ?? Date.now();
   const result: SweepResult = { skipped: null, dry, plan: [], created: [], commented: [], rolledOver: [], errors: [] };
-  if (running) {
-    result.skipped = 'a sweep is already running';
-    return result;
+  // The lock is for runs that write. A dry run writes nothing, so it neither takes the lock
+  // (it would make the 03:30 run skip) nor waits on it.
+  if (!dry) {
+    if (running) {
+      result.skipped = 'a sweep is already running';
+      logger.warn('🌙 SB2 sweep skipped: another run that writes is still going');
+      return result;
+    }
+    running = true;
   }
-  running = true;
+  searchGapMs = opts.searchPauseMs ?? SEARCH_PAUSE_MS;
   try {
     // Preflight: both ends reachable, or nothing is touched tonight.
     let listed: ListedThread[];
@@ -704,7 +742,7 @@ export async function runSb2Nightly(
     logger.error('🌙 SB2 sweep failed:', error);
     return result;
   } finally {
-    running = false;
+    if (!dry) running = false;
   }
 }
 

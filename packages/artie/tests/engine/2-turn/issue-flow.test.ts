@@ -43,6 +43,7 @@ vi.mock('../../../src/gateway/api.js', async (original) => ({
 import { turnRunner } from '../../../src/engine/2-turn/run-turn.js';
 import { capabilityRegistry } from '../../../src/engine/capabilities/registry.js';
 import { executeNativeToolCall } from '../../../src/engine/5-tool-loop/execute-tool-call.js';
+import { httpChatBody } from '../../../src/engine/1-intake/turns.js';
 import { APPROVAL_CARD_NOTE } from '../../../src/engine/capabilities/approval-ping.js';
 import { approveFromCard } from '../../../src/engine/capabilities/ops/approvals.js';
 import { approvalCard, approvalCardText } from '../../../src/shared/approval-buttons.js';
@@ -164,6 +165,8 @@ function fakeGitHub() {
         };
       } else if (url.endsWith('/comments') && init?.method === 'POST') {
         body = { id: 1, html_url: `${url.replace('api.github.com/repos', 'github.com').replace('/comments', '')}#issuecomment-1` };
+      } else if (url.includes('/labels?')) {
+        body = [{ name: 'research' }, { name: 'bug' }];
       } else if (url.includes('/search/')) {
         body = { total_count: 0, items: [] };
       } else if (/\/issues\/\d+$/.test(url)) {
@@ -198,7 +201,8 @@ function ask(userId: string) {
     userId,
     message: ASK,
     respondTo: { type: 'api' as const },
-    context: { platform: 'discord', guildId: SB2_GUILD, channelId: SB2_GENERAL, channelName: 'general' },
+    // typedMessage: what the gateway sets for one person's own addressed message (on-message.ts).
+    context: { platform: 'discord', guildId: SB2_GUILD, channelId: SB2_GENERAL, channelName: 'general', typedMessage: true },
   };
 }
 
@@ -350,7 +354,7 @@ describe('issue requests in a place with a known repo', () => {
         results: [],
         currentStep: 0,
         respondTo: { type: 'api' },
-        discord_context: { guildId, channelId },
+        discord_context: { guildId, channelId, typedMessage: true },
       } as unknown as OrchestrationContext;
     };
     const tester = () => turn('issue-flow-tester', SB2_GUILD, SB2_GENERAL);
@@ -360,10 +364,17 @@ describe('issue requests in a place with a known repo', () => {
     const first = await executeNativeToolCall(tester(), {
       name: 'github',
       action: 'create_issue',
-      params: { title: 'Crash for @someone', body: 'cc @octocat\n> it **crashed** [here](http://x)', assignees: 'octocat' },
+      params: {
+        title: 'Crash for @someone',
+        body: 'cc @octocat\n> it **crashed** [here](http://x)',
+        assignees: 'octocat',
+        labels: 'bug,p0-invented,artie-filed',
+      },
     });
     expect(first).toContain('no approval needed');
-    const sent = issuePosts()[0].body as { title: string; body: string };
+    const sent = issuePosts()[0].body as { title: string; body: string; labels: string[] };
+    // Only labels the repo already has, plus the marker: a filing cannot mint new labels.
+    expect(sent.labels).toEqual(['bug', 'artie-filed']);
     expect(sent.title).not.toContain('@someone');
     expect(sent.body).not.toContain('@octocat');
     expect(sent.body).toContain('> it \\*\\*crashed\\*\\* \\[here\\]\\(http://x\\)');
@@ -431,12 +442,43 @@ describe('issue requests in a place with a known repo', () => {
     });
     expect(studio).toMatch(/pending #\d+/);
 
-    // A turn nobody typed (a reminder firing under EJ's id) gets a card, like before.
-    const reminder = await executeNativeToolCall(
-      { ...turn(OWNER_USER_ID, SB2_GUILD, SB2_GENERAL), source: 'capabilities' } as OrchestrationContext,
-      { name: 'github', action: 'create_issue', params: { title: 'From a reminder', body: 'B' } }
+    // Turns under EJ's id that he did not type get a card, like before:
+    //  - a reminder firing (its own source);
+    //  - POST /chat on localhost claiming to be Discord: the route forces source 'api', so even
+    //    with the gateway's flag in its context it is not a typed turn;
+    //  - a button, select or modal click, a proactive answer, a regenerate reaction: the turn
+    //    comes from the gateway, but without the flag only on-message.ts sets.
+    expect(httpChatBody({ source: 'discord', userId: OWNER_USER_ID, message: 'x' }).source).toBe('api');
+    const ownerTurn = () => turn(OWNER_USER_ID, SB2_GUILD, SB2_GENERAL);
+    const notTyped = [
+      { ...ownerTurn(), source: 'capabilities' },
+      { ...ownerTurn(), source: 'api' },
+      { ...ownerTurn(), source: 'discord', discord_context: { guildId: SB2_GUILD, channelId: SB2_GENERAL } },
+    ];
+    for (const [i, context] of notTyped.entries()) {
+      const result = await executeNativeToolCall(context as OrchestrationContext, {
+        name: 'github',
+        action: 'create_issue',
+        params: { title: `Not typed ${i}`, body: 'B' },
+      });
+      expect(result).toMatch(/pending #\d+/);
+    }
+    expect(issuePosts()).toHaveLength(5);
+
+    // EJ's own typed call, asked for twice in one round: one issue. And when his turn had read
+    // outside content, mentions in what is filed are broken.
+    const twice = await Promise.all(
+      [1, 2].map(() =>
+        executeNativeToolCall(
+          { ...ownerTurn(), taintedByExternalContent: true, taintSource: 'github' } as OrchestrationContext,
+          { name: 'github', action: 'create_issue', params: { title: 'Ping @octocat', body: 'thanks @octocat' } }
+        )
+      )
     );
-    expect(reminder).toMatch(/pending #\d+/);
+    expect(twice.filter((r) => r.includes('no approval needed'))).toHaveLength(1);
+    expect(twice.filter((r) => r.includes('not filed again'))).toHaveLength(1);
+    expect(issuePosts()).toHaveLength(6);
+    expect(JSON.stringify(issuePosts()[5].body)).not.toContain('@octocat');
 
     // Voice chat: the scribe's proposals are not a typed turn, so EJ's own id still gets a card.
     const scribe = await capabilityRegistry.execute('github', 'create_issue', { title: 'From a meeting', body: 'B' }, undefined, {
@@ -445,7 +487,7 @@ describe('issue requests in a place with a known repo', () => {
       channelId: testChannelId(SB2_GENERAL),
     });
     expect(scribe).toMatch(/pending #\d+/);
-    expect(issuePosts()).toHaveLength(5);
+    expect(issuePosts()).toHaveLength(6);
   });
 
   it('a call queued in a turn cannot be approved from that same turn, taint or no taint', async () => {
@@ -644,7 +686,7 @@ describe('issue requests in a place with a known repo', () => {
         results: [],
         currentStep: 0,
         respondTo: { type: 'api' },
-        discord_context: { guildId: SB2_GUILD, channelId: SB2_GENERAL },
+        discord_context: { guildId: SB2_GUILD, channelId: SB2_GENERAL, typedMessage: true },
         taintedByExternalContent: true,
         taintSource: 'github',
       }) as unknown as OrchestrationContext;

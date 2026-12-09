@@ -95,6 +95,10 @@ function fakeForum(threads: Array<ReturnType<typeof thread>>) {
   gw.sendChunkedChannelMessage.mockResolvedValue({ status: 200, body: {} });
 }
 
+/** When set, the next GitHub write fails with a 500 after calling this (once). */
+let failNextWrite: (() => void) | null = null;
+const searchTimes: number[] = [];
+
 function fakeGitHub(opts: { labelsStatus?: number } = {}) {
   const writes: Array<{ method: string; url: string; body: any }> = [];
   let nextIssue = 950;
@@ -105,8 +109,15 @@ function fakeGitHub(opts: { labelsStatus?: number } = {}) {
       const method = init?.method ?? 'GET';
       const json = (body: unknown, status = 200) =>
         new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+      if (url.includes('/search/issues')) searchTimes.push(Date.now());
       if (method !== 'GET') {
         const body = JSON.parse(String(init?.body ?? '{}'));
+        if (failNextWrite) {
+          const fail = failNextWrite;
+          failNextWrite = null;
+          fail();
+          return json({ message: 'boom' }, 500);
+        }
         writes.push({ method, url, body });
         if (url.endsWith('/labels')) return json({ name: body.name }, 201);
         if (url.endsWith('/comments')) {
@@ -184,13 +195,15 @@ function fakeModel() {
 }
 
 const NOW = Date.parse('2026-12-09T08:30:00Z');
-const run = () => runSb2Nightly({ now: NOW, pauseMs: 0 });
+const run = () => runSb2Nightly({ now: NOW, pauseMs: 0, searchPauseMs: 0 });
 
 beforeAll(() => {
   if (!capabilityRegistry.has('github')) capabilityRegistry.register(githubCapability);
 });
 
 beforeEach(() => {
+  failNextWrite = null;
+  searchTimes.length = 0;
   for (const mock of Object.values(gw)) mock.mockReset();
   getThread('x'); // creates the tables on first use
   getSyncDb().run(`DELETE FROM sb2_forum_threads`, []);
@@ -286,6 +299,19 @@ describe('nightly SB2 sweep', () => {
 
     // A tester adds detail later: it goes on the same issue, with no second thread reply.
     threads[1].messages.push(msg('1580000000000000900', 'happens on the big map too'));
+    // The messages are marked seen before the comment is written (a crash in between must not
+    // repost it nightly); when GitHub refuses, they are unseen again and retried.
+    let seenAtWrite: string | null | undefined;
+    failNextWrite = () => {
+      seenAtWrite = getThread(NEW_BUG)?.last_message_id;
+    };
+    const refused = await run();
+    expect(refused.commented).toHaveLength(0);
+    expect(refused.errors).toHaveLength(1);
+    expect(seenAtWrite).toBe('1580000000000000900');
+    expect(getThread(NEW_BUG)?.last_message_id).toBe('1580000000000000800');
+    expect(writes).toHaveLength(3);
+
     const third = await run();
     expect(third.commented).toHaveLength(1);
     expect(writes[3].url).toContain('/issues/950/comments');
@@ -309,9 +335,32 @@ describe('nightly SB2 sweep', () => {
 
     // A second run the same night is still over the cap; the next night takes the rest.
     expect((await run()).created).toHaveLength(0);
-    const next = await runSb2Nightly({ now: NOW + 24 * 60 * 60 * 1000, pauseMs: 0 });
+    const next = await runSb2Nightly({ now: NOW + 24 * 60 * 60 * 1000, pauseMs: 0, searchPauseMs: 0 });
     expect(next.created).toHaveLength(2);
     expect(writes.filter((w) => w.url.endsWith('/issues'))).toHaveLength(17);
+  });
+
+  it('a dry run in progress does not make the real run skip, and searches are spaced out', async () => {
+    const threads = [1, 2, 3].map((i) =>
+      thread(`158300000000000000${i}`, `crash number ${i}`, [msg(`158400000000000000${i}`, 'it crashed')])
+    );
+    fakeForum(threads);
+    fakeGitHub();
+    fakeModel();
+
+    const dry = runSb2Nightly({ dry: true, now: NOW, searchPauseMs: 40 });
+    const real = await runSb2Nightly({ now: NOW, pauseMs: 0, searchPauseMs: 40 });
+    expect(real.skipped).toBeNull();
+    expect(real.created).toHaveLength(3);
+    expect((await dry).plan).toHaveLength(3);
+
+    // Six searches (three threads, two runs), none closer than the gap to the one before.
+    expect(searchTimes).toHaveLength(6);
+    const gaps = searchTimes.slice(1).map((t, i) => t - searchTimes[i]);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(30);
+    // Two real runs at once: the second is skipped.
+    const [a, b] = await Promise.all([run(), run()]);
+    expect([a.skipped, b.skipped].filter((s) => s !== null)).toEqual(['a sweep is already running']);
   });
 
   it('does nothing at all when Discord or GitHub is unreachable, and a dry run writes nothing', async () => {
@@ -327,7 +376,7 @@ describe('nightly SB2 sweep', () => {
     const noDiscord = await run();
     expect(noDiscord.skipped).toContain('gateway not ready');
 
-    const dry = await runSb2Nightly({ dry: true, now: NOW });
+    const dry = await runSb2Nightly({ dry: true, now: NOW, searchPauseMs: 0 });
     expect(dry.plan).toMatchObject([{ kind: 'create', title: 'Save file corrupts after autosave' }]);
 
     expect(writes).toEqual([]);

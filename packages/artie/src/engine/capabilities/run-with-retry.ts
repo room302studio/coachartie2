@@ -403,8 +403,8 @@ class CapabilityRunner {
       'discord-turn'
     );
     // A person's own typed message: the one thing that lets an issue request file without a
-    // card (issue-filing.ts). This is the only place that mark is given; a reminder firing, a
-    // button, the local chat route or a reddit mention also run turns, and get no mark.
+    // card (issue-filing.ts). This is the only place that mark is given, and `typed` is
+    // decided by isTypedTurn in 5-tool-loop/execute-tool-call.ts, which says what does not count.
     if (context.typed === true) {
       markTypedTurn(trusted);
     }
