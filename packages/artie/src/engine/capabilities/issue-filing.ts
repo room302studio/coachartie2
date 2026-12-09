@@ -87,8 +87,59 @@ export function fileDirectly(
     return !tainted || repo === place;
   }
   if (place === null || !SUBWAY_BUILDER_REPOS.includes(place) || repo !== place) return false;
-  const today = filedSince(CHAT_SOURCE, Date.now() - DAY_MS, context.userId);
-  return today.length < MAX_PER_PERSON_PER_DAY;
+  // A round's tool calls run at once, so a yes holds a slot until the write is recorded
+  // (afterDirectFiling) or fails (releaseDirectFiling); a slot nobody released lapses.
+  const now = Date.now();
+  const held = (reserved.get(context.userId) ?? []).filter((at) => now - at < RESERVATION_MS);
+  const today = filedSince(CHAT_SOURCE, now - DAY_MS, context.userId);
+  if (today.length + held.length >= MAX_PER_PERSON_PER_DAY) {
+    reserved.set(context.userId, held);
+    return false;
+  }
+  reserved.set(context.userId, [...held, now]);
+  return true;
+}
+
+const RESERVATION_MS = 2 * 60 * 1000;
+const reserved = new Map<string, number[]>();
+
+/** Give back the slot a yes from fileDirectly held. */
+export function releaseDirectFiling(context: TrustedContextIds): void {
+  const held = reserved.get(context.userId ?? '');
+  if (held && held.length > 0) held.shift();
+}
+
+const SAME_CALL_MS = 10 * 60 * 1000;
+
+function filedTitle(action: string, params: Record<string, unknown>): string {
+  if (action === 'create_issue') return String(params.title ?? '');
+  return String(params.body ?? '').slice(0, 120);
+}
+
+/**
+ * The same call, already filed by this person in the last ten minutes: a model that asks twice
+ * gets the first one's link back, not a second issue. (An approval card absorbed a re-ask by
+ * reusing its pending row; a direct filing has no row.) Null when this is new.
+ */
+export function alreadyFiled(
+  context: TrustedContextIds,
+  action: string,
+  params: Record<string, unknown>
+): string | null {
+  const title = filedTitle(action, params);
+  const match = filedSince(CHAT_SOURCE, Date.now() - SAME_CALL_MS, context.userId).find(
+    (row) =>
+      row.repo === params.repo &&
+      row.title === title &&
+      (action === 'create_issue') === (row.kind === 'create') &&
+      (action === 'create_issue' || row.issue_number === params.issueNumber)
+  );
+  if (!match) return null;
+  return JSON.stringify({
+    success: true,
+    data: { issueNumber: match.issue_number, issueUrl: match.issue_url },
+    note: 'Already filed a moment ago by this same call; not filed again. Give the link in your reply.',
+  });
 }
 
 const labelSeen = new Set<string>();
@@ -110,8 +161,11 @@ export async function ensureAutoFiledLabel(repo: string): Promise<void> {
   labelSeen.add(repo);
 }
 
+/** "@" followed by a zero-width space, as plainForGitHub writes it. */
+const BROKEN_AT = plainForGitHub('@');
+
 function breakMentions(text: string): string {
-  return text.replace(/@/g, '@​');
+  return text.replaceAll('@', BROKEN_AT);
 }
 
 /**
@@ -119,16 +173,21 @@ function breakMentions(text: string): string {
  * the nightly sweep. Mentions are broken everywhere (an @name in an issue notifies that GitHub
  * user), quoted lines are plain characters, the issue carries `artie-filed`, and the footer
  * says nobody reviewed it. The canonical call (#108) has no assignees or milestone to send.
- * EJ's own filings are sent as he asked for them.
+ * EJ's own filings are sent as he asked for them, with a footer that says he asked (he did not
+ * read the text first, so "approved by EJ", the footer of a tapped card, would not be true).
  */
 export async function prepareDirectFiling(
   context: TrustedContextIds,
   action: string,
   params: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
-  if (isOwner(context.userId ?? '')) return params;
   const { ARTIE_WRITE_MARKER } = await import('./dev/github.js');
   const out = { ...params };
+  if (isOwner(context.userId ?? '')) {
+    const asked = String(params.body ?? '').replaceAll(ARTIE_WRITE_MARKER, '').trimEnd();
+    out.body = `${asked}\n\n---\n<sub>Posted by Coach Artie (Room 302's Discord bot) at EJ's request.</sub>\n${ARTIE_WRITE_MARKER}`;
+    return out;
+  }
   const body = String(params.body ?? '')
     .replaceAll(ARTIE_WRITE_MARKER, '')
     .split('\n')
@@ -160,9 +219,11 @@ export async function prepareDirectFiling(
 export async function afterDirectFiling(
   context: TrustedContextIds,
   action: string,
-  repo: string,
+  params: Record<string, unknown>,
   result: string
 ): Promise<string> {
+  releaseDirectFiling(context);
+  const repo = String(params.repo);
   let data: Record<string, unknown> | undefined;
   try {
     data = (JSON.parse(result) as { data?: Record<string, unknown> }).data;
@@ -179,7 +240,7 @@ export async function afterDirectFiling(
   if (!data || typeof url !== 'string' || !Number.isInteger(number) || number <= 0) {
     return result;
   }
-  const title = String(data.issueTitle ?? '');
+  const title = filedTitle(action, params);
   const filedId = recordFiled({
     repo,
     issue_number: number,

@@ -33,9 +33,10 @@ export function isOwnerConfirmed(context: CapabilityContext | undefined, params:
 }
 
 /**
- * The one standing exception to the gate: the nightly SB2 sweep (jobs/sb2-nightly.ts) files
- * tester reports without a card. EJ, 2026-12-09, about that job: "maybe even more automated?
- * it's easy to close or delete issues, it's bad to miss them."
+ * A standing exception to the gate: the nightly SB2 sweep (jobs/sb2-nightly.ts) files tester
+ * reports without a card. EJ, 2026-12-09, about that job: "maybe even more automated? it's
+ * easy to close or delete issues, it's bad to miss them." (The other exception, typed issue
+ * requests, is issue-filing.ts.)
  *
  * It is as narrow as it can be made:
  *  - only a context object the sweep itself was handed (object identity in a private WeakSet:

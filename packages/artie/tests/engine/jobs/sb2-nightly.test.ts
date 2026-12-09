@@ -370,7 +370,7 @@ describe('nightly SB2 sweep', () => {
     expect(writes).toHaveLength(2);
   });
 
-  it('the exception is the sweep only: the same write from a chat turn still queues for approval', async () => {
+  it("the sweep's grant is the sweep's: the same write from any other context queues for approval", async () => {
     fakeForum([]);
     const writes = fakeGitHub();
     const params = { repo: SB2_REPO, title: 'From chat', body: 'please file' };

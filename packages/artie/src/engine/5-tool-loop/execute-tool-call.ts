@@ -50,6 +50,17 @@ export const TAINTING_CAPABILITIES = new Set([
 // didn't exist (read/list instead of read_file/list_directory), and hermes was missing.
 
 /**
+ * A person's own typed Discord message ('message' in-process, 'discord' from the queue), not a
+ * reminder firing under their id ('capabilities'), the local chat route ('api'), a reddit
+ * mention, or a reaction that re-runs somebody's earlier message. Only such a turn may file an
+ * issue without a card (capabilities/issue-filing.ts).
+ */
+function isTypedTurn(context: OrchestrationContext): boolean {
+  const live = context.source === 'message' || context.source === 'discord';
+  return live && context.discord_context?.isRegenerateRequest !== true;
+}
+
+/**
  * Check if a capability is blocked due to taint
  * Returns error message if blocked, null if allowed
  */
@@ -89,7 +100,7 @@ function checkTaintBlock(
   // 2026-12-09, issue-filing.ts): there it files in that place's repo, or, when the policy
   // says no (another repo, over the daily cap), is dropped as a tainted call with no card.
   const directAction = capName === 'github' && (actionName === 'create_issue' || actionName === 'add_comment');
-  if (directAction && inSubwayBuilderPlace(context.discord_context)) {
+  if (directAction && isTypedTurn(context) && inSubwayBuilderPlace(context.discord_context)) {
     noteTaintedTurn(context.messageId);
     return null;
   }
@@ -210,6 +221,7 @@ export async function executeNativeToolCall(
       traceId: context.traceId || undefined,
       channelId: context.discord_context?.channelId,
       guildId: context.discord_context?.guildId,
+      typed: isTypedTurn(context),
     }
     // Attempts: the executor's per-tool default (installs get 1), not a hardcoded 3 (Codex crew).
   );

@@ -284,6 +284,8 @@ describe('issue requests in a place with a known repo', () => {
       const sent = post.body as { body: string; labels: string[] };
       expect(sent.labels).toEqual(['research']);
       expect(sent.body).toContain('Measure the on-disk size');
+      expect(sent.body).toContain("at EJ's request");
+      expect(sent.body).not.toContain('approved by EJ');
     }
     expect(github.writes).toHaveLength(3);
     expect(listPendingActions('pending')).toHaveLength(0);
@@ -383,14 +385,35 @@ describe('issue requests in a place with a known repo', () => {
     expect(close).toMatch(/pending #\d+/);
     expect(issuePosts()).toHaveLength(1);
 
-    // Writes two to five go through (comments count); the sixth that day waits for EJ.
-    for (let i = 2; i <= 5; i++) {
-      await executeNativeToolCall(tester(), {
-        name: 'github',
-        action: 'add_comment',
-        params: { issueNumber: '900', body: `more detail ${i}` },
-      });
-    }
+    // The same call again (a model that asks twice) returns the first link and files nothing.
+    const again = await executeNativeToolCall(tester(), {
+      name: 'github',
+      action: 'create_issue',
+      params: { title: 'Crash for @someone', body: 'cc @octocat\n> it **crashed** [here](http://x)' },
+    });
+    expect(again).toContain('not filed again');
+    expect(issuePosts()).toHaveLength(1);
+
+    // After reading outside content, a write the policy does not cover is dropped, not queued.
+    const tainted = await executeNativeToolCall(
+      { ...tester(), taintedByExternalContent: true, taintSource: 'github' } as OrchestrationContext,
+      { name: 'github', action: 'create_issue', params: { repo: 'someone/else', title: 'T2', body: 'B' } }
+    );
+    expect(tainted).toMatch(/^Error:.*was not queued/s);
+
+    // Six more asked for at once (a round's calls run together): four go through, which makes
+    // five that day, comments included. The rest wait for EJ.
+    const burst = await Promise.all(
+      [2, 3, 4, 5, 6, 7].map((i) =>
+        executeNativeToolCall(tester(), {
+          name: 'github',
+          action: 'add_comment',
+          params: { issueNumber: '900', body: `more detail ${i}` },
+        })
+      )
+    );
+    expect(burst.filter((r) => r.includes('no approval needed'))).toHaveLength(4);
+    expect(burst.filter((r) => /pending #\d+/.test(r))).toHaveLength(2);
     expect(issuePosts()).toHaveLength(5);
     const sixth = await executeNativeToolCall(tester(), {
       name: 'github',
@@ -407,6 +430,13 @@ describe('issue requests in a place with a known repo', () => {
       params: { repo: SB2_REPO, title: 'From the studio', body: 'B' },
     });
     expect(studio).toMatch(/pending #\d+/);
+
+    // A turn nobody typed (a reminder firing under EJ's id) gets a card, like before.
+    const reminder = await executeNativeToolCall(
+      { ...turn(OWNER_USER_ID, SB2_GUILD, SB2_GENERAL), source: 'capabilities' } as OrchestrationContext,
+      { name: 'github', action: 'create_issue', params: { title: 'From a reminder', body: 'B' } }
+    );
+    expect(reminder).toMatch(/pending #\d+/);
 
     // Voice chat: the scribe's proposals are not a typed turn, so EJ's own id still gets a card.
     const scribe = await capabilityRegistry.execute('github', 'create_issue', { title: 'From a meeting', body: 'B' }, undefined, {

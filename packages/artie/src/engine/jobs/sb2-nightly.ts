@@ -14,7 +14,7 @@
  *  3. Writes go straight to GitHub with no card. EJ, same day: "maybe even more automated?
  *     it's easy to close or delete issues, it's bad to miss them." The exception is one named
  *     grant in capabilities/approval-gate.ts (this repo, create_issue and add_comment only);
- *     every other path keeps the gate.
+ *     nothing else this job could call passes the gate.
  *  4. A reply in the thread once the issue or comment really exists (it has a URL).
  *  5. A digest in #sb2-engineering: what was filed (each with a one-tap Close for EJ), what
  *     rolled over, and facts about the open issues from the GitHub API. No model writes it.

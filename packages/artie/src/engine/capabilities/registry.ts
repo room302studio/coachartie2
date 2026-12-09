@@ -7,7 +7,13 @@ import {
   ParameterSchema,
 } from './call-errors.js';
 import { isNightlySweepWrite, isOwnerConfirmed } from './approval-gate.js';
-import { afterDirectFiling, fileDirectly, prepareDirectFiling } from './issue-filing.js';
+import {
+  afterDirectFiling,
+  alreadyFiled,
+  fileDirectly,
+  prepareDirectFiling,
+  releaseDirectFiling,
+} from './issue-filing.js';
 import { resolveChannelParams } from './channel-names.js';
 import {
   gatesFor,
@@ -563,15 +569,26 @@ export class CapabilityRegistry {
     // Approval gate: money and anything leaving Discord (effect outside/money) needs EJ's
     // sign-off, unless EJ is the one calling and explicitly confirmed. resolveCapabilityAlias already
     // ran, so `name` is canonical here.
-    // The one standing exception is the nightly SB2 sweep's own issue writes (approval-gate.ts).
-    // A typed request for an issue or a comment files at once where EJ's policy says so
-    // (issue-filing.ts fileDirectly, 2026-12-09); the canonical params are what is sent.
+    // Two exceptions, both EJ's decisions of 2026-12-09, both limited to new issues and
+    // comments: the nightly SB2 sweep's own writes (approval-gate.ts), and a typed request
+    // where his policy says it files at once (issue-filing.ts fileDirectly). Either way the
+    // canonical params are what is sent.
     const direct =
       gates.needsApproval &&
       name === 'github' &&
       fileDirectly(context, action, params?.repo, isTaintedTurn(context?.messageId));
     if (direct && context) {
-      params = await prepareDirectFiling(context, action, params);
+      try {
+        params = await prepareDirectFiling(context, action, params);
+      } catch (error) {
+        releaseDirectFiling(context);
+        throw error;
+      }
+      const sameCall = alreadyFiled(context, action, params);
+      if (sameCall !== null) {
+        releaseDirectFiling(context);
+        return sameCall;
+      }
     }
     const ungated =
       direct || isOwnerConfirmed(context, params) || isNightlySweepWrite(context, name, action, params);
@@ -720,11 +737,21 @@ export class CapabilityRegistry {
     try {
       const result = await capability.handler(handlerParams, content, context);
       if (direct && context) {
-        return await afterDirectFiling(context, action, String(params.repo), result);
+        return await afterDirectFiling(context, action, params, result);
       }
       return result;
     } catch (error) {
       logger.error(`❌ Capability '${name}:${action}' failed:`, error);
+      if (direct && context) {
+        releaseDirectFiling(context);
+        // Never retried: a request that failed on the way back may have filed, and a second
+        // try would file it twice. CallerError is what the retry wrapper hands straight back.
+        if (!(error instanceof CallerError)) {
+          throw new CallerError(
+            `${String((error as Error)?.message ?? error)} (it may or may not have reached GitHub: check before filing it again)`
+          );
+        }
+      }
       throw error;
     }
   }

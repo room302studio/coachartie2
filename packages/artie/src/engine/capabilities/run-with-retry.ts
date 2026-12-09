@@ -61,6 +61,8 @@ class CapabilityRunner {
       // on every self-initiated multi-step attempt while direct executions worked.
       channelId?: string;
       guildId?: string;
+      /** The turn is a person's own typed Discord message (execute-tool-call.ts decides). */
+      typed?: boolean;
     },
     maxRetries = getMaxRetries(capability.name)
   ): Promise<CapabilityResult> {
@@ -93,6 +95,7 @@ class CapabilityRunner {
       traceId?: string;
       channelId?: string;
       guildId?: string;
+      typed?: boolean;
     },
     maxRetries: number
   ): Promise<CapabilityResult> {
@@ -341,7 +344,7 @@ class CapabilityRunner {
 
   private async tryRegistryExecution(
     capability: ParsedCapability,
-    context: { userId: string; messageId: string; channelId?: string; guildId?: string }
+    context: { userId: string; messageId: string; channelId?: string; guildId?: string; typed?: boolean }
   ): Promise<unknown> {
     // Inject userId and messageId into params for capabilities that need context
     let paramsWithContext: Record<string, any>;
@@ -390,24 +393,28 @@ class CapabilityRunner {
       `🎯 REGISTRY: Executing ${capability.name}:${capability.action} with params: ${JSON.stringify(ungatedParams)}`
     );
 
+    const trusted = mintTrusted(
+      {
+        userId: context.userId,
+        messageId: context.messageId,
+        channelId: context.channelId,
+        guildId: context.guildId,
+      },
+      'discord-turn'
+    );
+    // A person's own typed message: the one thing that lets an issue request file without a
+    // card (issue-filing.ts). This is the only place that mark is given; a reminder firing, a
+    // button, the local chat route or a reddit mention also run turns, and get no mark.
+    if (context.typed === true) {
+      markTypedTurn(trusted);
+    }
+
     return await capabilityRegistry.execute(
       capability.name,
       capability.action,
       ungatedParams,
       interpolatedContent,
-      // Marked as a typed turn: the one thing that lets an issue request file without a card
-      // (issue-filing.ts). This is the only place that mark is given.
-      markTypedTurn(
-        mintTrusted(
-          {
-            userId: context.userId,
-            messageId: context.messageId,
-            channelId: context.channelId,
-            guildId: context.guildId,
-          },
-          'discord-turn'
-        )
-      )
+      trusted
     );
   }
 
