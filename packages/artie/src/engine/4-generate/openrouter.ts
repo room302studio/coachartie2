@@ -148,6 +148,12 @@ interface GenerateOptions {
    * minutes. Unset: the default (prompt-cache.ts, PROMPT_CACHE_TTL).
    */
   promptCache?: 'skip' | '5m';
+  /**
+   * Tool turns only: the model spec to try right after the requested model, ahead of the
+   * OPENROUTER_MODELS ladder (generate-reply.ts pins a loop's later rounds to the model that
+   * answered round 1 and names the auto spec here).
+   */
+  fallbackModel?: string;
 }
 
 /** One generate turn's result. `toolCalls` is always [] unless the turn offered tools. */
@@ -628,7 +634,7 @@ class OpenRouterService {
    * above. The entry stays a spec string, so the request goes to openrouter/auto with the
    * router plugin.
    */
-  async toolModelsToTry(requested: string | undefined): Promise<string[]> {
+  async toolModelsToTry(requested: string | undefined, thenSpec?: string): Promise<string[]> {
     const verdict = async (spec: string): Promise<{ model: string; ok: boolean; why: string }> => {
       const model = resolveModelSpec(spec).model;
       const auto = parseAutoSpec(spec);
@@ -668,7 +674,16 @@ class OpenRouterService {
 
     if (requested && requested.trim()) {
       const v = await verdict(requested);
-      if (v.ok) return [v.model, ...capable.filter((m) => m !== v.model)];
+      if (v.ok) {
+        const ladder = [v.model];
+        // A later round of a tool loop is pinned to the model that answered round 1; the
+        // spec that picked it is the first thing to try if that model fails.
+        if (thenSpec && thenSpec.trim()) {
+          const then = await verdict(thenSpec);
+          if (then.ok && then.model !== v.model) ladder.push(then.model);
+        }
+        return [...ladder, ...capable.filter((m) => !ladder.includes(m))];
+      }
       if (capable.length > 0) {
         logger.warn(`🔧 Tool turn: ${requested} is ${v.why} → pinned to ${capable[0]}`);
         return capable;
@@ -760,7 +775,7 @@ class OpenRouterService {
     // model first when it can take tools, otherwise the pin, then the other capable models.
     let toolModels: string[] | undefined;
     if (toolSpec) {
-      toolModels = await this.toolModelsToTry(effectiveModel);
+      toolModels = await this.toolModelsToTry(effectiveModel, options?.fallbackModel);
     } else {
       toolModels = undefined;
     }

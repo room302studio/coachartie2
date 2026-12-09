@@ -228,4 +228,55 @@ describe('the native tool loop', () => {
     expect(results[7]).toContain('no rounds left');
     expect(results[7]).not.toContain('Call them now');
   }, 30000);
+
+  it('an auto-routed turn is routed once: later rounds go to the model that answered, auto only if it fails', async () => {
+    const spec = 'auto:high:anthropic/claude-opus-5.5,anthropic/claude-sonnet-5';
+    const before = { smart: process.env.SMART_MODEL, simple: process.env.SIMPLE_CHAT_MODEL };
+    process.env.SMART_MODEL = spec;
+    process.env.SIMPLE_CHAT_MODEL = spec;
+    const tasks = capabilityRegistry.get('tasks', 'list');
+    const handler = vi.spyOn(tasks, 'handler').mockResolvedValue('3 open todos');
+    const toolCall = (id: string) =>
+      reply({
+        content: null,
+        tool_calls: [{ id, type: 'function', function: { name: 'tasks', arguments: '{"action":"list"}' } }],
+      });
+    try {
+      // Round 1 (auto, served by sonnet) calls a tool; round 2 calls another; round 3 answers.
+      createMock
+        .mockResolvedValueOnce(toolCall('call_1'))
+        .mockResolvedValueOnce(toolCall('call_2'))
+        // Round 3: the pinned model fails once, and the auto spec is what is tried next.
+        .mockRejectedValueOnce(Object.assign(new Error('provider down'), { status: 503 }))
+        .mockResolvedValueOnce(reply({ content: 'you have 3 todos' }));
+
+      const result = await turnRunner.orchestrateMessage(incoming('my todos?') as never);
+      expect(result).toBe('you have 3 todos');
+
+      const [first, second, third, fourth] = createMock.mock.calls.map((c) => c[0]);
+      expect(first.model).toBe('openrouter/auto');
+      expect(first.plugins[0]).toMatchObject({ id: 'auto-router', cost_tier: 'high' });
+      // The router's pick decides how it thinks: no forced thinking budget on the auto request.
+      expect(first.reasoning).toBeUndefined();
+
+      // Round 2 is pinned to what round 1 was served by, as a concrete model: no router
+      // plugin, and the thinking budget a concrete model gets.
+      expect(second.model).toBe('anthropic/claude-sonnet-5');
+      expect(second.plugins).toBeUndefined();
+      expect(second.reasoning).toEqual({ max_tokens: 2048 });
+
+      expect(third.model).toBe('anthropic/claude-sonnet-5');
+      expect(fourth.model).toBe('openrouter/auto');
+      expect(fourth.plugins[0]).toMatchObject({ id: 'auto-router' });
+    } finally {
+      handler.mockRestore();
+      for (const [key, value] of [['SMART_MODEL', before.smart], ['SIMPLE_CHAT_MODEL', before.simple]] as const) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
+    }
+  }, 30000);
 });

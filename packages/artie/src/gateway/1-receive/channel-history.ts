@@ -1,4 +1,4 @@
-import { ChannelType } from 'discord.js';
+import { ChannelType, MessageReferenceType, MessageType } from 'discord.js';
 import type { Message, Collection } from 'discord.js';
 import Chance from 'chance';
 import { logger } from '../../shared/logger.js';
@@ -38,6 +38,8 @@ export interface ReplyHop {
 
 /** How far up a reply chain to walk. The engine caps the text (reply_context). */
 const REPLY_CHAIN_MAX_HOPS = 5;
+/** Ceiling on the whole walk, however many fetches it took. */
+const REPLY_CHAIN_MAX_MS = 1500;
 
 /**
  * The chain of replies this message hangs off, oldest first: the message it replies to, the
@@ -51,35 +53,59 @@ const REPLY_CHAIN_MAX_HOPS = 5;
  * reply into another channel, or a blocked user (invisible to Artie, so their words are not
  * smuggled in as context and nothing above them is reached through them). What was collected
  * below that point is still returned.
+ *
+ * Only replies are followed. A forward and a "pinned a message" notice carry a reference
+ * too, and neither is a reply: a forward's reference is not walked at all, and a hop that
+ * is not an ordinary message or a reply is the top of the chain.
+ *
+ * The whole walk gets REPLY_CHAIN_MAX_MS. discord.js waits out a rate limit instead of
+ * failing, so without a ceiling five uncached hops could hold the reply for as long as
+ * Discord says; at the ceiling the hops collected so far are what the reply gets.
  */
 export async function fetchReplyChain(message: Message): Promise<ReplyHop[]> {
   const chain: ReplyHop[] = [];
-  let reference = message.reference;
-  while (reference?.messageId && chain.length < REPLY_CHAIN_MAX_HOPS) {
-    if (reference.channelId && reference.channelId !== message.channelId) {
-      break;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outOfTime = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), REPLY_CHAIN_MAX_MS);
+  });
+  try {
+    let reference = message.reference;
+    while (reference?.messageId && chain.length < REPLY_CHAIN_MAX_HOPS) {
+      // Discord leaves `type` off older references; unset means a reply.
+      if ((reference.type ?? MessageReferenceType.Default) !== MessageReferenceType.Default) {
+        break;
+      }
+      if (reference.channelId && reference.channelId !== message.channelId) {
+        break;
+      }
+      const hopId = reference.messageId;
+      const hop: Message | null = await Promise.race([
+        message.channel.messages.fetch(hopId).catch((error: unknown) => {
+          logger.debug(`Reply chain for ${message.id} stops at ${hopId}:`, error);
+          return null;
+        }),
+        outOfTime,
+      ]);
+      if (!hop || isBlockedUser(hop.author.id)) {
+        break;
+      }
+      chain.unshift({
+        messageId: hop.id,
+        author: hop.author.displayName || hop.author.username,
+        // cleanContent resolves <@id> mentions to readable @names so the LLM
+        // doesn't have to guess who a numeric ID is
+        content: hop.cleanContent || hop.content,
+        timestamp: hop.createdAt.toISOString(),
+        // Replying to Artie's own message is a follow-up to him, not a pointer at a third party.
+        isSelf: hop.author.id === message.client.user?.id,
+      });
+      if (hop.type !== MessageType.Default && hop.type !== MessageType.Reply) {
+        break;
+      }
+      reference = hop.reference;
     }
-    let hop: Message;
-    try {
-      hop = await message.channel.messages.fetch(reference.messageId);
-    } catch (error) {
-      logger.debug(`Reply chain for ${message.id} stops at ${reference.messageId}:`, error);
-      break;
-    }
-    if (!hop || isBlockedUser(hop.author.id)) {
-      break;
-    }
-    chain.unshift({
-      messageId: hop.id,
-      author: hop.author.displayName || hop.author.username,
-      // cleanContent resolves <@id> mentions to readable @names so the LLM
-      // doesn't have to guess who a numeric ID is
-      content: hop.cleanContent || hop.content,
-      timestamp: hop.createdAt.toISOString(),
-      // Replying to Artie's own message is a follow-up to him, not a pointer at a third party.
-      isSelf: hop.author.id === message.client.user?.id,
-    });
-    reference = hop.reference;
+  } finally {
+    clearTimeout(timer);
   }
   return chain;
 }

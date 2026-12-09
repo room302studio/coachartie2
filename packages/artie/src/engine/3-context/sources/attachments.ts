@@ -109,11 +109,10 @@ function clipTo(text: string, max: number): string {
  */
 function replyChainLines(
   earlier: ReplyHop[],
-  transcript: Array<{ timestamp?: string }>,
+  renderedTranscript: string,
   budget: number,
   now: number
 ): string[] {
-  const seen = new Set(transcript.map((m) => m?.timestamp));
   const lines: string[] = [];
   let left = budget;
   for (const hop of [...earlier].reverse()) {
@@ -121,8 +120,12 @@ function replyChainLines(
     if (hop.isSelf) {
       who = 'YOU';
     }
+    // "Already shown" means its words are in the transcript as rendered, not merely in the
+    // fetched history: the renderer keeps fewer messages than were fetched, cuts to a token
+    // ceiling and drops some of Artie's own lines, and a hop it left out must arrive whole.
+    const text = hop.content.trim();
     let line: string;
-    if (seen.has(hop.timestamp)) {
+    if (text.length > 0 && renderedTranscript.includes(text)) {
       line = `- ${who}, ${ago(hop.timestamp, now)} (also in the recent messages): "${clipTo(hop.content, SEEN_HOP_EXCERPT)}"`;
     } else {
       line = `- ${who}, ${ago(hop.timestamp, now)}: "${hop.content}"`;
@@ -140,6 +143,8 @@ function replyChainLines(
 export async function addReplyContext(
   message: IncomingMessage,
   sources: ContextSource[],
+  /** The channel transcript as it goes into this prompt ('' when there is none). */
+  renderedTranscript = '',
   now: number = Date.now()
 ): Promise<void> {
   const ctx = message.context;
@@ -170,20 +175,17 @@ export async function addReplyContext(
   if (Array.isArray(ctx.replyChain)) {
     earlier = ctx.replyChain.slice(0, -1);
   }
-  let transcript: Array<{ timestamp?: string }> = [];
-  if (Array.isArray(ctx.channelHistory)) {
-    transcript = ctx.channelHistory;
-  }
   const chain = replyChainLines(
     earlier,
-    transcript,
+    renderedTranscript,
     REPLY_CHAIN_MAX_TOKENS - estimateTokens(reply.content),
     now
   );
+  // The banter line rides only with a chain: a lone reply ("no, wrong") is not a bit.
   if (chain.length > 0) {
     content += `\nThat message is itself part of a chain of replies. What led up to it, oldest first (each one replied to the one above it):\n${chain.join('\n')}`;
+    content += `\nA terse reply into a chain is usually continuing that chain's bit: answer in its spirit, and don't ask what they meant unless it is genuinely ambiguous.`;
   }
-  content += `\nA terse reply into a chain is usually continuing that chain's bit: answer in its spirit, and don't ask what they meant unless it is genuinely ambiguous.`;
 
   sources.push({
     name: 'reply_context',
