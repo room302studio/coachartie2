@@ -879,8 +879,11 @@ async function respondOrObserve(turn: Turn): Promise<StepResult> {
           guildContextToPass,
           isProactiveAnswerFlag,
           // A mention, reply or DM: the engine never ends such a turn in silence without a
-          // second try (4-generate/generate-reply.ts).
-          { addressed: explicitlyAddressed }
+          // second try (4-generate/generate-reply.ts). `typedMessage`: this turn is this one
+          // person's own addressed message, the only kind that may file a GitHub issue without
+          // an approval card (engine capabilities/issue-filing.ts). Set here and in
+          // flushBurstBatch, nowhere else.
+          { addressed: explicitlyAddressed, typedMessage: explicitlyAddressed && !isProactiveAnswerFlag }
         );
       } else {
         // Keyed per author, not per channel. A batch runs as ONE turn under one userId, and
@@ -1093,7 +1096,15 @@ async function flushBurstBatch(unordered: BurstQueueItem[]): Promise<void> {
       burst?: ReturnType<typeof renderBurstForContext>;
       landedWhileThinking?: string;
       addressed: boolean;
-    } = { addressed: items.some((i) => i.addressed) };
+      typedMessage: boolean;
+    } = {
+      addressed: items.some((i) => i.addressed),
+      // Every message in the batch was addressed to him, asked for, and from the one author
+      // the turn runs as (batches are keyed per author; checked anyway).
+      typedMessage: items.every(
+        (i) => i.addressed && !i.isProactiveAnswer && i.message.author.id === newest.message.author.id
+      ),
+    };
     if (burstForContext) {
       _contextData.burst = burstForContext;
     }

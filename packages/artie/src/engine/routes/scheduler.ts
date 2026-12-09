@@ -4,6 +4,18 @@ import { schedulerService, ScheduledTask } from '../jobs/scheduler.js';
 
 const router: Router = Router();
 
+/**
+ * POST /scheduler/sb2-nightly/run: fire the nightly SB2 sweep once by hand (the engine listens
+ * on 127.0.0.1 only). `?dry=1` returns the plan and writes nothing; without it this files
+ * real issues, exactly as the 03:30 run would.
+ *   curl -X POST '127.0.0.1:47324/scheduler/sb2-nightly/run?dry=1'
+ */
+router.post('/sb2-nightly/run', async (req: Request, res: Response) => {
+  const { runSb2Nightly } = await import('../jobs/sb2-nightly.js');
+  const dry = req.query.dry === '1' || req.query.dry === 'true';
+  res.json(await runSb2Nightly({ dry }));
+});
+
 // GET /scheduler/tasks - List all scheduled tasks
 router.get('/tasks', async (req: Request, res: Response) => {
   try {

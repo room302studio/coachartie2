@@ -43,6 +43,7 @@ vi.mock('../../../src/gateway/api.js', async (original) => ({
 import { turnRunner } from '../../../src/engine/2-turn/run-turn.js';
 import { capabilityRegistry } from '../../../src/engine/capabilities/registry.js';
 import { executeNativeToolCall } from '../../../src/engine/5-tool-loop/execute-tool-call.js';
+import { httpChatBody } from '../../../src/engine/1-intake/turns.js';
 import { APPROVAL_CARD_NOTE } from '../../../src/engine/capabilities/approval-ping.js';
 import { approveFromCard } from '../../../src/engine/capabilities/ops/approvals.js';
 import { approvalCard, approvalCardText } from '../../../src/shared/approval-buttons.js';
@@ -52,6 +53,9 @@ import { GUILD_CONFIGS, issueRepoFor } from '../../../src/shared/config/guilds.j
 import { OWNER_USER_ID } from '../../../src/shared/config/owner.js';
 import { getPendingAction, listPendingActions } from '../../../src/shared/pending-actions.js';
 import { getSyncDb } from '../../../src/shared/db/client.js';
+import { filedSince } from '../../../src/shared/db/filed-issues-store.js';
+import { CHAT_SOURCE } from '../../../src/engine/capabilities/issue-filing.js';
+import { closeFiledIssue } from '../../../src/engine/jobs/sb2-nightly.js';
 import type { OrchestrationContext } from '../../../src/engine/2-turn/types.js';
 
 const SB2_GUILD = GUILD_CONFIGS.sb2_alpha.id;
@@ -101,7 +105,7 @@ function script(round: number, pendingIds: string[]): Call[] | string {
       return { name: 'github', args };
     }),
     pendingIds.map((id) => ({ name: 'approvals', args: { action: 'approve', id } })),
-    'Three cards are up.',
+    'Filed all three.',
   ];
   return rounds[round];
 }
@@ -121,7 +125,7 @@ function scriptedModel() {
     const step = script(round, pendingIds);
     round++;
     if (typeof step === 'string' || step === undefined || step.length === 0) {
-      return completion({ content: 'Three cards are up.' });
+      return completion({ content: 'Filed all three.' });
     }
     return completion({
       content: null,
@@ -135,7 +139,7 @@ function scriptedModel() {
   return toolResults;
 }
 
-/** GitHub over fetch: reads answer, and any write is recorded (there must be none). */
+/** GitHub over fetch: reads answer, a new issue gets a number, and every write is recorded. */
 function fakeGitHub() {
   const urls: string[] = [];
   const writes: string[] = [];
@@ -150,7 +154,20 @@ function fakeGitHub() {
       if (typeof init?.body === 'string') sentBody = JSON.parse(init.body);
       sent.push({ method: init?.method ?? 'GET', url, body: sentBody });
       let body: unknown = [];
-      if (url.includes('/search/')) {
+      const created = /\/repos\/(.+)\/issues$/.exec(url);
+      if (created && init?.method === 'POST') {
+        const number = 899 + sent.filter((s) => s.method === 'POST' && s.url === url).length;
+        body = {
+          number,
+          title: (sentBody as { title: string }).title,
+          html_url: `https://github.com/${created[1]}/issues/${number}`,
+          created_at: '2026-12-09T16:00:00Z',
+        };
+      } else if (url.endsWith('/comments') && init?.method === 'POST') {
+        body = { id: 1, html_url: `${url.replace('api.github.com/repos', 'github.com').replace('/comments', '')}#issuecomment-1` };
+      } else if (url.includes('/labels?')) {
+        body = [{ name: 'research' }, { name: 'bug' }];
+      } else if (url.includes('/search/')) {
         body = { total_count: 0, items: [] };
       } else if (/\/issues\/\d+$/.test(url)) {
         body = {
@@ -184,7 +201,8 @@ function ask(userId: string) {
     userId,
     message: ASK,
     respondTo: { type: 'api' as const },
-    context: { platform: 'discord', guildId: SB2_GUILD, channelId: SB2_GENERAL, channelName: 'general' },
+    // typedMessage: what the gateway sets for one person's own addressed message (on-message.ts).
+    context: { platform: 'discord', guildId: SB2_GUILD, channelId: SB2_GENERAL, channelName: 'general', typedMessage: true },
   };
 }
 
@@ -210,6 +228,8 @@ beforeEach(() => {
   sendMock.mockResolvedValue({ status: 200, body: {} });
   listPendingActions('pending'); // creates the table on first use
   getSyncDb().run(`DELETE FROM pending_actions`, []);
+  filedSince(CHAT_SOURCE, 0); // likewise
+  getSyncDb().run(`DELETE FROM artie_filed_issues`, []);
 });
 
 afterEach(() => {
@@ -231,13 +251,14 @@ describe('issue requests in a place with a known repo', () => {
     expect(issueRepoFor('no-such-guild', 'general')).toBeNull();
   });
 
-  it("EJ's ask ends as three pending issues with three cards, in one turn, with nothing typed", async () => {
+  // EJ, 2026-12-09: "confirmation is mainly for voice chat". Until then this ended as three cards.
+  it("EJ's ask ends as three issues on GitHub, in one turn, with nothing to tap or type", async () => {
     const toolResults = scriptedModel();
     const github = fakeGitHub();
     const handler = vi.spyOn(capabilityRegistry.get('github', 'list_issues'), 'handler');
 
     const reply = await turnRunner.orchestrateMessage(ask(OWNER_USER_ID) as never);
-    expect(reply).toBe('Three cards are up.');
+    expect(reply).toBe('Filed all three.');
 
     // He is told where issues go before he calls anything.
     const firstToolTurn = createMock.mock.calls.map((c) => c[0]).find((p) => p.tools);
@@ -257,58 +278,217 @@ describe('issue requests in a place with a known repo', () => {
     // Reading for duplicates is allowed, and no longer costs him the writes.
     expect(toolResults.some((r) => r.includes('Tile cache'))).toBe(true);
 
-    // Three pending create_issue calls, each complete (the repo filled in where he left it out).
-    const pending = listPendingActions('pending');
-    expect(pending).toHaveLength(3);
-    const queued = pending.map((p) => ({ tool: p.tool, action: p.action, ...JSON.parse(p.paramsJson) }));
-    expect(queued.map((q) => q.title).sort()).toEqual([...TITLES].sort());
-    for (const q of queued) {
-      expect(q).toMatchObject({ tool: 'github', action: 'create_issue', repo: SB2_REPO, labels: ['research'] });
-      expect(q.confirmed).toBeUndefined();
+    // Three issues, in this place's repo (filled in where he left it out), as he asked for
+    // them: his labels, no `artie-filed`, nothing waiting. The turn had read GitHub, but the
+    // writes are for this place's own repo, so they file.
+    const posts = github.sent.filter((s) => s.method === 'POST');
+    expect(posts.map((s) => s.url)).toEqual(Array(3).fill(`https://api.github.com/repos/${SB2_REPO}/issues`));
+    expect(posts.map((s) => (s.body as { title: string }).title)).toEqual(TITLES);
+    for (const post of posts) {
+      const sent = post.body as { body: string; labels: string[] };
+      expect(sent.labels).toEqual(['research']);
+      expect(sent.body).toContain('Measure the on-disk size');
+      expect(sent.body).toContain("at EJ's request");
+      expect(sent.body).not.toContain('approved by EJ');
     }
-    // Queued after the turn read GitHub: tap-only.
-    expect(pending.every((p) => p.tainted)).toBe(true);
+    expect(github.writes).toHaveLength(3);
+    expect(listPendingActions('pending')).toHaveLength(0);
 
-    // Three cards in the channel he asked in: title, repo, labels, body, Create / Skip.
+    // Under each, in the channel he asked in: the link and a one-tap Close. No approval card.
     expect(sendMock).toHaveBeenCalledTimes(3);
-    for (const [channelId, card] of sendMock.mock.calls) {
+    for (const [channelId, message] of sendMock.mock.calls) {
       expect(channelId).toBe(SB2_GENERAL);
-      expect(card.content).toContain(`new issue in ${SB2_REPO}`);
-      expect(card.content).toContain('labels: research');
-      expect(card.content).toContain('Measure the on-disk size');
-      const buttons = card.components[0].components.map((b: { label: string; custom_id: string }) => b);
-      expect(buttons.map((b: { label: string }) => b.label)).toEqual(['Create', 'Skip']);
-      expect(buttons[0].custom_id).toMatch(/^apv:\d+:approve$/);
-    }
-    expect(sendMock.mock.calls.map(([, card]) => card.content).join('\n')).toContain(TITLES[2]);
-
-    // What he is told about each queued call: the card is up, nothing to type, nothing to approve.
-    const queuedResults = toolResults.filter((r) => r.includes('pending #'));
-    expect(queuedResults).toHaveLength(3);
-    for (const r of queuedResults) {
-      expect(r).toContain(APPROVAL_CARD_NOTE);
-      expect(r).not.toMatch(/SECURITY|approvals tool/);
+      expect(message.content).toMatch(new RegExp(`Filed subway-builder-2#90\\d.*\\n<https://github.com/${SB2_REPO}/issues/90\\d>`));
+      expect(message.components[0].components[0].custom_id).toMatch(/^afc:\d+$/);
     }
 
-    // His attempt to approve them himself (the turn had read GitHub) changes nothing.
-    expect(toolResults.filter((r) => r.includes('approvals:approve') && r.startsWith('Error:'))).toHaveLength(3);
-    expect(listPendingActions('pending')).toHaveLength(3);
-    expect(github.writes).toEqual([]);
+    // What he is told: it is done, here is the link, nobody approves anything.
+    const filedResults = toolResults.filter((r) => r.includes('no approval needed'));
+    expect(filedResults).toHaveLength(3);
+    expect(filedResults[0]).toContain(`https://github.com/${SB2_REPO}/issues/900`);
+    expect(toolResults.some((r) => /pending #|SECURITY/.test(r))).toBe(false);
+
+    // The Close button undoes one: EJ only.
+    const filed = filedSince(CHAT_SOURCE, 0);
+    expect(filed.map((f) => f.user_id)).toEqual(Array(3).fill(OWNER_USER_ID));
+    expect(await closeFiledIssue(filed[0].id, 'issue-flow-not-the-owner')).toBe('Only EJ can close these.');
+    expect(github.writes).toHaveLength(3);
+    await closeFiledIssue(filed[0].id, OWNER_USER_ID);
+    expect(github.writes.slice(3)).toEqual([
+      `POST https://api.github.com/repos/${SB2_REPO}/issues/900/comments`,
+      `PATCH https://api.github.com/repos/${SB2_REPO}/issues/900`,
+    ]);
     handler.mockRestore();
   }, 30000);
 
-  it('someone else asking the same thing in the same channel queues nothing and gets no card', async () => {
-    const toolResults = scriptedModel();
+  it('someone else asking the same thing in the same channel gets three issues too, marked as unreviewed', async () => {
+    scriptedModel();
     const github = fakeGitHub();
 
     await turnRunner.orchestrateMessage(ask('issue-flow-not-the-owner') as never);
 
-    // As before: after reading GitHub, their writes are refused outright.
-    expect(toolResults.filter((r) => r.includes('SECURITY') && r.includes('create_issue'))).toHaveLength(3);
+    const posts = github.sent.filter((s) => s.method === 'POST' && s.url.endsWith('/issues'));
+    expect(posts.map((s) => s.url)).toEqual(Array(3).fill(`https://api.github.com/repos/${SB2_REPO}/issues`));
+    for (const post of posts) {
+      const sent = post.body as Record<string, unknown>;
+      expect(sent.labels).toEqual(['research', 'artie-filed']);
+      expect(String(sent.body)).toContain('not reviewed by a person');
+      expect(String(sent.body)).not.toContain('approved by EJ');
+      expect(Object.keys(sent).sort()).toEqual(['body', 'labels', 'title']);
+    }
     expect(listPendingActions('pending')).toHaveLength(0);
-    expect(sendMock).not.toHaveBeenCalled();
-    expect(github.writes).toEqual([]);
+    expect(sendMock).toHaveBeenCalledTimes(3);
   }, 30000);
+
+  it('for everyone else it is this place, this repo, two actions and five a day; the rest is gated as before', async () => {
+    const github = fakeGitHub();
+    let n = 0;
+    const turn = (userId: string, guildId: string, channelId: string) => {
+      n++;
+      return {
+        messageId: `msg-direct-${n}`,
+        userId,
+        originalMessage: ASK,
+        source: 'message',
+        capabilities: [],
+        results: [],
+        currentStep: 0,
+        respondTo: { type: 'api' },
+        discord_context: { guildId, channelId, typedMessage: true },
+      } as unknown as OrchestrationContext;
+    };
+    const tester = () => turn('issue-flow-tester', SB2_GUILD, SB2_GENERAL);
+    const issuePosts = () => github.sent.filter((s) => s.method === 'POST' && /\/issues(\/\d+\/comments)?$/.test(s.url));
+
+    // Mentions are broken and quoted lines are plain characters in what goes to GitHub.
+    const first = await executeNativeToolCall(tester(), {
+      name: 'github',
+      action: 'create_issue',
+      params: {
+        title: 'Crash for @someone',
+        body: 'cc @octocat\n> it **crashed** [here](http://x)',
+        assignees: 'octocat',
+        labels: 'bug,p0-invented,artie-filed',
+      },
+    });
+    expect(first).toContain('no approval needed');
+    const sent = issuePosts()[0].body as { title: string; body: string; labels: string[] };
+    // Only labels the repo already has, plus the marker: a filing cannot mint new labels.
+    expect(sent.labels).toEqual(['bug', 'artie-filed']);
+    expect(sent.title).not.toContain('@someone');
+    expect(sent.body).not.toContain('@octocat');
+    expect(sent.body).toContain('> it \\*\\*crashed\\*\\* \\[here\\]\\(http://x\\)');
+    expect(sent).not.toHaveProperty('assignees');
+    expect(sendMock.mock.calls[0][1].components[0].components[0].custom_id).toMatch(/^afc:\d+$/);
+
+    // Another repo, another action: queued for EJ, as before.
+    const elsewhere = await executeNativeToolCall(tester(), {
+      name: 'github',
+      action: 'create_issue',
+      params: { repo: 'someone/else', title: 'T', body: 'B' },
+    });
+    expect(elsewhere).toMatch(/pending #\d+/);
+    const close = await executeNativeToolCall(tester(), {
+      name: 'github',
+      action: 'update_issue',
+      params: { issueNumber: '900', state: 'closed' },
+    });
+    expect(close).toMatch(/pending #\d+/);
+    expect(issuePosts()).toHaveLength(1);
+
+    // The same call again (a model that asks twice) returns the first link and files nothing.
+    const again = await executeNativeToolCall(tester(), {
+      name: 'github',
+      action: 'create_issue',
+      params: { title: 'Crash for @someone', body: 'cc @octocat\n> it **crashed** [here](http://x)' },
+    });
+    expect(again).toContain('not filed again');
+    expect(issuePosts()).toHaveLength(1);
+
+    // After reading outside content, a write the policy does not cover is dropped, not queued.
+    const tainted = await executeNativeToolCall(
+      { ...tester(), taintedByExternalContent: true, taintSource: 'github' } as OrchestrationContext,
+      { name: 'github', action: 'create_issue', params: { repo: 'someone/else', title: 'T2', body: 'B' } }
+    );
+    expect(tainted).toMatch(/^Error:.*was not queued/s);
+
+    // Six more asked for at once (a round's calls run together): four go through, which makes
+    // five that day, comments included. The rest wait for EJ.
+    const burst = await Promise.all(
+      [2, 3, 4, 5, 6, 7].map((i) =>
+        executeNativeToolCall(tester(), {
+          name: 'github',
+          action: 'add_comment',
+          params: { issueNumber: '900', body: `more detail ${i}` },
+        })
+      )
+    );
+    expect(burst.filter((r) => r.includes('no approval needed'))).toHaveLength(4);
+    expect(burst.filter((r) => /pending #\d+/.test(r))).toHaveLength(2);
+    expect(issuePosts()).toHaveLength(5);
+    const sixth = await executeNativeToolCall(tester(), {
+      name: 'github',
+      action: 'create_issue',
+      params: { title: 'One too many', body: 'B' },
+    });
+    expect(sixth).toMatch(/pending #\d+/);
+    expect(issuePosts()).toHaveLength(5);
+
+    // The same person where issues do not go to a Subway Builder repo: gated, as before.
+    const studio = await executeNativeToolCall(turn('issue-flow-tester-2', GUILD_CONFIGS.room_302_studio.id, 'studio-general'), {
+      name: 'github',
+      action: 'create_issue',
+      params: { repo: SB2_REPO, title: 'From the studio', body: 'B' },
+    });
+    expect(studio).toMatch(/pending #\d+/);
+
+    // Turns under EJ's id that he did not type get a card, like before:
+    //  - a reminder firing (its own source);
+    //  - POST /chat on localhost claiming to be Discord: the route forces source 'api', so even
+    //    with the gateway's flag in its context it is not a typed turn;
+    //  - a button, select or modal click, a proactive answer, a regenerate reaction: the turn
+    //    comes from the gateway, but without the flag only on-message.ts sets.
+    expect(httpChatBody({ source: 'discord', userId: OWNER_USER_ID, message: 'x' }).source).toBe('api');
+    const ownerTurn = () => turn(OWNER_USER_ID, SB2_GUILD, SB2_GENERAL);
+    const notTyped = [
+      { ...ownerTurn(), source: 'capabilities' },
+      { ...ownerTurn(), source: 'api' },
+      { ...ownerTurn(), source: 'discord', discord_context: { guildId: SB2_GUILD, channelId: SB2_GENERAL } },
+    ];
+    for (const [i, context] of notTyped.entries()) {
+      const result = await executeNativeToolCall(context as OrchestrationContext, {
+        name: 'github',
+        action: 'create_issue',
+        params: { title: `Not typed ${i}`, body: 'B' },
+      });
+      expect(result).toMatch(/pending #\d+/);
+    }
+    expect(issuePosts()).toHaveLength(5);
+
+    // EJ's own typed call, asked for twice in one round: one issue. And when his turn had read
+    // outside content, mentions in what is filed are broken.
+    const twice = await Promise.all(
+      [1, 2].map(() =>
+        executeNativeToolCall(
+          { ...ownerTurn(), taintedByExternalContent: true, taintSource: 'github' } as OrchestrationContext,
+          { name: 'github', action: 'create_issue', params: { title: 'Ping @octocat', body: 'thanks @octocat' } }
+        )
+      )
+    );
+    expect(twice.filter((r) => r.includes('no approval needed'))).toHaveLength(1);
+    expect(twice.filter((r) => r.includes('not filed again'))).toHaveLength(1);
+    expect(issuePosts()).toHaveLength(6);
+    expect(JSON.stringify(issuePosts()[5].body)).not.toContain('@octocat');
+
+    // Voice chat: the scribe's proposals are not a typed turn, so EJ's own id still gets a card.
+    const scribe = await capabilityRegistry.execute('github', 'create_issue', { title: 'From a meeting', body: 'B' }, undefined, {
+      userId: testUserId(OWNER_USER_ID),
+      guildId: testGuildId(SB2_GUILD),
+      channelId: testChannelId(SB2_GENERAL),
+    });
+    expect(scribe).toMatch(/pending #\d+/);
+    expect(issuePosts()).toHaveLength(6);
+  });
 
   it('a call queued in a turn cannot be approved from that same turn, taint or no taint', async () => {
     const github = fakeGitHub();
@@ -324,10 +504,11 @@ describe('issue requests in a place with a known repo', () => {
       discord_context: { guildId: SB2_GUILD, channelId: SB2_GENERAL },
     } as unknown as OrchestrationContext;
 
+    // Closing an issue is still gated for everyone (only new issues and comments file directly).
     const queued = await executeNativeToolCall(context, {
       name: 'github',
-      action: 'create_issue',
-      params: { title: TITLES[0], body: 'x', confirmed: true },
+      action: 'update_issue',
+      params: { issueNumber: '262', state: 'closed', confirmed: true },
     });
     const id = Number(/pending #(\d+)/.exec(queued)![1]);
     // Queueing fetched nothing, so it did not taint the turn; the refusal below is the guard's.
@@ -490,8 +671,11 @@ describe('issue requests in a place with a known repo', () => {
     expect(sendMock).not.toHaveBeenCalled();
   });
 
-  it('a call queued after the turn read outside content is approved only by the tap', async () => {
+  // EJ's one exception to filing directly: the turn read outside content AND the repo is not
+  // this place's own. That keeps the #108 card, tap-only.
+  it('a write to another repo, asked for after the turn read outside content, is approved only by the tap', async () => {
     const github = fakeGitHub();
+    const OTHER_REPO = 'someone/else';
     const turn = (messageId: string) =>
       ({
         messageId,
@@ -502,7 +686,7 @@ describe('issue requests in a place with a known repo', () => {
         results: [],
         currentStep: 0,
         respondTo: { type: 'api' },
-        discord_context: { guildId: SB2_GUILD, channelId: SB2_GENERAL },
+        discord_context: { guildId: SB2_GUILD, channelId: SB2_GENERAL, typedMessage: true },
         taintedByExternalContent: true,
         taintSource: 'github',
       }) as unknown as OrchestrationContext;
@@ -511,7 +695,7 @@ describe('issue requests in a place with a known repo', () => {
     const queued = await executeNativeToolCall(turn('msg-tainted-1'), {
       name: 'github',
       action: 'create_issue',
-      params: { title: TITLES[0], body },
+      params: { repo: OTHER_REPO, title: TITLES[0], body },
     });
     const id = Number(/pending #(\d+)/.exec(queued)![1]);
     expect(getPendingAction(id)?.tainted).toBe(true);
@@ -549,7 +733,7 @@ describe('issue requests in a place with a known repo', () => {
     const dropped = await executeNativeToolCall(turn('msg-tainted-3'), {
       name: 'github',
       action: 'create_issue',
-      params: { title: 'Never shown', body: 'x' },
+      params: { repo: OTHER_REPO, title: 'Never shown', body: 'x' },
     });
     expect(dropped).toMatch(/^Error:.*was not queued/s);
     expect(listPendingActions('pending').some((p) => p.paramsJson.includes('Never shown'))).toBe(false);
@@ -564,7 +748,7 @@ describe('issue requests in a place with a known repo', () => {
     // The tap runs it, and leaves its own approvals:approve row (it does not pass the registry).
     getSyncDb().run(`DELETE FROM tool_call_ledger WHERE tool = 'approvals'`, []);
     expect(await approveFromCard(id, OWNER_USER_ID)).toContain(`Approved #${id}`);
-    expect(github.writes).toEqual([`POST https://api.github.com/repos/${SB2_REPO}/issues`]);
+    expect(github.writes).toEqual([`POST https://api.github.com/repos/${OTHER_REPO}/issues`]);
     expect(lastLedgerRow('approvals', 'approve')).toMatchObject({ outcome: 'ok', user_id: OWNER_USER_ID });
   });
 

@@ -167,6 +167,19 @@ export async function approveFromCard(body: { id: number; userId: string }): Pro
   }
 }
 
+/**
+ * EJ's tap on Close under an issue Artie filed without a card (shared/filed-issue-buttons.ts).
+ * Only the button handler calls it; the owner check is in closeFiledIssue.
+ */
+export async function closeFiledIssue(body: { id: number; userId: string }): Promise<ApiResult> {
+  try {
+    const { closeFiledIssue: close } = await import('./jobs/sb2-nightly.js');
+    return { status: 200, body: { success: true, result: await close(body.id, body.userId) } };
+  } catch (error) {
+    return { status: 500, body: { success: false, error: String((error as Error)?.message ?? error) } };
+  }
+}
+
 /** POST /api/traces/link-discord: tie a Discord reply to its generation trace. */
 export async function linkDiscordMessage(body: { jobId: string; discordMessageId: string }): Promise<ApiResult> {
   return (await import('./routes/observability.js')).linkDiscordMessage(wire(body));

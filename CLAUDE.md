@@ -30,7 +30,10 @@ Words: a **capability** is something Artie can do; a **tool** is only the wire f
 - Never rename for tidiness: capability names, DB tables/columns, env vars, HTTP routes, slash
   commands, ledger outcomes.
 - Gated actions (money, anything leaving Discord) queue for EJ's approval; owner-only actions
-  refuse everyone else. Don't route around either.
+  refuse everyone else. Don't route around either. Three exceptions, all GitHub create_issue /
+  add_comment only (EJ, 2026-12-09; `capabilities/issue-filing.ts`, `approval-gate.ts`): EJ's
+  typed requests, anyone's typed request in a Subway Builder place for that place's own repo
+  (5 a day each, `artie-filed`), and the nightly SB2 sweep. Voice/scribe proposals keep cards.
 
 ## Build, test, deploy
 

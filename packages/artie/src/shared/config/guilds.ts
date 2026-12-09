@@ -97,8 +97,8 @@ export interface GuildConfig {
   channelIssueRepos?: Record<string, string>;
 }
 
-const SB_REPO = 'Subway-Builder/metro-maker4';
-const SB2_REPO = 'Subway-Builder/subway-builder-2';
+export const SB_REPO = 'Subway-Builder/metro-maker4';
+export const SB2_REPO = 'Subway-Builder/subway-builder-2';
 
 /**
  * Guild configurations with type specifications

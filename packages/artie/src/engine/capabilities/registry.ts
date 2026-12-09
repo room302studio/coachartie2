@@ -6,7 +6,8 @@ import {
   formatStructuredErrorCompact,
   ParameterSchema,
 } from './call-errors.js';
-import { isOwnerConfirmed } from './approval-gate.js';
+import { isNightlySweepWrite, isOwnerConfirmed } from './approval-gate.js';
+import { afterDirectFiling, fileDirectly, prepareDirectFiling, releaseDirectFiling } from './issue-filing.js';
 import { resolveChannelParams } from './channel-names.js';
 import {
   gatesFor,
@@ -562,7 +563,35 @@ export class CapabilityRegistry {
     // Approval gate: money and anything leaving Discord (effect outside/money) needs EJ's
     // sign-off, unless EJ is the one calling and explicitly confirmed. resolveCapabilityAlias already
     // ran, so `name` is canonical here.
-    if (gates.needsApproval && !isOwnerConfirmed(context, params)) {
+    // Two exceptions, both EJ's decisions of 2026-12-09, both limited to new issues and
+    // comments: the nightly SB2 sweep's own writes (approval-gate.ts), and a typed request
+    // where his policy says it files at once (issue-filing.ts fileDirectly). Either way the
+    // canonical params are what is sent.
+    const capabilityForDirect = this.capabilities.get(name);
+    if (gates.needsApproval && name === 'github' && context && capabilityForDirect) {
+      const filing = fileDirectly(context, action, params, isTaintedTurn(context.messageId));
+      if (filing) {
+        if (filing.sameCall !== null) return filing.sameCall;
+        // Whatever happens from here, the in-flight key and the daily slot go back exactly once.
+        try {
+          const sent = await prepareDirectFiling(filing, action, params);
+          const result = await capabilityForDirect.handler({ ...sent, action }, undefined, context);
+          return await afterDirectFiling(filing, context, action, String(sent.repo), result);
+        } catch (error) {
+          logger.error(`❌ Direct filing ${name}:${action} failed:`, error);
+          // Never retried: a request that failed on the way back may have filed, and a second
+          // try would file it twice. CallerError is what the retry wrapper hands straight back.
+          if (error instanceof CallerError) throw error;
+          throw new CallerError(
+            `${String((error as Error)?.message ?? error)} (it may or may not have reached GitHub: check before filing it again)`
+          );
+        } finally {
+          releaseDirectFiling(filing);
+        }
+      }
+    }
+    const ungated = isOwnerConfirmed(context, params) || isNightlySweepWrite(context, name, action, params);
+    if (gates.needsApproval && !ungated) {
       // An identical ask already waiting (a model retry, a re-proposed scribe issue) reuses
       // that row instead of stacking a duplicate EJ would have to deny, and pings nobody.
       rec.outcome = 'queued_approval';

@@ -9,6 +9,7 @@ import { ExtractedCapability, OrchestrationContext } from '../2-turn/types.js';
 import { isOwner } from '../../shared/config/owner.js';
 import { approvalCardDescribes } from '../../shared/approval-buttons.js';
 import { noteTaintedTurn } from '../../shared/pending-actions.js';
+import { inSubwayBuilderPlace } from '../capabilities/issue-filing.js';
 
 // =====================================================
 // NATIVE TOOL EXECUTION
@@ -49,6 +50,21 @@ export const TAINTING_CAPABILITIES = new Set([
 // didn't exist (read/list instead of read_file/list_directory), and hermes was missing.
 
 /**
+ * One person's own addressed Discord message. Two things must both hold:
+ *  - the gateway said so: `typedMessage` in the turn's context, which only
+ *    gateway/1-receive/on-message.ts sets (never a button, select or modal click, whose label
+ *    a model wrote; never a proactive answer; never a regenerate reaction);
+ *  - the turn came from the gateway: the HTTP /chat route forces source 'api'
+ *    (1-intake/turns.ts), so a local caller cannot send the flag with someone's id. A reminder
+ *    ('capabilities') and a reddit mention fail here too.
+ * Only such a turn may file an issue without a card (capabilities/issue-filing.ts).
+ */
+function isTypedTurn(context: OrchestrationContext): boolean {
+  const fromGateway = context.source === 'message' || context.source === 'discord';
+  return fromGateway && context.discord_context?.typedMessage === true;
+}
+
+/**
  * Check if a capability is blocked due to taint
  * Returns error message if blocked, null if allowed
  */
@@ -78,8 +94,17 @@ function checkTaintBlock(
   // `confirmed` is stripped below, and approvals:approve stays blocked in a tainted turn.
   // Anyone else's turn, and every ungated or card-less action, is blocked as before.
   if (gates.needsApproval && isOwner(context.userId) && approvalCardDescribes(capName, actionName)) {
-    logger.warn(`🛡️ TAINT: ${capName}:${actionName} not run, goes to EJ's approval queue`);
-    // The registry marks the row it queues from this turn as tap-only (pending-actions.ts).
+    logger.warn(`🛡️ TAINT: ${capName}:${actionName} goes to the registry's gate as a tainted call`);
+    // The registry marks the row it queues from this turn as tap-only (pending-actions.ts),
+    // or files it directly when it is for this place's own repo (issue-filing.ts).
+    noteTaintedTurn(context.messageId);
+    return null;
+  }
+  // An issue or comment asked for in a Subway Builder place goes on to the registry too (EJ,
+  // 2026-12-09, issue-filing.ts): there it files in that place's repo, or, when the policy
+  // says no (another repo, over the daily cap), is dropped as a tainted call with no card.
+  const directAction = capName === 'github' && (actionName === 'create_issue' || actionName === 'add_comment');
+  if (directAction && isTypedTurn(context) && inSubwayBuilderPlace(context.discord_context)) {
     noteTaintedTurn(context.messageId);
     return null;
   }
@@ -200,6 +225,7 @@ export async function executeNativeToolCall(
       traceId: context.traceId || undefined,
       channelId: context.discord_context?.channelId,
       guildId: context.discord_context?.guildId,
+      typed: isTypedTurn(context),
     }
     // Attempts: the executor's per-tool default (installs get 1), not a hardcoded 3 (Codex crew).
   );
