@@ -17,6 +17,8 @@ const MINT_SITES: Record<string, string[]> = {
   'engine/capabilities/people/email-drafting.ts': ['discord-turn'],
   'engine/jobs/scheduler.ts': ['engine-job'],
   'engine/jobs/scribe/orchestrator.ts': ['engine-job'],
+  // The sweep's own context, and EJ's tap on a Close button (his id, checked with isOwner first).
+  'engine/jobs/sb2-nightly.ts': ['engine-job', 'discord-turn'],
   'engine/capabilities/ops/approvals.ts': ['approval-replay'],
   'engine/routes/capability-registry.ts': ['local-api'],
   // EJ in his own DM naming a server; both files check isOwner and !context.guildId first.

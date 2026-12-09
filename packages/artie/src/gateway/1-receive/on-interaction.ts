@@ -63,6 +63,8 @@ import { BEHAVIOR_BUTTON_PREFIX, handleBehaviorButton } from '../behaviors/signa
 import { buttonIdOfForm, handleComponentClick, handleFormSubmit } from './on-component-click.js';
 import { handleApprovalButton } from './on-approval-click.js';
 import { APPROVAL_BUTTON_PREFIX } from '../../shared/approval-buttons.js';
+import { handleFiledCloseButton } from './on-filed-close-click.js';
+import { FILED_CLOSE_PREFIX } from '../../shared/filed-issue-buttons.js';
 
 // Routed from the same registry register-commands.ts publishes (commands/registry.ts).
 const commands = new Map<string, any>(globalCommands.map((c) => [c.data.name, c]));
@@ -244,6 +246,11 @@ async function handleButtonInteraction(interaction: ButtonInteraction) {
   // Approval cards (apv:<pendingId>:approve|deny): one-tap Create / Skip, no LLM.
   if (interaction.customId.startsWith(APPROVAL_BUTTON_PREFIX)) {
     if (await handleApprovalButton(interaction)) return;
+  }
+
+  // Close under an issue Artie filed without a card (afc:<id>): EJ only, no model.
+  if (interaction.customId.startsWith(FILED_CLOSE_PREFIX)) {
+    if (await handleFiledCloseButton(interaction)) return;
   }
 
   // Forum-behavior "Not helpful" buttons (bhv:dismiss:<postId>).

@@ -12,6 +12,7 @@
  * real send calls capabilityRegistry.execute('email', 'send', …) for exactly that reason.
  */
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
+import { SB2_REPO } from '../../shared/config/guilds.js';
 import type { CapabilityContext } from './registry.js';
 
 /**
@@ -29,4 +30,37 @@ import type { CapabilityContext } from './registry.js';
 export function isOwnerConfirmed(context: CapabilityContext | undefined, params: unknown): boolean {
   if (!context?.userId || context.userId !== OWNER_USER_ID) return false;
   return !!(params && typeof params === 'object' && (params as Record<string, unknown>).confirmed === true);
+}
+
+/**
+ * The one standing exception to the gate: the nightly SB2 sweep (jobs/sb2-nightly.ts) files
+ * tester reports without a card. EJ, 2026-12-09, about that job: "maybe even more automated?
+ * it's easy to close or delete issues, it's bad to miss them."
+ *
+ * It is as narrow as it can be made:
+ *  - only a context object the sweep itself was handed (object identity in a private WeakSet:
+ *    no id, param or HTTP body can reproduce it, so no chat turn or local-API call qualifies);
+ *  - only github:create_issue and github:add_comment;
+ *  - only in Subway-Builder/subway-builder-2, read from the canonical params (github `prepare`
+ *    has already reduced the call to one `repo` key, shared/github-writes.ts).
+ * Everything else the sweep might call is gated like any other call. To revert: make
+ * isNightlySweepWrite return false.
+ */
+const sweepContexts = new WeakSet<object>();
+const SWEEP_ACTIONS: readonly string[] = ['create_issue', 'add_comment'];
+
+export function grantNightlySweep(context: CapabilityContext): CapabilityContext {
+  sweepContexts.add(context);
+  return context;
+}
+
+export function isNightlySweepWrite(
+  context: CapabilityContext | undefined,
+  tool: string,
+  action: string,
+  params: unknown
+): boolean {
+  if (!context || !sweepContexts.has(context)) return false;
+  if (tool !== 'github' || !SWEEP_ACTIONS.includes(action)) return false;
+  return !!params && typeof params === 'object' && (params as Record<string, unknown>).repo === SB2_REPO;
 }

@@ -6,7 +6,7 @@ import {
   formatStructuredErrorCompact,
   ParameterSchema,
 } from './call-errors.js';
-import { isOwnerConfirmed } from './approval-gate.js';
+import { isNightlySweepWrite, isOwnerConfirmed } from './approval-gate.js';
 import { resolveChannelParams } from './channel-names.js';
 import {
   gatesFor,
@@ -562,7 +562,9 @@ export class CapabilityRegistry {
     // Approval gate: money and anything leaving Discord (effect outside/money) needs EJ's
     // sign-off, unless EJ is the one calling and explicitly confirmed. resolveCapabilityAlias already
     // ran, so `name` is canonical here.
-    if (gates.needsApproval && !isOwnerConfirmed(context, params)) {
+    // The one standing exception is the nightly SB2 sweep's own issue writes (approval-gate.ts).
+    const ungated = isOwnerConfirmed(context, params) || isNightlySweepWrite(context, name, action, params);
+    if (gates.needsApproval && !ungated) {
       // An identical ask already waiting (a model retry, a re-proposed scribe issue) reuses
       // that row instead of stacking a duplicate EJ would have to deny, and pings nobody.
       rec.outcome = 'queued_approval';

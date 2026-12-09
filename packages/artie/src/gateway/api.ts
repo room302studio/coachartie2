@@ -94,6 +94,11 @@ export function channelOrParentName(channelId: string): string | undefined {
   return ch.name || undefined;
 }
 
+/** Artie's own Discord user id, or undefined when the gateway isn't up. */
+export function botUserId(): string | undefined {
+  return liveClient?.user?.id;
+}
+
 /** The guilds Artie is in, as {id, name}. Empty when the gateway isn't up. */
 export function listBotGuilds(): Array<{ id: string; name: string }> {
   if (!liveClient) {

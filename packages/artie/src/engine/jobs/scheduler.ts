@@ -83,6 +83,7 @@ const HANDLED_JOB_TYPES = new Set([
   'trend-digest',
   'heartbeat',
   'delivery-retries',
+  'sb2-nightly',
 ]);
 
 /**
@@ -451,6 +452,13 @@ export class SchedulerService {
 
         case 'delivery-retries':
           await this.executeDeliveryRetries();
+          break;
+
+        // Deliberately not in PROACTIVE_JOB_TYPES above: it runs under AUTONOMOUS_PAUSED and on
+        // rest days, because EJ asked for this job by name (2026-12-09). It never throws, so
+        // the queue never retries a half-finished sweep.
+        case 'sb2-nightly':
+          await (await import('./sb2-nightly.js')).runSb2Nightly();
           break;
 
         default:
@@ -980,6 +988,15 @@ export class SchedulerService {
       options: { immediate: false, timezone: 'America/New_York' },
     });
     logger.info(`☀️ Owner morning briefing scheduled at ${morningBriefingCron} (America/New_York)`);
+
+    // Nightly SB2 sweep: #testing-bugs threads into issues, then a digest (jobs/sb2-nightly.ts).
+    await this.scheduleTask({
+      id: 'sb2-nightly',
+      name: 'sb2-nightly',
+      cron: '30 3 * * *',
+      data: { type: 'sb2-nightly' },
+      options: { immediate: false, timezone: 'America/New_York' },
+    });
 
     // Startup notification - let owner know Artie is awake
     // Only send if ENABLE_STARTUP_NOTIFICATION is true (default: true)

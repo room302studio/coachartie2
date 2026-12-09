@@ -203,6 +203,8 @@ export async function listForumThreads(discordClient: Client, params: Record<str
       messageCount: thread.messageCount || 0,
       createdAt: thread.createdAt?.toISOString(),
       archived: thread.archived,
+      // Lets a caller tell "nothing new here" without fetching the thread (jobs/sb2-nightly.ts).
+      lastMessageId: thread.lastMessageId ?? null,
     }));
 
     return reply(200, {

@@ -73,6 +73,21 @@ export function withProvenance(body: string): string {
   return `${body.trimEnd()}\n\n---\n<sub>Posted by Coach Artie (Room 302's Discord bot), approved by EJ.</sub>\n${ARTIE_WRITE_MARKER}`;
 }
 
+/**
+ * One GitHub REST call with Artie's token, for engine jobs that read facts the capability has
+ * no action for (a repo's labels, its open issues, merged PRs: jobs/sb2-nightly.ts). `path`
+ * starts at /repos/... Reads, plus creating a label; issue and comment writes go through the
+ * capability, where the gate is.
+ */
+export async function githubApi(method: 'GET' | 'POST', path: string, body?: unknown): Promise<Response> {
+  requireToken();
+  let payload: string | undefined;
+  if (body !== undefined) {
+    payload = JSON.stringify(body);
+  }
+  return fetch(`${GITHUB_API}${path}`, { method, headers: ghHeaders(), body: payload });
+}
+
 async function ghError(response: Response, what: string): Promise<Error> {
   let message = response.statusText;
   try {
