@@ -598,7 +598,8 @@ class OpenRouterService {
    * One NATIVE tool turn (wave 8): the same request path as generateFromMessageChain — kill
    * switch, guild/daily budget, credit short-circuit, usage ledger, affordability retry, the
    * reasoning-mandatory retry, the model fallback ladder — plus `tools` and `tool_choice`.
-   * Non-streaming by design. The model is pinned to a tool-capable one (toolModelsToTry).
+   * Non-streaming by design. The model is a tool-capable one, or an auto spec whose named
+   * models all are (toolModelsToTry).
    *
    * `toolChoice: 'none'` keeps the tool list on the wire (Anthropic rejects tool_use/
    * tool_result history without tool definitions, and an identical list keeps the cached
