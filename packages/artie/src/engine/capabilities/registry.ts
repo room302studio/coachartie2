@@ -600,6 +600,9 @@ export class CapabilityRegistry {
         // A tap-only row with no card could never be approved, and nobody would have seen
         // what it writes. It does not wait in the queue.
         resolvePendingAction(id, 'denied', 'no-card');
+        // Nothing is waiting, so the ledger must not say it queued.
+        rec.outcome = 'blocked_taint';
+        rec.errorClass = 'tainted_no_card';
         logger.warn(`⏸️ Tainted call #${id} dropped: its approval card could not be posted`);
         throw new CallerError(
           `This ${name}:${action} call was not queued: this turn had read outside content, and the approval card that would show EJ the whole call could not be posted. Tell EJ it did not go through; he can ask again.`

@@ -17,6 +17,7 @@ import {
 } from '../../../shared/pending-actions.js';
 import type { RegisteredCapability, CapabilityContext } from '../registry.js';
 import { capabilityRegistry } from '../registry.js';
+import { trackRegistryCall, type RegistryCallRecord } from '../ledger.js';
 import {
   onPendingActionsExpired,
   type PendingAction,
@@ -169,11 +170,17 @@ async function approvePending(
  * calls, not a capability action or a param, so nothing a model emits can reach it.
  */
 export async function approveFromCard(id: number, callerId: string): Promise<string> {
-  if (!isOwner(callerId)) {
-    return 'Only EJ can review the approvals queue.';
-  }
-  expireStalePendingActions();
-  return approvePending(id, callerId, { tap: true });
+  // The tap skips registry.execute, so it writes its own approvals:approve ledger row, the
+  // same way a typed approve gets one. (The card's Skip goes through the registry already.)
+  const rec: RegistryCallRecord = { tool: 'approvals', action: 'approve', userId: callerId };
+  return trackRegistryCall(rec, async () => {
+    if (!isOwner(callerId)) {
+      rec.outcome = 'refused_owner';
+      return 'Only EJ can review the approvals queue.';
+    }
+    expireStalePendingActions();
+    return approvePending(id, callerId, { tap: true });
+  });
 }
 
 interface ApprovalsParams {

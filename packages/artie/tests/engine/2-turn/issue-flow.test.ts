@@ -553,10 +553,19 @@ describe('issue requests in a place with a known repo', () => {
     });
     expect(dropped).toMatch(/^Error:.*was not queued/s);
     expect(listPendingActions('pending').some((p) => p.paramsJson.includes('Never shown'))).toBe(false);
+    // The ledger says it was blocked, not that it is waiting.
+    const lastLedgerRow = (tool: string, action: string) =>
+      getSyncDb().get<{ outcome: string; error_class: string | null; user_id: string | null }>(
+        `SELECT outcome, error_class, user_id FROM tool_call_ledger WHERE tool = ? AND action = ? ORDER BY id DESC LIMIT 1`,
+        [tool, action]
+      );
+    expect(lastLedgerRow('github', 'create_issue')).toMatchObject({ outcome: 'blocked_taint', error_class: 'tainted_no_card' });
 
-    // The tap runs it.
+    // The tap runs it, and leaves its own approvals:approve row (it does not pass the registry).
+    getSyncDb().run(`DELETE FROM tool_call_ledger WHERE tool = 'approvals'`, []);
     expect(await approveFromCard(id, OWNER_USER_ID)).toContain(`Approved #${id}`);
     expect(github.writes).toEqual([`POST https://api.github.com/repos/${SB2_REPO}/issues`]);
+    expect(lastLedgerRow('approvals', 'approve')).toMatchObject({ outcome: 'ok', user_id: OWNER_USER_ID });
   });
 
   it('in a thread, the repo comes from the parent channel, not the thread title', async () => {
