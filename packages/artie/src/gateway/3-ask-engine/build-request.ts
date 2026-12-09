@@ -11,7 +11,7 @@ import { getShortCorrelationId } from '../correlation.js';
 import { processUserIntent } from '../4-reply/stream-reply.js';
 import { createDiscordReplyHandlers, type ProxyOptions } from '../4-reply/discord-reply.js';
 import {
-  fetchReplyContext,
+  fetchReplyChain,
   fetchChannelHistory,
   fetchRecentAttachments,
   fetchRecentUrls,
@@ -131,11 +131,13 @@ export async function handleMessageAsIntent(
     // batch-processed). Reads reaction-log.ts's in-memory ring buffer; no DB round trip.
     const recentReactionsNote = formatRecentReactionsNote(getRecentReactions(message.channelId));
 
-    // ENHANCED: Fetch reply context if this is a reply
-    const replyContext = await fetchReplyContext(message);
+    // If this is a reply: the chain of replies it hangs off. The last hop is the message it
+    // replies to (replyContext, as before); the ones above ride along as replyChain.
+    const replyChain = await fetchReplyChain(message);
+    const replyContext = replyChain.at(-1);
     if (replyContext) {
       logger.info(
-        `💬 Fetched reply context from @${replyContext.author} [${shortId}]: "${replyContext.content.substring(0, 50)}..."`
+        `💬 Fetched reply context from @${replyContext.author} (${replyChain.length} hop(s)) [${shortId}]: "${replyContext.content.substring(0, 50)}..."`
       );
     }
 
@@ -258,6 +260,7 @@ export async function handleMessageAsIntent(
         timestamp: replyContext.timestamp,
         isSelf: replyContext.isSelf,
       };
+      discordContext.replyChain = replyChain;
     }
     if (proxyOptions?.isProxyResponse) {
       discordContext.isProxyResponse = true;
