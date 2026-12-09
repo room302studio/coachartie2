@@ -877,7 +877,10 @@ async function respondOrObserve(turn: Turn): Promise<StepResult> {
           correlationId,
           undefined,
           guildContextToPass,
-          isProactiveAnswerFlag
+          isProactiveAnswerFlag,
+          // A mention, reply or DM: the engine never ends such a turn in silence without a
+          // second try (4-generate/generate-reply.ts).
+          { addressed: explicitlyAddressed }
         );
       } else {
         // Keyed per author, not per channel. A batch runs as ONE turn under one userId, and
@@ -894,6 +897,7 @@ async function respondOrObserve(turn: Turn): Promise<StepResult> {
             shortId,
             guildContextToPass,
             isProactiveAnswer: isProactiveAnswerFlag,
+            addressed: explicitlyAddressed,
             authorLabel: message.author.displayName || message.author.username,
             enqueuedAt: Date.now(),
           },
@@ -1019,6 +1023,8 @@ interface BurstQueueItem {
   shortId: string;
   guildContextToPass: string | undefined;
   isProactiveAnswer: boolean;
+  /** This message was a mention, a reply to Artie or a DM. */
+  addressed: boolean;
   authorLabel: string;
   /** When this item was enqueued — the anchor for "what landed after this" (channel-activity.ts). */
   enqueuedAt: number;
@@ -1086,7 +1092,8 @@ async function flushBurstBatch(unordered: BurstQueueItem[]): Promise<void> {
     const _contextData: {
       burst?: ReturnType<typeof renderBurstForContext>;
       landedWhileThinking?: string;
-    } = {};
+      addressed: boolean;
+    } = { addressed: items.some((i) => i.addressed) };
     if (burstForContext) {
       _contextData.burst = burstForContext;
     }

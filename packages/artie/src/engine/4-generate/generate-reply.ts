@@ -18,7 +18,7 @@ import {
 } from '../2-turn/tool-exposure.js';
 import { selectTools, turnSignals, LoadableTools, LOAD_TOOLS } from '../2-turn/select-tools.js';
 import { estimateWireTokens, prefixIsWarm, roundWantsCache } from '../3-context/prompt-cache.js';
-import { NATIVE_TOOL_MAX_ITERATIONS } from '../5-tool-loop/timeouts.js';
+import { NATIVE_TOOL_MAX_ITERATIONS, PER_REQUEST_TIMEOUT_MS } from '../5-tool-loop/timeouts.js';
 import { isOwner } from '../../shared/config/owner.js';
 import { capabilityRegistry } from '../capabilities/registry.js';
 import { getErrorMessage } from '../../shared/errors.js';
@@ -233,8 +233,12 @@ class ReplyGenerator {
         // Someone asked him directly and the loop ended with no words: ask once more, on a
         // named model, with everything the tools returned (EJ, 2026-12-09: "Why" in a DM, nine
         // rounds, then silence). Only if that is empty too does the turn stay silent.
-        const inTime = deps.deadlineAt === undefined || Date.now() < deps.deadlineAt;
-        if (!finalText.trim() && inTime && message.context?.isProactiveAnswer !== true) {
+        // `addressed` is set by the gateway for a mention, a reply to him or a DM
+        // (1-receive/on-message.ts); an unprompted turn that comes up empty stays quiet, as
+        // it should. The retry needs room for one full request before the soft deadline.
+        const inTime =
+          deps.deadlineAt === undefined || Date.now() + PER_REQUEST_TIMEOUT_MS < deps.deadlineAt;
+        if (!finalText.trim() && inTime && message.context?.addressed === true) {
           const retryModel = await openRouterService.namedToolModel();
           if (retryModel) {
             logger.warn(`🔧 Empty final answer for ${message.id}: one more try on ${retryModel}`);
@@ -243,16 +247,21 @@ class ReplyGenerator {
               msgs.push({ role: 'user', content: FINAL_ANSWER_NOTE });
             }
             round++;
-            const retry = await openRouterService.generateWithTools(
-              msgs,
-              toolSet.tools(),
-              message.userId,
-              `${message.id}_final_retry`,
-              retryModel,
-              { ...turn.generationOptions, toolChoice: 'none', promptCache: 'skip' }
-            );
-            billed.prompt += retry.usage.prompt_tokens;
-            finalText = retry.content ?? '';
+            try {
+              const retry = await openRouterService.generateWithTools(
+                msgs,
+                toolSet.tools(),
+                message.userId,
+                `${message.id}_final_retry`,
+                retryModel,
+                { ...turn.generationOptions, toolChoice: 'none', promptCache: 'skip' }
+              );
+              billed.prompt += retry.usage.prompt_tokens;
+              finalText = retry.content ?? '';
+            } catch (retryError) {
+              // A failed second try is no worse than the silence it was trying to avoid.
+              logger.warn(`🔧 Final-answer retry failed for ${message.id}: ${getErrorMessage(retryError)}`);
+            }
           }
         }
       } catch (loopError) {

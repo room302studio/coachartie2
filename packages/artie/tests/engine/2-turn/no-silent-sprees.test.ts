@@ -99,7 +99,7 @@ function scriptedModel(namedModelAnswer: string) {
   });
 }
 
-function dm() {
+function dm(addressed = true) {
   return {
     id: `msg-why-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     timestamp: new Date(),
@@ -108,7 +108,8 @@ function dm() {
     userId: OWNER_USER_ID,
     message: 'Why',
     respondTo: { type: 'api' as const },
-    context: { platform: 'discord', channelId: '300000000000000099' },
+    // `addressed` is what the gateway sets for a DM, a mention or a reply to him.
+    context: { platform: 'discord', channelId: '300000000000000099', addressed },
   };
 }
 
@@ -181,5 +182,15 @@ describe('a one-word DM that sets off a tool spree', () => {
     expect(requests.filter((p) => p.tool_choice === 'auto')).toHaveLength(4);
     const finals = requests.filter((p) => p.tool_choice === 'none').map((p) => p.model);
     expect(finals.slice(1)).toEqual([NAMED, 'anthropic/claude-sonnet-5']);
+
+    // A turn nobody asked for (an unprompted reply) that comes up empty is not pushed to speak.
+    createMock.mockClear();
+    scriptedModel('I should not be asked.');
+    const unprompted = await turnRunner.orchestrateMessage(dm(false) as never);
+    expect(String(unprompted ?? '').trim()).toBe('');
+    const unpromptedFinals = createMock.mock.calls
+      .map((c) => c[0] as WireRequest)
+      .filter((p) => p.tools && p.tool_choice === 'none');
+    expect(unpromptedFinals).toHaveLength(1);
   }, 30000);
 });
