@@ -172,6 +172,9 @@ function fakeGitHub(opts: { labelsStatus?: number } = {}) {
 function fakeModel() {
   return vi.spyOn(openRouterService, 'generateFromMessageChain').mockImplementation(async (messages) => {
     const prompt = String(messages[0].content);
+    if (prompt.includes('NEW MESSAGES:')) {
+      return JSON.stringify({ adds_information: prompt.includes('big map') });
+    }
     if (prompt.includes('THREAD TITLE: trains clipping through platform')) {
       return JSON.stringify({ title: 'Trains clip through the platform', area: 'area:tracks', duplicate_of: 500 });
     }
@@ -271,6 +274,15 @@ describe('nightly SB2 sweep', () => {
     expect(writes).toHaveLength(3);
     expect(model.mock.calls.length).toBe(modelCalls);
     expect(gw.sendChannelMessage.mock.calls.filter(([id]) => id !== SB2_ENGINEERING_CHANNEL)).toHaveLength(2);
+
+    // "thanks" later is not a comment; it is marked seen, so it is not judged again.
+    threads[1].messages.push(msg('1580000000000000800', 'thanks!! +1'));
+    expect((await run()).plan).toEqual([]);
+    expect(writes).toHaveLength(3);
+    expect(getThread(NEW_BUG)?.last_message_id).toBe('1580000000000000800');
+    const judged = model.mock.calls.length;
+    await run();
+    expect(model.mock.calls.length).toBe(judged);
 
     // A tester adds detail later: it goes on the same issue, with no second thread reply.
     threads[1].messages.push(msg('1580000000000000900', 'happens on the big map too'));
