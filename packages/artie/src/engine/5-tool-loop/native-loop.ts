@@ -64,8 +64,26 @@ interface ToolLoopResult {
   finalText: string;
   iterations: number;
   toolCallsMade: number;
-  stoppedReason: 'natural' | 'max_iterations' | 'deadline';
+  stoppedReason: 'natural' | 'max_iterations' | 'deadline' | 'spree';
 }
+
+/**
+ * A loop that has called this many different tools and not yet written a word is wandering,
+ * not working: it is sent straight to its final answer. EJ, 2026-12-09: a one-word DM ("Why")
+ * went nine rounds across thirteen tools (diagnose, osint, sandbox, hermes, vps_claude...) and
+ * ended with no reply. A real multi-step job stays inside two or three tools (a batch of GitHub
+ * issues is github, maybe approvals), however many calls it makes. load_tools counts as one.
+ */
+export const SPREE_DISTINCT_TOOLS = 7;
+
+/**
+ * Appended before a forced final answer. tool_choice 'none' alone was not enough on
+ * 2026-12-09: the model (google/gemini-4-neon) answered the forced final with more tool calls
+ * and no text, which is an empty reply. Said in words, every model can follow it.
+ */
+export const FINAL_ANSWER_NOTE =
+  '(System note, not from the user: this turn has no tool calls left. Answer the user now in plain text, ' +
+  'from what is above. If you could not find or do something, say so in a sentence.)';
 
 export async function runToolLoop(
   messages: ToolLoopMessage[],
@@ -89,7 +107,12 @@ export async function runToolLoop(
     return `${bestText}\n\n${note}`;
   };
 
+  const toolsCalled = new Set<string>();
+  let iterations = 0;
+  let stoppedReason: 'max_iterations' | 'spree' = 'max_iterations';
+
   for (let iteration = 1; iteration <= maxIterations; iteration++) {
+    iterations = iteration;
     if (iteration > 1 && outOfTime()) {
       return { finalText: deadlineText(), iterations: iteration - 1, toolCallsMade, stoppedReason: 'deadline' };
     }
@@ -132,7 +155,9 @@ export async function runToolLoop(
         }
         let result: string;
         try {
-          result = await deps.executeTool(toolCallToInvocation(tc.name, args));
+          const invocation = toolCallToInvocation(tc.name, args);
+          toolsCalled.add(invocation.name);
+          result = await deps.executeTool(invocation);
         } catch (error) {
           result = `Error: ${getErrorMessage(error)}`;
         }
@@ -144,13 +169,20 @@ export async function runToolLoop(
       const text = String(toolMessages[i]?.content ?? '').replace(/\s+/g, ' ').trim();
       return `${tc.name}: ${text.slice(0, 160)}`;
     });
+
+    if (!bestText && toolsCalled.size >= SPREE_DISTINCT_TOOLS) {
+      stoppedReason = 'spree';
+      break;
+    }
   }
 
   if (outOfTime()) {
-    return { finalText: deadlineText(), iterations: maxIterations, toolCallsMade, stoppedReason: 'deadline' };
+    return { finalText: deadlineText(), iterations, toolCallsMade, stoppedReason: 'deadline' };
   }
 
-  // Hit the safety cap: force a final answer with tools disabled so the model wraps up.
+  // Hit the safety cap (or wandered, see SPREE_DISTINCT_TOOLS): force a final answer with
+  // tools disabled so the model wraps up.
+  messages.push({ role: 'user', content: FINAL_ANSWER_NOTE });
   const { content } = await deps.generate(messages, []);
   let finalTextValue: string;
   if (content && content.trim()) {
@@ -160,8 +192,8 @@ export async function runToolLoop(
   }
   return {
     finalText: finalTextValue,
-    iterations: maxIterations,
+    iterations,
     toolCallsMade,
-    stoppedReason: 'max_iterations',
+    stoppedReason,
   };
 }

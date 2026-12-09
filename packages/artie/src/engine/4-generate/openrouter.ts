@@ -635,6 +635,22 @@ class OpenRouterService {
    * above. The entry stays a spec string, so the request goes to openrouter/auto with the
    * router plugin.
    */
+  /**
+   * One named model for the second try at a final answer (generate-reply.ts): SMART_MODEL when
+   * it names a model, else the first OPENROUTER_MODELS entry that is a named, tool-capable
+   * model. Never an auto spec: the retry exists because whatever the router picked said
+   * nothing. Undefined when the env names no such model.
+   */
+  async namedToolModel(): Promise<string | undefined> {
+    const candidates = [process.env.SMART_MODEL ?? '', ...this.models].map((m) => m.trim()).filter(Boolean);
+    for (const spec of candidates) {
+      if (parseAutoSpec(spec) || isAutoRouted(spec)) continue;
+      if ((await openRouterModelsService.supportsTools(spec)) === false) continue;
+      return spec;
+    }
+    return undefined;
+  }
+
   async toolModelsToTry(requested: string | undefined, thenSpec?: string): Promise<string[]> {
     const verdict = async (spec: string): Promise<{ model: string; ok: boolean; why: string }> => {
       const model = resolveModelSpec(spec).model;

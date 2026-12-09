@@ -9,7 +9,7 @@ import { getBrownoutMode, applyBrevityNote, brownoutRoute } from '../budget/brow
 import { isAutoRouted, resolveModelSpec } from '../../shared/model-spec.js';
 import { experimentManager } from '../3-context/experiments.js';
 import { errorTracker, ERROR_TYPES } from '../health/error-tracker.js';
-import { runToolLoop, type ToolLoopDeps } from '../5-tool-loop/native-loop.js';
+import { FINAL_ANSWER_NOTE, runToolLoop, type ToolLoopDeps } from '../5-tool-loop/native-loop.js';
 import {
   recordToolTurn,
   shadowRouters,
@@ -190,6 +190,12 @@ class ReplyGenerator {
           returnToolCalls = result.toolCalls;
         } else {
           returnToolCalls = [];
+          if (result.toolCalls.length > 0) {
+            // Seen 2026-12-09: the forced final came back as four more tool calls and no text.
+            logger.warn(
+              `🔧 Forced final answer: ${result.model} returned ${result.toolCalls.length} tool call(s) under tool_choice none (dropped), text ${(result.content ?? '').trim().length} chars`
+            );
+          }
         }
         return { content: result.content, toolCalls: returnToolCalls };
       };
@@ -224,6 +230,31 @@ class ReplyGenerator {
           `🔧 Native tool loop: ${result.stoppedReason} after ${result.iterations} round(s), ${result.toolCallsMade} tool call(s)`
         );
         finalText = result.finalText;
+        // Someone asked him directly and the loop ended with no words: ask once more, on a
+        // named model, with everything the tools returned (EJ, 2026-12-09: "Why" in a DM, nine
+        // rounds, then silence). Only if that is empty too does the turn stay silent.
+        const inTime = deps.deadlineAt === undefined || Date.now() < deps.deadlineAt;
+        if (!finalText.trim() && inTime && message.context?.isProactiveAnswer !== true) {
+          const retryModel = await openRouterService.namedToolModel();
+          if (retryModel) {
+            logger.warn(`🔧 Empty final answer for ${message.id}: one more try on ${retryModel}`);
+            const msgs = [...turn.modelAwareMessages];
+            if (msgs.at(-1)?.content !== FINAL_ANSWER_NOTE) {
+              msgs.push({ role: 'user', content: FINAL_ANSWER_NOTE });
+            }
+            round++;
+            const retry = await openRouterService.generateWithTools(
+              msgs,
+              toolSet.tools(),
+              message.userId,
+              `${message.id}_final_retry`,
+              retryModel,
+              { ...turn.generationOptions, toolChoice: 'none', promptCache: 'skip' }
+            );
+            billed.prompt += retry.usage.prompt_tokens;
+            finalText = retry.content ?? '';
+          }
+        }
       } catch (loopError) {
         if (round > 1 && lastText) {
           logger.warn(
