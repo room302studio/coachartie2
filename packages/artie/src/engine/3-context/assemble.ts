@@ -53,6 +53,7 @@ import { selfNotesLine } from '../capabilities/core/memory.js';
 import { getJarTippedUsd } from '../budget/jar-earnings.js';
 import { getLastTimeFacts, lastTimeLine, promisesLine } from './sources/last-time.js';
 import { listOpenPromises, withApprovalStatus } from '../../shared/db/promise-store.js';
+import { issueRepoFor } from '../../shared/config/guilds.js';
 
 // Guild ID to context path mapping (mirrors Discord guild-whitelist.ts)
 const GUILD_CONTEXT_PATHS: Record<string, string> = {
@@ -570,6 +571,19 @@ Important:
       }
     } catch (error) {
       logger.warn('🤝 Promises line unavailable for this reply', error);
+    }
+
+    // Where issues from this channel go (shared/config/guilds.ts), so he never looks it up.
+    const issueRepo = issueRepoFor(message.context?.guildId, message.context?.channelName);
+    if (issueRepo) {
+      const line = `GitHub issues raised here go to ${issueRepo}: use it as \`repo\`, never search for the repo. A write you call there (create_issue...) is queued and EJ approves it with one tap on a card.`;
+      sources.push({
+        name: 'issue_repo',
+        priority: 88,
+        tokenWeight: estimateTokens(line),
+        content: line,
+        category: 'system',
+      });
     }
 
     // Reply context - the message being replied to (if any)

@@ -6,6 +6,8 @@ import { jobTracker } from '../1-intake/job-tracker.js';
 import { toCallNotation } from '../3-context/xml-teaching.js';
 import { looksLikeFailedCall, writeLedgerRow } from '../capabilities/ledger.js';
 import { ExtractedCapability, OrchestrationContext } from '../2-turn/types.js';
+import { isOwner } from '../../shared/config/owner.js';
+import { approvalCardDescribes } from '../../shared/approval-buttons.js';
 
 // =====================================================
 // NATIVE TOOL EXECUTION
@@ -61,8 +63,22 @@ function checkTaintBlock(
   const resolved = resolveCapabilityAlias(capability.name, capability.action, undefined, { log: false });
   const capName = String(resolved.name).toLowerCase();
   const declared = capabilityRegistry.list().find((c) => c.name === capName)?.actions;
-  if (!gatesFor(declared, String(resolved.action).toLowerCase()).dangerousWhenTainted) {
+  const actionName = String(resolved.action).toLowerCase();
+  const gates = gatesFor(declared, actionName);
+  if (!gates.dangerousWhenTainted) {
     return null; // read/own actions (or undeclared ones) stay available
+  }
+
+  // A gated call in EJ's own turn does not run here either way: the registry queues it, and
+  // its card shows EJ exactly what would be written (approvalCardDescribes). That tap is the
+  // human check taint exists to force, so the call goes on to be queued instead of dying here
+  // (EJ, 2026-12-09: Artie read the repo for duplicates, which tainted the turn, and the three
+  // issues he was asked for were refused). The model can never pass the gate itself:
+  // `confirmed` is stripped below, and approvals:approve stays blocked in a tainted turn.
+  // Anyone else's turn, and every ungated or card-less action, is blocked as before.
+  if (gates.needsApproval && isOwner(context.userId) && approvalCardDescribes(capName, actionName)) {
+    logger.warn(`🛡️ TAINT: ${capName}:${actionName} not run, goes to EJ's approval queue`);
+    return null;
   }
 
   // Ledger: the registry is never reached for a blocked call, so this is its one row. The
@@ -186,7 +202,9 @@ export async function executeNativeToolCall(
   });
   context.currentStep++;
 
-  if (robust.success && shouldTaintContext(capability)) {
+  // A call that was only queued for approval fetched nothing, so it taints nothing.
+  const onlyQueued = typeof robust.data === 'string' && robust.data.startsWith('⏸️');
+  if (robust.success && !onlyQueued && shouldTaintContext(capability)) {
     context.taintedByExternalContent = true;
     context.taintSource = `${capability.name}:${capability.action}`;
     logger.warn(`🛡️ TAINT SET: context tainted by ${context.taintSource} (native tool call)`);

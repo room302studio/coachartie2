@@ -19,6 +19,7 @@ vi.mock('../../../../src/engine/jobs/scribe/propose.js', () => ({
 }));
 vi.mock('../../../../src/gateway/api.js', () => ({
   sendChunkedChannelMessage: sendChunkedChannelMessageMock,
+  guildChannelEntries: () => [],
 }));
 
 import { startScribeSession, stopScribeSession } from '../../../../src/engine/jobs/scribe/orchestrator.js';

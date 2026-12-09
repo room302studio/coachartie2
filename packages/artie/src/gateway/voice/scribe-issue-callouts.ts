@@ -6,6 +6,8 @@
  */
 import type { Client, EmbedBuilder } from 'discord.js';
 import { logger } from '../../shared/logger.js';
+import { issueRepoFor } from '../../shared/config/guilds.js';
+import { guildChannelEntries } from '../api.js';
 import { getGitHubIntegrationSafe } from '../watchers/github/issue-sync.js';
 import { listGuildWatches } from '../watchers/github/watch-list.js';
 import { cardToEmbed, numbered, truncate } from '../watchers/github/cards.js';
@@ -78,13 +80,20 @@ export function extractIssueRefs(text: string): number[] {
 
 /**
  * The repo a meeting's numbers refer to: the one repo watched in its text channel, or (only if
- * the channel has none, or several) SCRIBE_ISSUE_REPO / metro-maker4. Never both: a number
+ * the channel has none, or several) the channel's issue repo from guild config, then
+ * SCRIBE_ISSUE_REPO / metro-maker4. Never more than one: a number
  * missing from the channel's repo must not pull a same-numbered issue from another one.
  */
 function meetingRepo(guildId: string, textChannelId: string): string {
   const inChannel = listGuildWatches(guildId, textChannelId).filter((w) => w.isActive);
   if (inChannel.length === 1) {
     return inChannel[0].repo;
+  }
+  // Then the channel's own issue repo (#sb2-engineering means subway-builder-2 numbers).
+  const channelName = guildChannelEntries(guildId).find((c) => c.id === textChannelId)?.name;
+  const here = issueRepoFor(guildId, channelName);
+  if (here) {
+    return here;
   }
   return process.env.SCRIBE_ISSUE_REPO || DEFAULT_REPO;
 }

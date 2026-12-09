@@ -40,25 +40,68 @@ function oneLine(text: string, max: number): string {
   return `${flat.slice(0, max - 1).trimEnd()}…`;
 }
 
-/** What the card says: the repo, the title, and the start of the body. */
+/** The start of a long text, saying how much was left off so a hidden tail is never a surprise. */
+function excerpt(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (flat.length <= max) return flat;
+  const shown = flat.slice(0, max).trimEnd();
+  return `${shown}… (+${flat.length - shown.length} more chars)`;
+}
+
+/**
+ * The gated calls whose card says everything the call will do: where it lands, and the words
+ * it writes. Only these get a card at the moment they are queued, and only these may be queued
+ * from a turn that has read outside content (5-tool-loop/execute-tool-call.ts): the card is
+ * the human check, so it has to show the whole ask. An email or a payment is not on the list;
+ * its details don't belong in a channel.
+ */
+const CARD_ACTIONS: Record<string, readonly string[]> = {
+  github: ['create_issue', 'update_issue', 'add_comment', 'add_labels', 'remove_label'],
+};
+
+export function approvalCardDescribes(tool: string, action: string): boolean {
+  return (CARD_ACTIONS[tool] ?? []).includes(action);
+}
+
+function labelList(raw: unknown): string {
+  if (Array.isArray(raw)) return raw.map(String).join(', ');
+  if (typeof raw === 'string') return raw.trim();
+  return '';
+}
+
+/** What the card says: the repo, the title, labels and other changes, and the start of the body. */
 export function approvalCardText(pending: PendingAction): string {
   const params = readParams(pending);
   const repo = String(params.repo ?? '');
   const title = String(params.title ?? '');
   const body = String(params.body ?? params.description ?? pending.content ?? '');
+  const issue = String(params.issueNumber ?? params.issue ?? params.number ?? '');
 
   let head: string;
-  if (pending.action === 'update_issue' && params.issueNumber) {
-    head = `**#${pending.id}** update ${repo}#${String(params.issueNumber)}`;
+  if (pending.action === 'update_issue' && issue) {
+    head = `**#${pending.id}** update ${repo}#${issue}`;
   } else if (pending.action === 'create_issue') {
     head = `**#${pending.id}** new issue in ${repo}`;
+  } else if (pending.tool === 'github' && issue) {
+    head = `**#${pending.id}** ${pending.action.replace(/_/g, ' ')} on ${repo}#${issue}`;
   } else {
     head = `**#${pending.id}** ${pending.tool}:${pending.action}`;
   }
 
   const lines = [head];
   if (title) lines.push(`> **${oneLine(title, 200)}**`);
-  if (body) lines.push(`> ${oneLine(body, 280)}`);
+  const facts: string[] = [];
+  const labels = labelList(params.labels ?? params.label);
+  if (labels) facts.push(`labels: ${oneLine(labels, 120)}`);
+  if (pending.action === 'update_issue') {
+    if (params.state) facts.push(`state: ${String(params.state)}`);
+    const reason = params.state_reason ?? params.stateReason;
+    if (reason) facts.push(`reason: ${String(reason)}`);
+    if (params.duplicateOf) facts.push(`duplicate of #${String(params.duplicateOf)}`);
+    if (params.assignees) facts.push(`assignees: ${oneLine(labelList(params.assignees), 80)}`);
+  }
+  if (facts.length > 0) lines.push(`> ${facts.join(' · ')}`);
+  if (body) lines.push(`> ${excerpt(body, 300)}`);
   return lines.join('\n');
 }
 

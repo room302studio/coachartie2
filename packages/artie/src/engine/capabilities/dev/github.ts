@@ -1,7 +1,10 @@
 import { logger } from '../../../shared/logger.js';
 import { clampInt } from '../args.js';
 
-import { RegisteredCapability } from '../registry.js';
+import { RegisteredCapability, type CapabilityContext } from '../registry.js';
+import { CallerError } from '../../../shared/errors.js';
+import { issueRepoFor } from '../../../shared/config/guilds.js';
+import * as gateway from '../../../gateway/api.js';
 
 // =====================================================
 // Issue-clerk helpers (2026-11-13). Shared by the write actions and the triage reads.
@@ -260,7 +263,94 @@ export const githubCapability: RegisteredCapability = {
     '<capability name="github" action="search_issues" repo="owner/repo" keywords="save crash" />',
   ],
 
-  handler: async (params: any, _content: string | undefined) => {
+  prepare: prepareGithubCall,
+
+  handler: async (params: any, content: string | undefined) => {
+    try {
+      return await runGithubAction(params, content);
+    } catch (error) {
+      throw asCallerError(error);
+    }
+  },
+};
+
+/**
+ * A call that is wrong as asked (a missing or malformed param, a repo that isn't there) fails
+ * the same way every time: CallerError, so the retry wrapper returns it to the model at once
+ * instead of running it three times (2026-12-09: list_issues with no repo, 3 attempts).
+ * Network and API failures stay ordinary errors and keep their retries.
+ */
+const WRONG_AS_ASKED = /^(Missing required parameter|Missing or (invalid|unknown) |Invalid |\w+ needs "|Repository "[^"]*" not found)/;
+
+function asCallerError(error: unknown): unknown {
+  if (error instanceof Error && !(error instanceof CallerError) && WRONG_AS_ASKED.test(error.message)) {
+    return new CallerError(error.message);
+  }
+  return error;
+}
+
+function hasText(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/** The repo issues from this conversation's channel go to (shared/config/guilds.ts), if any. */
+function placeRepo(context: CapabilityContext | undefined): string | null {
+  if (!context?.guildId) {
+    return null;
+  }
+  let channelName: string | undefined;
+  if (context.channelId) {
+    channelName = gateway.guildChannelEntries(context.guildId).find((c) => c.id === context.channelId)?.name;
+  }
+  return issueRepoFor(context.guildId, channelName);
+}
+
+/**
+ * Before the gates (registry.ts `prepare`):
+ *  - search_repositories takes the words models actually send (`keywords`, `q`...) as `query`;
+ *  - a call with no repo gets this place's repo, so the queued call and its approval card are
+ *    complete, and nobody searches GitHub or Discord for a name the config already knows;
+ *  - a create_issue that could never be created (no title, no usable repo) is refused here
+ *    instead of being queued with a card EJ would tap for nothing.
+ */
+function prepareGithubCall(
+  action: string,
+  params: Record<string, unknown>,
+  context?: CapabilityContext
+): Record<string, unknown> {
+  if (action === 'search_repositories') {
+    if (hasText(params.query)) {
+      return params;
+    }
+    const alias = [params.keywords, params.q, params.search, params.term, params.name].find(hasText);
+    if (alias) {
+      return { ...params, query: alias };
+    }
+    return params;
+  }
+  let out = params;
+  if (![params.repo, params.repository, params.project, params.query].some(hasText)) {
+    const repo = placeRepo(context);
+    if (repo) {
+      out = { ...params, repo };
+    }
+  }
+  if (action === 'create_issue') {
+    const repo = [out.repo, out.repository, out.project, out.query].find(hasText);
+    if (!repo) {
+      throw new CallerError('Missing required parameter "repo" (owner/repository) for github:create_issue.');
+    }
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo.trim())) {
+      throw new CallerError(`Invalid repo "${repo}". Use "owner/repository", e.g. "Subway-Builder/metro-maker4".`);
+    }
+    if (!hasText(out.title)) {
+      throw new CallerError('Missing required parameter "title" for github:create_issue.');
+    }
+  }
+  return out;
+}
+
+async function runGithubAction(params: any, _content: string | undefined): Promise<string> {
     const action = params.action;
 
     switch (action) {
@@ -301,8 +391,7 @@ export const githubCapability: RegisteredCapability = {
           `Missing or unknown github "action" (you sent action="${action ?? '(none)'}"). You MUST include an action attribute, e.g. <capability name="github" action="create_issue" repo="owner/repo" title="Bug title" body="Details" />. Available actions: ${githubCapability.supportedActions.join(', ')}`
         );
     }
-  },
-};
+}
 
 const githubActions = {
   get_releases: async (params: { repo?: string; query?: string; limit?: number }) => {

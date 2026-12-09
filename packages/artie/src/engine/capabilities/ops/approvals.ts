@@ -82,6 +82,19 @@ onPendingActionsExpired((expired) => {
   }
 });
 
+/** The message id of the turn that queued this ask, if it came from one. */
+function queuedInMessage(pending: PendingAction): string | undefined {
+  try {
+    const messageId: unknown = JSON.parse(pending.contextJson || '{}').messageId;
+    if (typeof messageId === 'string' && messageId) {
+      return messageId;
+    }
+  } catch {
+    // no readable context
+  }
+  return undefined;
+}
+
 interface ApprovalsParams {
   action: string;
   id?: string | number;
@@ -140,6 +153,13 @@ async function handleApprovals(
         }
         if (pending.status !== 'pending') {
           return `#${id} was already ${pending.status}, resolved by ${pending.resolvedBy ?? 'unknown'}.`;
+        }
+        // Queued and approved inside one turn would be Artie approving his own ask: EJ has
+        // not seen it yet. Until 2026-12-09 only the taint flag happened to stop this, and
+        // only for tools that set it. The card click and a later "approve N" from EJ carry
+        // no message id or a different one.
+        if (ctx?.messageId && queuedInMessage(pending) === ctx.messageId) {
+          return `#${id} was queued in this same turn, so it can't be approved from it. EJ approves it himself (its card, or a later message). Don't ask him to type anything; say it is waiting for his tap.`;
         }
 
         resolvePendingAction(id, 'approved', callerId);

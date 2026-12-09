@@ -636,8 +636,11 @@ class CapabilityRunner {
       mcp_client: 'The external tool service might be temporarily unavailable',
     };
 
-    const suggestion =
-      suggestions[baseName as keyof typeof suggestions] || 'Please try again later';
+    let suggestion = suggestions[baseName as keyof typeof suggestions] || 'Please try again later';
+    // Wrong as asked: "try again later" would send the model back with the same call.
+    if (error instanceof CallerError && !Object.hasOwn(suggestions, baseName)) {
+      suggestion = 'It was not retried: the same call fails the same way. Change what the error names and call again.';
+    }
 
     return `I encountered an issue with the ${baseName} ${action} operation: ${errorMsg}. ${suggestion}`;
   }
