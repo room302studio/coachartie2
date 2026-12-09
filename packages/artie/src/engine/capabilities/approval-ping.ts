@@ -53,8 +53,12 @@ export async function postApprovalCardHere(input: {
   if (!pending) {
     return false;
   }
+  const card = approvalCard(pending);
+  if (!card) {
+    return false;
+  }
   try {
-    const result = await sendChannelMessage(context.channelId, approvalCard(pending));
+    const result = await sendChannelMessage(context.channelId, card);
     if (result.status < 400) {
       return true;
     }
@@ -82,6 +86,10 @@ function stringParam(params: Record<string, unknown>, ...keys: string[]): string
     }
     if (typeof value === 'number') {
       return String(value);
+    }
+    // GitHub writes are stored canonical (shared/github-writes.ts): labels are a list.
+    if (Array.isArray(value) && value.length > 0) {
+      return value.map(String).join(', ');
     }
   }
   return undefined;

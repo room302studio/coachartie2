@@ -8,6 +8,7 @@
  * posts cards, the gateway handles clicks), so it lives in shared/ and imports neither.
  */
 import type { PendingAction } from './pending-actions.js';
+import { canonicalGithubWrite, isGithubWrite } from './github-writes.js';
 
 export const APPROVAL_BUTTON_PREFIX = 'apv:';
 
@@ -34,26 +35,20 @@ function readParams(pending: PendingAction): Record<string, unknown> {
   return {};
 }
 
-/**
- * Card text is written by the model, possibly after reading an outside page: it must not ping
- * anyone. A zero-width space after each @ leaves it readable and breaks <@id>, @everyone, @here.
- */
-function noPings(text: string): string {
-  return text.replace(/@/g, '@​');
-}
-
 function oneLine(text: string, max: number): string {
   const flat = text.replace(/\s+/g, ' ').trim();
   if (flat.length <= max) return flat;
   return `${flat.slice(0, max - 1).trimEnd()}…`;
 }
 
-/** The start of a long text, saying how much was left off so a hidden tail is never a surprise. */
-function excerpt(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  if (flat.length <= max) return flat;
-  const shown = flat.slice(0, max).trimEnd();
-  return `${shown}… (+${flat.length - shown.length} more chars)`;
+/**
+ * Card text is written by the model, possibly after reading an outside page, so it is shown
+ * as plain characters: a backslash before everything Discord would format (a ||spoiler|| hides
+ * words, [text](url) masks a link, backticks and * _ ~ restyle), and a zero-width space after
+ * each @ so <@id>, @everyone and @here ping nobody.
+ */
+function plain(text: string): string {
+  return text.replace(/[\\|*_~`[\]()<>]/g, '\\$&').replace(/@/g, '@\u200b');
 }
 
 /**
@@ -71,55 +66,156 @@ export function approvalCardDescribes(tool: string, action: string): boolean {
   return (CARD_ACTIONS[tool] ?? []).includes(action);
 }
 
-function labelList(raw: unknown): string {
-  if (Array.isArray(raw)) return raw.map(String).join(', ');
-  if (typeof raw === 'string') return raw.trim();
-  return '';
+/**
+ * Room for the whole card under Discord's 2000 characters, with space left for the outcome
+ * line the click handler appends when it edits the card (on-approval-click.ts): a card that
+ * could not be edited would keep its live buttons.
+ */
+const CARD_MAX = 1600;
+const BODY_EXCERPT = 300;
+const TITLE_MAX = 150;
+const LIST_MAX = 100;
+const SHORT_MAX = 40;
+
+const HEADS: Record<string, string> = {
+  create_issue: 'new issue in',
+  update_issue: 'update',
+  add_comment: 'comment on',
+  add_labels: 'add labels on',
+  remove_label: 'remove label on',
+};
+
+interface BuiltCard {
+  text: string;
+  /** The whole call as plain text, set when the card had to leave part of it out. */
+  cutRecord: string | null;
 }
 
-/** What the card says: the repo, the title, labels and other changes, and the start of the body. */
-export function approvalCardText(pending: PendingAction): string {
-  const params = readParams(pending);
-  const repo = String(params.repo ?? '');
-  const title = String(params.title ?? '');
-  const body = String(params.body ?? params.description ?? pending.content ?? '');
-  const issue = String(params.issueNumber ?? params.issue ?? params.number ?? '');
+/**
+ * The card for a GitHub write, from the same canonical fields the approved call runs with
+ * (github-writes.ts), never from the raw params. Null when the call names no usable repo (or
+ * could not run for another reason): a card that cannot say where it writes is not shown.
+ */
+function githubCard(pending: PendingAction): BuiltCard | null {
+  const write = canonicalGithubWrite(pending.action, readParams(pending), pending.content);
+  if (write.problem) {
+    return null;
+  }
+  const p = write.params;
+  let cut = false;
+  const field = (value: unknown, max: number): string => {
+    let raw = String(value ?? '');
+    if (Array.isArray(value)) {
+      raw = value.map(String).join(', ');
+    }
+    const flat = raw.replace(/\s+/g, ' ').trim();
+    if (flat.length > max) {
+      cut = true;
+    }
+    return plain(oneLine(flat, max));
+  };
 
-  let head: string;
-  if (pending.action === 'update_issue' && issue) {
-    head = `**#${pending.id}** update ${repo}#${issue}`;
-  } else if (pending.action === 'create_issue') {
-    head = `**#${pending.id}** new issue in ${repo}`;
-  } else if (pending.tool === 'github' && issue) {
-    head = `**#${pending.id}** ${pending.action.replace(/_/g, ' ')} on ${repo}#${issue}`;
-  } else {
-    head = `**#${pending.id}** ${pending.tool}:${pending.action}`;
+  let target = field(p.repo, LIST_MAX);
+  if (p.issueNumber !== undefined) {
+    target += `#${String(p.issueNumber)}`;
+  }
+  const lines = [`**#${pending.id}** ${HEADS[pending.action]} ${target}`];
+  if (p.title !== undefined) {
+    lines.push(`> **${field(p.title, TITLE_MAX)}**`);
   }
 
-  const lines = [head];
-  if (title) lines.push(`> **${oneLine(title, 200)}**`);
   const facts: string[] = [];
-  const labels = labelList(params.labels ?? params.label);
-  if (labels) facts.push(`labels: ${oneLine(labels, 120)}`);
-  if (pending.action === 'update_issue') {
-    if (params.state) facts.push(`state: ${String(params.state)}`);
-    const reason = params.state_reason ?? params.stateReason;
-    if (reason) facts.push(`reason: ${String(reason)}`);
-    if (params.duplicateOf) facts.push(`duplicate of #${String(params.duplicateOf)}`);
-    if (params.assignees) facts.push(`assignees: ${oneLine(labelList(params.assignees), 80)}`);
+  if (p.state !== undefined) facts.push(`state: ${field(p.state, SHORT_MAX)}`);
+  if (p.state_reason !== undefined) facts.push(`reason: ${field(p.state_reason, SHORT_MAX)}`);
+  if (p.duplicateOf !== undefined) facts.push(`duplicate of #${String(p.duplicateOf)}`);
+  if (p.labels !== undefined && pending.action === 'update_issue') {
+    // PATCH semantics: the issue's labels become exactly this list.
+    facts.push(`labels → ${field(p.labels, LIST_MAX)} (replaces all)`);
+  } else if (p.labels !== undefined && pending.action === 'add_labels') {
+    facts.push(`add labels: ${field(p.labels, LIST_MAX)}`);
+  } else if (p.labels !== undefined) {
+    facts.push(`labels: ${field(p.labels, LIST_MAX)}`);
   }
-  if (facts.length > 0) lines.push(`> ${facts.join(' · ')}`);
-  if (body) lines.push(`> ${excerpt(body, 300)}`);
-  return noPings(lines.join('\n'));
+  if (p.label !== undefined) facts.push(`remove label: ${field(p.label, LIST_MAX)}`);
+  if (p.assignees !== undefined) facts.push(`assignees: ${field(p.assignees, LIST_MAX)}`);
+  if (facts.length > 0) {
+    lines.push(`> ${facts.join(' · ')}`);
+  }
+
+  if (p.body !== undefined) {
+    const body = String(p.body).replace(/\s+/g, ' ').trim();
+    const head = lines.join('\n');
+    const whole = `> ${plain(body)}`;
+    // A row queued after the turn read outside content shows every word of the body when it
+    // fits; an ordinary row shows the start and says how much more there is.
+    if ((pending.tainted || body.length <= BODY_EXCERPT) && head.length + 1 + whole.length <= CARD_MAX) {
+      lines.push(whole);
+    } else {
+      const shown = body.slice(0, BODY_EXCERPT).trimEnd();
+      cut = true;
+      lines.push(`> ${plain(shown)}… (+${body.length - shown.length} more chars)`);
+    }
+  }
+
+  let text = lines.join('\n');
+  if (text.length > CARD_MAX) {
+    cut = true;
+    text = `${text.slice(0, CARD_MAX - 1).replace(/\\+$/, '')}…`;
+  }
+  if (!cut) {
+    return { text, cutRecord: null };
+  }
+  const record = [`github:${pending.action} (pending #${pending.id})`];
+  for (const [key, value] of Object.entries(p)) {
+    if (key === 'body') continue;
+    let shown = String(value);
+    if (Array.isArray(value)) {
+      shown = value.map(String).join(', ');
+    }
+    record.push(`${key}: ${shown}`);
+  }
+  if (p.body !== undefined) {
+    record.push('', String(p.body));
+  }
+  return { text, cutRecord: record.join('\n') };
 }
 
-/** Message body for sendChannelMessage: the card text plus one row [Create] [Skip]. */
-export function approvalCard(pending: PendingAction): { content: string; components: Array<Record<string, unknown>> } {
+function buildCard(pending: PendingAction): BuiltCard | null {
+  if (pending.tool === 'github' && isGithubWrite(pending.action)) {
+    return githubCard(pending);
+  }
+  // Anything else says only what it is: an email draft or an amount stays out of channels.
+  return { text: `**#${pending.id}** ${plain(oneLine(`${pending.tool}:${pending.action}`, LIST_MAX))}`, cutRecord: null };
+}
+
+/** What the card says. Empty when there is no card to show (see githubCard). */
+export function approvalCardText(pending: PendingAction): string {
+  return buildCard(pending)?.text ?? '';
+}
+
+export interface ApprovalCardMessage {
+  content: string;
+  components: Array<Record<string, unknown>>;
+  fileBase64?: string;
+  fileName?: string;
+}
+
+/**
+ * Message body for sendChannelMessage: the card text plus one row [Create] [Skip]. Null when
+ * the call has no card (no usable repo). A tap-only row (PendingAction.tainted) whose card had
+ * to leave something out carries the whole call as an attached .txt, so the tap is never on
+ * text EJ could not read in full.
+ */
+export function approvalCard(pending: PendingAction): ApprovalCardMessage | null {
+  const built = buildCard(pending);
+  if (!built) {
+    return null;
+  }
   let approveLabel = 'Approve';
   if (pending.action === 'create_issue') approveLabel = 'Create';
   if (pending.action === 'update_issue') approveLabel = 'Update';
-  return {
-    content: approvalCardText(pending),
+  const card: ApprovalCardMessage = {
+    content: built.text,
     components: [
       {
         type: 1,
@@ -130,6 +226,12 @@ export function approvalCard(pending: PendingAction): { content: string; compone
       },
     ],
   };
+  if (pending.tainted && built.cutRecord !== null) {
+    card.content = `${built.text}\n-# the full text is in the attached file`;
+    card.fileBase64 = Buffer.from(built.cutRecord, 'utf8').toString('base64');
+    card.fileName = `pending-${pending.id}.txt`;
+  }
+  return card;
 }
 
 /** The first GitHub issue/PR URL in a tool result, for the "created → link" line. */

@@ -92,8 +92,10 @@ describe('github gating', () => {
     expect(second).toContain('already waiting');
     expect(second).toContain("needs EJ's approval");
     expect(second).toContain(`#${id}`);
+    // Stored in the one canonical shape (shared/github-writes.ts), whatever the call sent.
+    const stored = canonicalJson({ repo: 'o/r', issueNumber: 6, labels: ['bug'] });
     const rows = listPendingActions('pending').filter(
-      (p) => p.tool === 'github' && p.action === 'add_labels' && p.paramsJson === canonicalJson(params)
+      (p) => p.tool === 'github' && p.action === 'add_labels' && p.paramsJson === stored
     );
     expect(rows).toHaveLength(1);
   });

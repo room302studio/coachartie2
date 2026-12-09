@@ -53,7 +53,8 @@ describe('native tool call: the model entry point', () => {
     const row = getPendingAction(id)!;
     const stored = JSON.parse(row.paramsJson);
     expect(stored.confirmed).toBeUndefined();
-    expect(stored).toMatchObject({ repo: 'o/r', issueNumber: '41', labels: 'bug,P2' });
+    // Canonical shape (shared/github-writes.ts): a number and a label list.
+    expect(stored).toEqual({ repo: 'o/r', issueNumber: 41, labels: ['bug', 'P2'] });
   });
 
   it('reads run straight through the native path', async () => {

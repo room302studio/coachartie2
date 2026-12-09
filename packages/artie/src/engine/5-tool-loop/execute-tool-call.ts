@@ -8,6 +8,7 @@ import { looksLikeFailedCall, writeLedgerRow } from '../capabilities/ledger.js';
 import { ExtractedCapability, OrchestrationContext } from '../2-turn/types.js';
 import { isOwner } from '../../shared/config/owner.js';
 import { approvalCardDescribes } from '../../shared/approval-buttons.js';
+import { noteTaintedTurn } from '../../shared/pending-actions.js';
 
 // =====================================================
 // NATIVE TOOL EXECUTION
@@ -78,6 +79,8 @@ function checkTaintBlock(
   // Anyone else's turn, and every ungated or card-less action, is blocked as before.
   if (gates.needsApproval && isOwner(context.userId) && approvalCardDescribes(capName, actionName)) {
     logger.warn(`🛡️ TAINT: ${capName}:${actionName} not run, goes to EJ's approval queue`);
+    // The registry marks the row it queues from this turn as tap-only (pending-actions.ts).
+    noteTaintedTurn(context.messageId);
     return null;
   }
 

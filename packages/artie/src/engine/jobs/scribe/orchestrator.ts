@@ -297,8 +297,10 @@ export async function postApprovalCards(channelId: string, pendingIds: number[])
   for (const id of pendingIds) {
     const pending = getPendingAction(id);
     if (!pending || pending.status !== 'pending') continue;
+    const card = approvalCard(pending);
+    if (!card) continue;
     try {
-      const result = await sendChannelMessage(channelId, approvalCard(pending));
+      const result = await sendChannelMessage(channelId, card);
       if (result.status < 400) {
         sent += 1;
       } else {

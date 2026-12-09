@@ -95,6 +95,87 @@ function queuedInMessage(pending: PendingAction): string | undefined {
   return undefined;
 }
 
+/**
+ * Approve one pending action and run it. `tap` is true only for EJ's click on the card
+ * (approveFromCard below); the approvals capability, which a model or a typed "approve 12"
+ * reaches, always passes false.
+ */
+async function approvePending(
+  idRaw: unknown,
+  callerId: string,
+  via: { tap: boolean; messageId?: string }
+): Promise<string> {
+  const id = Number(idRaw);
+  if (!idRaw || Number.isNaN(id)) {
+    throw new Error('approve needs an id — see "approvals:list" for pending ids.');
+  }
+  const pending = getPendingAction(id);
+  if (!pending) {
+    throw new Error(`No pending action #${id}.`);
+  }
+  if (pending.status !== 'pending') {
+    return `#${id} was already ${pending.status}, resolved by ${pending.resolvedBy ?? 'unknown'}.`;
+  }
+  // Queued and approved inside one turn would be Artie approving his own ask: EJ has
+  // not seen it yet. Until 2026-12-09 only the taint flag happened to stop this, and
+  // only for tools that set it. The card click and a later "approve N" from EJ carry
+  // no message id or a different one.
+  if (via.messageId && queuedInMessage(pending) === via.messageId) {
+    return `#${id} was queued in this same turn, so it can't be approved from it. EJ approves it himself (its card, or a later message). Don't ask him to type anything; say it is waiting for his tap.`;
+  }
+  // Queued from a turn that had read outside content (PendingAction.tainted): that content
+  // may have written the call, and a later turn's "approve 12" goes through a model that the
+  // same content can steer. Only the click on the card, which shows the whole call, counts.
+  if (pending.tainted && !via.tap) {
+    return `#${id} was queued after reading outside content, so only EJ's tap on its card approves it. It is still waiting; say so, and don't ask him to type anything.`;
+  }
+
+  resolvePendingAction(id, 'approved', callerId);
+  logger.info(`✅ Approval #${id} approved by ${callerId}: ${pending.tool}:${pending.action}`);
+
+  // 'approved' (written above, before the run) is the claim that stops a double approve
+  // from running it twice; the outcome lands after (2026-10-31).
+  let result: string;
+  try {
+    const originalParams = JSON.parse(pending.paramsJson || '{}');
+    const originalContext = JSON.parse(pending.contextJson || '{}');
+    result = await capabilityRegistry.execute(
+      pending.tool,
+      pending.action,
+      { ...originalParams, confirmed: true },
+      // The original call's `content` arg (e.g. a drafted email's body) — rides
+      // separately from params, so it has to be replayed separately too. Without this,
+      // approving a gated call whose payload is in `content` (the drafting flow's
+      // email:send, specifically) would replay with no body at all.
+      pending.content ?? undefined,
+      // Replay with the ORIGINAL guildId/channelId/messageId (so a tool that reads
+      // context behaves the way it would have at the original call site), but userId
+      // is always the owner now — that's what satisfies isOwnerConfirmed().
+      mintTrusted({ ...originalContext, userId: callerId }, 'approval-replay')
+    );
+  } catch (error) {
+    markPendingActionOutcome(id, 'failed');
+    void notifyRequester(pending, 'failed');
+    throw error;
+  }
+  markPendingActionOutcome(id, 'executed');
+  void notifyRequester(pending, 'executed');
+  return `✅ Approved #${id} and ran ${pending.tool}:${pending.action}:\n${result}`;
+}
+
+/**
+ * EJ's click on an approval card's approve button (gateway/1-receive/on-approval-click.ts, by
+ * way of engine/api.ts). The one way a tap-only row is approved: it is a function the gateway
+ * calls, not a capability action or a param, so nothing a model emits can reach it.
+ */
+export async function approveFromCard(id: number, callerId: string): Promise<string> {
+  if (!isOwner(callerId)) {
+    return 'Only EJ can review the approvals queue.';
+  }
+  expireStalePendingActions();
+  return approvePending(id, callerId, { tap: true });
+}
+
 interface ApprovalsParams {
   action: string;
   id?: string | number;
@@ -142,58 +223,8 @@ async function handleApprovals(
         return `⏸️ ${pending.length} pending action(s):\n${formatted}`;
       }
 
-      case 'approve': {
-        const id = Number(idRaw);
-        if (!idRaw || Number.isNaN(id)) {
-          throw new Error('approve needs an id — see "approvals:list" for pending ids.');
-        }
-        const pending = getPendingAction(id);
-        if (!pending) {
-          throw new Error(`No pending action #${id}.`);
-        }
-        if (pending.status !== 'pending') {
-          return `#${id} was already ${pending.status}, resolved by ${pending.resolvedBy ?? 'unknown'}.`;
-        }
-        // Queued and approved inside one turn would be Artie approving his own ask: EJ has
-        // not seen it yet. Until 2026-12-09 only the taint flag happened to stop this, and
-        // only for tools that set it. The card click and a later "approve N" from EJ carry
-        // no message id or a different one.
-        if (ctx?.messageId && queuedInMessage(pending) === ctx.messageId) {
-          return `#${id} was queued in this same turn, so it can't be approved from it. EJ approves it himself (its card, or a later message). Don't ask him to type anything; say it is waiting for his tap.`;
-        }
-
-        resolvePendingAction(id, 'approved', callerId);
-        logger.info(`✅ Approval #${id} approved by ${callerId}: ${pending.tool}:${pending.action}`);
-
-        // 'approved' (written above, before the run) is the claim that stops a double approve
-        // from running it twice; the outcome lands after (2026-10-31).
-        let result: string;
-        try {
-          const originalParams = JSON.parse(pending.paramsJson || '{}');
-          const originalContext = JSON.parse(pending.contextJson || '{}');
-          result = await capabilityRegistry.execute(
-            pending.tool,
-            pending.action,
-            { ...originalParams, confirmed: true },
-            // The original call's `content` arg (e.g. a drafted email's body) — rides
-            // separately from params, so it has to be replayed separately too. Without this,
-            // approving a gated call whose payload is in `content` (the drafting flow's
-            // email:send, specifically) would replay with no body at all.
-            pending.content ?? undefined,
-            // Replay with the ORIGINAL guildId/channelId/messageId (so a tool that reads
-            // context behaves the way it would have at the original call site), but userId
-            // is always the owner now — that's what satisfies isOwnerConfirmed().
-            mintTrusted({ ...originalContext, userId: callerId }, 'approval-replay')
-          );
-        } catch (error) {
-          markPendingActionOutcome(id, 'failed');
-          void notifyRequester(pending, 'failed');
-          throw error;
-        }
-        markPendingActionOutcome(id, 'executed');
-        void notifyRequester(pending, 'executed');
-        return `✅ Approved #${id} and ran ${pending.tool}:${pending.action}:\n${result}`;
-      }
+      case 'approve':
+        return await approvePending(idRaw, callerId, { tap: false, messageId: ctx?.messageId });
 
       case 'deny': {
         const id = Number(idRaw);

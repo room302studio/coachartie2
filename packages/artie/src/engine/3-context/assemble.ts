@@ -574,7 +574,11 @@ Important:
     }
 
     // Where issues from this channel go (shared/config/guilds.ts), so he never looks it up.
-    const issueRepo = issueRepoFor(message.context?.guildId, message.context?.channelName);
+    // In a thread, channelName is the thread's title: the place is its parent channel.
+    const issueRepo = issueRepoFor(
+      message.context?.guildId,
+      message.context?.parentChannelName ?? message.context?.channelName
+    );
     if (issueRepo) {
       const line = `GitHub issues raised here go to ${issueRepo}: use it as \`repo\`, never search for the repo.`;
       sources.push({

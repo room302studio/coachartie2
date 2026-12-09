@@ -16,7 +16,14 @@ import {
   type CapabilityActions,
 } from './policy.js';
 import { isOwner } from '../../shared/config/owner.js';
-import { createPendingAction, findPendingDuplicate } from '../../shared/pending-actions.js';
+import {
+  createPendingAction,
+  findPendingDuplicate,
+  getPendingAction,
+  isTaintedTurn,
+  markPendingActionTainted,
+  resolvePendingAction,
+} from '../../shared/pending-actions.js';
 import { pingApprovalNeeded, postApprovalCardHere, APPROVAL_CARD_NOTE } from './approval-ping.js';
 import { CallerError } from '../../shared/errors.js';
 import { trackRegistryCall, setLedgerNameCheck, type RegistryCallRecord } from './ledger.js';
@@ -61,7 +68,12 @@ export interface RegisteredCapability {
    * Sync and idempotent (an approved call passes through here again). Throw CallerError for a
    * call that could never run as asked, so it is refused instead of queued.
    */
-  prepare?: (action: string, params: Record<string, unknown>, context?: CapabilityContext) => Record<string, unknown>;
+  prepare?: (
+    action: string,
+    params: Record<string, unknown>,
+    context?: CapabilityContext,
+    content?: string
+  ) => Record<string, unknown>;
 }
 
 /**
@@ -539,7 +551,7 @@ export class CapabilityRegistry {
     const prepare = this.capabilities.get(name)?.prepare;
     if (prepare && params && typeof params === 'object') {
       try {
-        params = prepare(action, params, context);
+        params = prepare(action, params, context, content);
       } catch (error) {
         rec.outcome = 'invalid_args';
         rec.errorClass = 'prepare_rejected';
@@ -554,9 +566,19 @@ export class CapabilityRegistry {
       // An identical ask already waiting (a model retry, a re-proposed scribe issue) reuses
       // that row instead of stacking a duplicate EJ would have to deny, and pings nobody.
       rec.outcome = 'queued_approval';
+      // The turn had read outside content before asking for this (the tool loop let it through
+      // to be queued, execute-tool-call.ts). The row is then tap-only: only EJ's click on a card
+      // that shows the whole call approves it (approvals.ts).
+      const tainted = isTaintedTurn(context?.messageId);
       const existingId = findPendingDuplicate({ tool: name, action, params, content });
       if (existingId !== null) {
         logger.info(`⏸️ Gated call already pending: ${name}:${action} (#${existingId})`);
+        if (tainted && getPendingAction(existingId)?.tainted === false) {
+          // Asked again from a tainted turn: the waiting row becomes tap-only too, and gets a
+          // fresh card with the full text (its first one may show only the start of the body).
+          markPendingActionTainted(existingId);
+          await postApprovalCardHere({ id: existingId, tool: name, action, context });
+        }
         return `⏸️ This ${name}:${action} call needs EJ's approval first and is already waiting (pending #${existingId}). Nothing more to do for it: don't queue it again and don't ask anyone to type an approval.`;
       }
       const id = createPendingAction({
@@ -566,12 +588,22 @@ export class CapabilityRegistry {
         content,
         context,
         requestedBy: context?.userId || 'unknown-user',
+        tainted,
       });
       logger.info(`⏸️ Gated call blocked pending approval: ${name}:${action} (#${id})`);
       // EJ asked for it himself, in a channel: the approval is one tap on a card posted right
       // there (approval-ping.ts). Everything else gets the #robot line, as before.
       if (await postApprovalCardHere({ id, tool: name, action, context })) {
         return `⏸️ This ${name}:${action} call needs EJ's approval first (pending #${id}). ${APPROVAL_CARD_NOTE}`;
+      }
+      if (tainted) {
+        // A tap-only row with no card could never be approved, and nobody would have seen
+        // what it writes. It does not wait in the queue.
+        resolvePendingAction(id, 'denied', 'no-card');
+        logger.warn(`⏸️ Tainted call #${id} dropped: its approval card could not be posted`);
+        throw new CallerError(
+          `This ${name}:${action} call was not queued: this turn had read outside content, and the approval card that would show EJ the whole call could not be posted. Tell EJ it did not go through; he can ask again.`
+        );
       }
       pingApprovalNeeded({ id, tool: name, action, params });
       return `⏸️ This ${name}:${action} call needs EJ's approval first (pending #${id}). EJ can review it with the approvals tool.`;

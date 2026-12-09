@@ -20,7 +20,7 @@ function pending(over: Partial<PendingAction> = {}): PendingAction {
 
 describe('approval cards', () => {
   it('builds a card whose buttons round-trip through the parser', () => {
-    const card = approvalCard(pending());
+    const card = approvalCard(pending())!;
     expect(card.content).toContain('new issue in o/r');
     expect(card.content).toContain('Escape does not leave first person');
     const buttons = (card.components[0] as { components: Array<{ label: string; custom_id: string }> }).components;

@@ -4,6 +4,7 @@ import { clampInt } from '../args.js';
 import { RegisteredCapability, type CapabilityContext } from '../registry.js';
 import { CallerError } from '../../../shared/errors.js';
 import { issueRepoFor } from '../../../shared/config/guilds.js';
+import { canonicalGithubWrite, isGithubWrite, normalizeLabels } from '../../../shared/github-writes.js';
 import * as gateway from '../../../gateway/api.js';
 
 // =====================================================
@@ -52,42 +53,8 @@ function requireIssueNumber(params: Record<string, unknown>, action: string): nu
   return n;
 }
 
-/**
- * Labels arrive as strings from the native tool loop (every schema param is typed string) and
- * as attributes from the XML loop, so accept a real array, a JSON array string, or a csv.
- * Before this, create/update_issue called .join/.length on whatever came in, and a csv string
- * went to GitHub as a bare string (422).
- */
-export function normalizeLabels(raw: unknown): string[] {
-  let items: unknown[] = [];
-  if (Array.isArray(raw)) {
-    items = raw;
-  } else if (typeof raw === 'string') {
-    const text = raw.trim();
-    if (text.startsWith('[')) {
-      try {
-        const parsed = JSON.parse(text);
-        if (Array.isArray(parsed)) {
-          items = parsed;
-        }
-      } catch {
-        items = text.slice(1, -1).split(',');
-      }
-    } else {
-      items = text.split(',');
-    }
-  }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of items) {
-    const label = String(item ?? '').trim().replace(/^["']|["']$/g, '');
-    if (label && !seen.has(label)) {
-      seen.add(label);
-      out.push(label);
-    }
-  }
-  return out;
-}
+// normalizeLabels moved to shared/github-writes.ts (the approval card needs it too).
+export { normalizeLabels };
 
 /** Hidden marker on everything Artie writes, so tools (and the echo filter) can recognize it. */
 export const ARTIE_WRITE_MARKER = '<!-- coachartie -->';
@@ -300,7 +267,8 @@ function placeRepo(context: CapabilityContext | undefined): string | null {
   }
   let channelName: string | undefined;
   if (context.channelId) {
-    channelName = gateway.guildChannelEntries(context.guildId).find((c) => c.id === context.channelId)?.name;
+    // A thread is filed under its parent channel: its own name is a title, not a place.
+    channelName = gateway.channelOrParentName(context.channelId);
   }
   return issueRepoFor(context.guildId, channelName);
 }
@@ -310,14 +278,32 @@ function placeRepo(context: CapabilityContext | undefined): string | null {
  *  - search_repositories takes the words models actually send (`keywords`, `q`...) as `query`;
  *  - a call with no repo gets this place's repo, so the queued call and its approval card are
  *    complete, and nobody searches GitHub or Discord for a name the config already knows;
- *  - a create_issue that could never be created (no title, no usable repo) is refused here
- *    instead of being queued with a card EJ would tap for nothing.
+ *  - a write is reduced to one key per field (shared/github-writes.ts), so the stored call,
+ *    its card and what runs on approval cannot differ, and one that could never run (no repo,
+ *    no title, nothing to change) is refused here instead of queued for a tap that fails.
  */
 function prepareGithubCall(
   action: string,
   params: Record<string, unknown>,
-  context?: CapabilityContext
+  context?: CapabilityContext,
+  content?: string
 ): Record<string, unknown> {
+  if (isGithubWrite(action)) {
+    let raw = params;
+    if (![params.repo, params.repository, params.project, params.query].some(hasText)) {
+      raw = { ...params, repo: placeRepo(context) ?? undefined };
+    }
+    const write = canonicalGithubWrite(action, raw, content);
+    if (write.problem) {
+      throw new CallerError(write.problem);
+    }
+    // `confirmed` is the owner's approval replay (approval-gate.ts); the tool loop strips it
+    // from anything a model sends.
+    if (params.confirmed !== undefined) {
+      return { ...write.params, confirmed: params.confirmed };
+    }
+    return write.params;
+  }
   if (action === 'search_repositories') {
     if (hasText(params.query)) {
       return params;
@@ -333,18 +319,6 @@ function prepareGithubCall(
     const repo = placeRepo(context);
     if (repo) {
       out = { ...params, repo };
-    }
-  }
-  if (action === 'create_issue') {
-    const repo = [out.repo, out.repository, out.project, out.query].find(hasText);
-    if (!repo) {
-      throw new CallerError('Missing required parameter "repo" (owner/repository) for github:create_issue.');
-    }
-    if (!/^[\w.-]+\/[\w.-]+$/.test(repo.trim())) {
-      throw new CallerError(`Invalid repo "${repo}". Use "owner/repository", e.g. "Subway-Builder/metro-maker4".`);
-    }
-    if (!hasText(out.title)) {
-      throw new CallerError('Missing required parameter "title" for github:create_issue.');
     }
   }
   return out;

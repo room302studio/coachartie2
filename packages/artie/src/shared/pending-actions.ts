@@ -40,6 +40,12 @@ export interface PendingAction {
    *  context.channelId/guildId would behave differently on replay than it would have at
    *  the original call site). */
   contextJson: string;
+  /**
+   * Queued from a turn that had read outside content (a web page, a GitHub issue). Such a
+   * call may have been steered by that content, so only EJ's tap on its card approves it,
+   * never a typed "approve N" (approvals.ts).
+   */
+  tainted: boolean;
   requestedBy: string;
   reason: string | null;
   status: PendingActionStatus;
@@ -74,6 +80,8 @@ function ensureTable(): void {
   for (const ddl of [
     `ALTER TABLE pending_actions ADD COLUMN context_json TEXT NOT NULL DEFAULT '{}'`,
     `ALTER TABLE pending_actions ADD COLUMN content TEXT`,
+    // Nullable: every row from before 2026-12-09 reads as not tainted.
+    `ALTER TABLE pending_actions ADD COLUMN tainted INTEGER`,
   ]) {
     try {
       db.exec(ddl);
@@ -92,6 +100,7 @@ function rowToPendingAction(row: Record<string, unknown>): PendingAction {
     paramsJson: row.params_json as string,
     content: (row.content as string | null) ?? null,
     contextJson: (row.context_json as string) ?? '{}',
+    tainted: Number(row.tainted ?? 0) === 1,
     requestedBy: row.requested_by as string,
     reason: (row.reason as string | null) ?? null,
     status: row.status as PendingActionStatus,
@@ -186,6 +195,34 @@ export function findPendingDuplicate(input: {
   return null;
 }
 
+/**
+ * Turns (by message id) in which a gated call was let through to the queue although the turn
+ * had read outside content. The tool loop notes it (5-tool-loop/execute-tool-call.ts); the
+ * registry's gate, which only sees ids, reads it to mark the row it creates. In memory: a turn
+ * does not outlive the process.
+ */
+const TAINTED_TURN_MEMORY = 500;
+const taintedTurns = new Set<string>();
+
+export function noteTaintedTurn(messageId: string | undefined): void {
+  if (!messageId) return;
+  if (taintedTurns.size >= TAINTED_TURN_MEMORY) {
+    const oldest = taintedTurns.values().next().value;
+    if (oldest !== undefined) taintedTurns.delete(oldest);
+  }
+  taintedTurns.add(messageId);
+}
+
+export function isTaintedTurn(messageId: string | undefined): boolean {
+  return !!messageId && taintedTurns.has(messageId);
+}
+
+/** An identical ask re-queued from a tainted turn makes the waiting row tap-only too. */
+export function markPendingActionTainted(id: number): void {
+  ensureTable();
+  getSyncDb().run(`UPDATE pending_actions SET tainted = 1 WHERE id = ? AND status = 'pending'`, [id]);
+}
+
 /** Create a pending action record for a gated call that was blocked. Returns its id. */
 export function createPendingAction(input: {
   tool: string;
@@ -198,11 +235,17 @@ export function createPendingAction(input: {
   context?: unknown;
   requestedBy: string;
   reason?: string;
+  /** See PendingAction.tainted. */
+  tainted?: boolean;
 }): number {
   ensureTable();
   const db = getSyncDb();
+  let tainted: number | null = null;
+  if (input.tainted) {
+    tainted = 1;
+  }
   const result = db.run(
-    `INSERT INTO pending_actions (tool, action, params_json, context_json, content, requested_by, reason) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO pending_actions (tool, action, params_json, context_json, content, requested_by, reason, tainted) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.tool,
       input.action,
@@ -211,6 +254,7 @@ export function createPendingAction(input: {
       input.content ?? null,
       input.requestedBy,
       input.reason ?? null,
+      tainted,
     ]
   );
   const id = Number(result.lastInsertRowid);

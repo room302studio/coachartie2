@@ -77,6 +77,7 @@ describe('the requester hears how it ended (Artie, 2026-11-17)', () => {
       paramsJson: '{"to":"x@example.com"}',
       content: 'the secret draft body',
       contextJson: JSON.stringify(context),
+      tainted: false,
       requestedBy,
       reason: null,
       status: 'pending' as const,
