@@ -155,6 +155,24 @@ function cacheMinimumFor(model: string): number {
   return CACHE_MIN_TOKENS[model] ?? UNKNOWN_ANTHROPIC_MIN;
 }
 
+/**
+ * The model to decide caching against when the auto-router picks among `allowed`: the
+ * Anthropic one with the highest minimum, so a breakpoint is only placed where every Anthropic
+ * pick would honor it. Undefined when the list has no exact Anthropic id (a wildcard could
+ * match anything). On a non-Anthropic pick OpenRouter translates or drops the marker
+ * (prompt-caching guide, read 2026-12-08), so sending it is safe.
+ */
+export function cacheModelAmong(allowed: string[]): string | undefined {
+  let strictest: string | undefined;
+  for (const model of allowed) {
+    if (!supportsPromptCaching(model) || model.includes('*')) continue;
+    if (strictest === undefined || cacheMinimumFor(model) > cacheMinimumFor(strictest)) {
+      strictest = model;
+    }
+  }
+  return strictest;
+}
+
 interface CacheDecision {
   messages: WireMessage[];
   /** Whether a breakpoint was actually placed — logged so a silent no-op is visible. */

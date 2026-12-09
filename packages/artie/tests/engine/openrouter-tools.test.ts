@@ -29,6 +29,7 @@ vi.mock('../../src/engine/4-generate/model-catalog.js', () => ({
 
 import { openRouterService, normalizeToolCalls, wireMaxTokens } from '../../src/engine/4-generate/openrouter.js';
 import { brownoutRoute } from '../../src/engine/budget/brownout.js';
+import { UsageLedger } from '../../src/engine/budget/usage-ledger.js';
 import { applyCacheControl } from '../../src/engine/3-context/prompt-cache.js';
 import type { ToolDefinition } from '../../src/engine/5-tool-loop/tool-schema.js';
 
@@ -78,12 +79,15 @@ beforeEach(() => {
 describe('generateWithTools: the request', () => {
   it('carries tools + tool_choice auto, and normalizes tool_calls', async () => {
     createMock.mockResolvedValueOnce(
-      completion({
-        content: null,
-        tool_calls: [
-          { id: 'call_1', type: 'function', function: { name: 'web', arguments: '{"action":"search","query":"nyc"}' } },
-        ],
-      })
+      completion(
+        {
+          content: null,
+          tool_calls: [
+            { id: 'call_1', type: 'function', function: { name: 'web', arguments: '{"action":"search","query":"nyc"}' } },
+          ],
+        },
+        'anthropic/claude-sonnet-5'
+      )
     );
 
     const out = await openRouterService.generateWithTools(
@@ -299,6 +303,76 @@ describe('generateWithTools: the tool-capable pin', () => {
     createMock.mockResolvedValueOnce(completion({ content: 'hi' }, 'anthropic/claude-sonnet-5'));
     await openRouterService.generateWithTools(MESSAGES, TOOLS, 'u', 'm', 'openrouter/auto');
     expect(createMock.mock.calls[0][0].model).toBe('anthropic/claude-sonnet-5');
+  });
+});
+
+describe('generateWithTools: an auto spec with a named, tool-capable list', () => {
+  const SPEC = 'auto:high:anthropic/claude-opus-5.5,anthropic/claude-sonnet-5,meta/no-tools';
+
+  it('goes to openrouter/auto with the router plugin, minus a listed model that lacks tools, and reports the model that answered', async () => {
+    const recorded = vi.spyOn(UsageLedger, 'recordUsage').mockResolvedValue(undefined as never);
+    createMock.mockResolvedValueOnce(completion({ content: 'hi' }, 'anthropic/claude-opus-5.5'));
+    const out = await openRouterService.generateWithTools(MESSAGES, TOOLS, 'u', 'm', SPEC, {
+      // A caller's wider plugin never replaces the checked list on a tool turn.
+      plugins: [{ id: 'auto-router', cost_tier: 'low' }],
+    });
+    const params = createMock.mock.calls[0][0];
+    expect(params.model).toBe('openrouter/auto');
+    expect(params.tools).toHaveLength(1);
+    expect(params.plugins).toHaveLength(1);
+    expect(params.plugins[0]).toMatchObject({
+      id: 'auto-router',
+      cost_tier: 'high',
+      allowed_models: ['anthropic/claude-opus-5.5', 'anthropic/claude-sonnet-5'],
+    });
+    // The routed model, not "openrouter/auto", is what the caller and the ledger get.
+    expect(out.model).toBe('anthropic/claude-opus-5.5');
+    expect(recorded.mock.calls.at(-1)?.[0].model_name).toBe('anthropic/claude-opus-5.5');
+    recorded.mockRestore();
+  });
+
+  it('a wildcard list, or one with no tool-capable model left, is pinned as before', async () => {
+    createMock.mockResolvedValue(completion({ content: 'hi' }));
+    await openRouterService.generateWithTools(MESSAGES, TOOLS, 'u', 'm', 'auto:high:anthropic/*');
+    await openRouterService.generateWithTools(MESSAGES, TOOLS, 'u', 'm', 'auto:high:anthropic/claude-opus-5.5,google/*');
+    await openRouterService.generateWithTools(MESSAGES, TOOLS, 'u', 'm', 'auto:high:meta/no-tools');
+    for (const [params] of createMock.mock.calls) {
+      expect(params.model).toBe('anthropic/claude-haiku-4.5');
+      expect(params.plugins).toBeUndefined();
+    }
+    expect(createMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('a failed auto attempt falls to a concrete model without the plugin', async () => {
+    createMock
+      .mockRejectedValueOnce(Object.assign(new Error('No allowed models'), { status: 404 }))
+      .mockResolvedValueOnce(completion({ content: 'hi' }));
+    const out = await openRouterService.generateWithTools(MESSAGES, TOOLS, 'u', 'm', SPEC);
+    expect(createMock.mock.calls[0][0].model).toBe('openrouter/auto');
+    expect(createMock.mock.calls[1][0].model).toBe('anthropic/claude-haiku-4.5');
+    expect(createMock.mock.calls[1][0].plugins).toBeUndefined();
+    expect(out.model).toBe('anthropic/claude-haiku-4.5');
+  });
+
+  it('caches against the strictest Anthropic model it may pick; brownout still steps down from it', async () => {
+    createMock.mockResolvedValue(completion({ content: 'hi' }, 'anthropic/claude-sonnet-5'));
+    const system = (tokens: number) => [
+      { role: 'system' as const, content: 's'.repeat(tokens * 4) },
+      { role: 'user' as const, content: 'hi' },
+    ];
+    // opus-5.5 is unlisted in the minimum table (4096), sonnet-5 is 1024: 4096 decides.
+    await openRouterService.generateWithTools(system(2000), TOOLS, 'u', 'm', SPEC);
+    expect(typeof createMock.mock.calls[0][0].messages[0].content).toBe('string');
+    await openRouterService.generateWithTools(system(6000), TOOLS, 'u', 'm', SPEC);
+    expect(createMock.mock.calls[1][0].messages[0].content[0].cache_control).toBeDefined();
+
+    const route = brownoutRoute(
+      { mode: 'critical', runwayHours: 3, runwayMode: 'critical', dailyMode: 'normal', dailySpendFraction: 0.1 },
+      SPEC
+    );
+    await openRouterService.generateWithTools(MESSAGES, TOOLS, 'u', 'm', route.model);
+    expect(createMock.mock.calls[2][0].model).toBe('anthropic/claude-sonnet-5');
+    expect(createMock.mock.calls[2][0].plugins).toBeUndefined();
   });
 });
 
