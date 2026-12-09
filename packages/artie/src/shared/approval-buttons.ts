@@ -34,6 +34,14 @@ function readParams(pending: PendingAction): Record<string, unknown> {
   return {};
 }
 
+/**
+ * Card text is written by the model, possibly after reading an outside page: it must not ping
+ * anyone. A zero-width space after each @ leaves it readable and breaks <@id>, @everyone, @here.
+ */
+function noPings(text: string): string {
+  return text.replace(/@/g, '@​');
+}
+
 function oneLine(text: string, max: number): string {
   const flat = text.replace(/\s+/g, ' ').trim();
   if (flat.length <= max) return flat;
@@ -102,7 +110,7 @@ export function approvalCardText(pending: PendingAction): string {
   }
   if (facts.length > 0) lines.push(`> ${facts.join(' · ')}`);
   if (body) lines.push(`> ${excerpt(body, 300)}`);
-  return lines.join('\n');
+  return noPings(lines.join('\n'));
 }
 
 /** Message body for sendChannelMessage: the card text plus one row [Create] [Skip]. */

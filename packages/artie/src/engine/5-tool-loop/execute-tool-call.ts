@@ -109,6 +109,14 @@ function shouldTaintContext(capability: ExtractedCapability): boolean {
   return TAINTING_CAPABILITIES.has(String(name).toLowerCase());
 }
 
+/** True when this call's declared action needs EJ's approval (policy.ts). */
+function isGatedCall(capability: ExtractedCapability): boolean {
+  const resolved = resolveCapabilityAlias(capability.name, capability.action, undefined, { log: false });
+  const capName = String(resolved.name).toLowerCase();
+  const declared = capabilityRegistry.list().find((c) => c.name === capName)?.actions;
+  return gatesFor(declared, String(resolved.action).toLowerCase()).needsApproval;
+}
+
 /** Cap on one tool result fed back to the model (a fetched page can be 100k+ chars). */
 const NATIVE_TOOL_RESULT_MAX_CHARS = 12_000;
 
@@ -202,9 +210,9 @@ export async function executeNativeToolCall(
   });
   context.currentStep++;
 
-  // A call that was only queued for approval fetched nothing, so it taints nothing.
-  const onlyQueued = typeof robust.data === 'string' && robust.data.startsWith('⏸️');
-  if (robust.success && !onlyQueued && shouldTaintContext(capability)) {
+  // A gated call never reaches its handler from here (the registry queues it), so it fetched
+  // nothing and taints nothing. Decided from the gate, never from what the result says.
+  if (robust.success && !isGatedCall(capability) && shouldTaintContext(capability)) {
     context.taintedByExternalContent = true;
     context.taintSource = `${capability.name}:${capability.action}`;
     logger.warn(`🛡️ TAINT SET: context tainted by ${context.taintSource} (native tool call)`);
