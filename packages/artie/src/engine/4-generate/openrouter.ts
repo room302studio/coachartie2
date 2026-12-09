@@ -154,6 +154,12 @@ interface GenerateOptions {
    * answered round 1 and names the auto spec here).
    */
   fallbackModel?: string;
+  /**
+   * Tool turns only: try the requested model and nothing after it. The final-answer retry
+   * (generate-reply.ts) is one more request late in a turn; walking the ladder there re-sends
+   * the whole prompt per model and can run past the job's hard timeout.
+   */
+  onlyThisModel?: boolean;
 }
 
 /** One generate turn's result. `toolCalls` is always [] unless the turn offered tools. */
@@ -620,6 +626,22 @@ class OpenRouterService {
   }
 
   /**
+   * One named model for the second try at a final answer (generate-reply.ts): SMART_MODEL when
+   * it names a model, else the first OPENROUTER_MODELS entry that is a named, tool-capable
+   * model. Never an auto spec: the retry exists because whatever the router picked said
+   * nothing. Undefined when the env names no such model.
+   */
+  async namedToolModel(): Promise<string | undefined> {
+    const candidates = [process.env.SMART_MODEL ?? '', ...this.models].map((m) => m.trim()).filter(Boolean);
+    for (const spec of candidates) {
+      if (parseAutoSpec(spec) || isAutoRouted(spec)) continue;
+      if ((await openRouterModelsService.supportsTools(spec)) === false) continue;
+      return spec;
+    }
+    return undefined;
+  }
+
+  /**
    * The models a tool turn may use, in order.
    *
    * An open openrouter/auto can route to a model with no tool support, so a tool turn never
@@ -775,7 +797,9 @@ class OpenRouterService {
     // A tool turn always runs an explicit, tool-capable list (toolModelsToTry): the requested
     // model first when it can take tools, otherwise the pin, then the other capable models.
     let toolModels: string[] | undefined;
-    if (toolSpec) {
+    if (toolSpec && options?.onlyThisModel && effectiveModel) {
+      toolModels = [effectiveModel];
+    } else if (toolSpec) {
       toolModels = await this.toolModelsToTry(effectiveModel, options?.fallbackModel);
     } else {
       toolModels = undefined;

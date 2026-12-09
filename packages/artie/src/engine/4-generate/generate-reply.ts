@@ -9,7 +9,7 @@ import { getBrownoutMode, applyBrevityNote, brownoutRoute } from '../budget/brow
 import { isAutoRouted, resolveModelSpec } from '../../shared/model-spec.js';
 import { experimentManager } from '../3-context/experiments.js';
 import { errorTracker, ERROR_TYPES } from '../health/error-tracker.js';
-import { runToolLoop, type ToolLoopDeps } from '../5-tool-loop/native-loop.js';
+import { FINAL_ANSWER_NOTE, runToolLoop, type ToolLoopDeps } from '../5-tool-loop/native-loop.js';
 import {
   recordToolTurn,
   shadowRouters,
@@ -18,9 +18,9 @@ import {
 } from '../2-turn/tool-exposure.js';
 import { selectTools, turnSignals, LoadableTools, LOAD_TOOLS } from '../2-turn/select-tools.js';
 import { estimateWireTokens, prefixIsWarm, roundWantsCache } from '../3-context/prompt-cache.js';
-import { NATIVE_TOOL_MAX_ITERATIONS } from '../5-tool-loop/timeouts.js';
+import { NATIVE_TOOL_MAX_ITERATIONS, PER_REQUEST_TIMEOUT_MS } from '../5-tool-loop/timeouts.js';
 import { isOwner } from '../../shared/config/owner.js';
-import { capabilityRegistry } from '../capabilities/registry.js';
+import { capabilityRegistry, resolveCapabilityAlias } from '../capabilities/registry.js';
 import { getErrorMessage } from '../../shared/errors.js';
 
 /** Per-turn options handed to every openRouterService call in this turn. */
@@ -190,6 +190,12 @@ class ReplyGenerator {
           returnToolCalls = result.toolCalls;
         } else {
           returnToolCalls = [];
+          if (result.toolCalls.length > 0) {
+            // Seen 2026-12-09: the forced final came back as four more tool calls and no text.
+            logger.warn(
+              `🔧 Forced final answer: ${result.model} returned ${result.toolCalls.length} tool call(s) under tool_choice none (dropped), text ${(result.content ?? '').trim().length} chars`
+            );
+          }
         }
         return { content: result.content, toolCalls: returnToolCalls };
       };
@@ -214,6 +220,12 @@ class ReplyGenerator {
             return deps.executeTool(invocation);
           },
           deadlineAt: deps.deadlineAt,
+          countAs: (toolName) => {
+            if (toolName === LOAD_TOOLS) return LOAD_TOOLS;
+            const name = String(resolveCapabilityAlias(toolName, '', undefined, { log: false }).name);
+            if (capabilityRegistry.has(name)) return name;
+            return undefined;
+          },
           onStep: (step) => {
             lastRoundCalls = step.toolCalls;
             if (step.content.trim()) lastText = step.content;
@@ -224,6 +236,48 @@ class ReplyGenerator {
           `🔧 Native tool loop: ${result.stoppedReason} after ${result.iterations} round(s), ${result.toolCallsMade} tool call(s)`
         );
         finalText = result.finalText;
+        // Someone asked him directly and the loop ended with no words: ask once more, on a
+        // named model, with everything the tools returned (EJ, 2026-12-09: "Why" in a DM, nine
+        // rounds, then silence). Only if that is empty too does the turn stay silent.
+        // `addressed` is set by the gateway for a mention, a reply to him or a DM
+        // (1-receive/on-message.ts); an unprompted turn that comes up empty stays quiet, as
+        // it should. The retry needs room for one full request before the soft deadline.
+        const inTime =
+          deps.deadlineAt === undefined || Date.now() + PER_REQUEST_TIMEOUT_MS < deps.deadlineAt;
+        if (!finalText.trim() && inTime && message.context?.addressed === true) {
+          // Through the brownout route like every other reply: at runway-critical the retry
+          // goes to the critical model, not to SMART_MODEL.
+          const named = await openRouterService.namedToolModel();
+          let retryModel: string | undefined;
+          if (named) {
+            retryModel = brownoutRoute(turn.brownout, named).model;
+          }
+          if (retryModel) {
+            logger.warn(`🔧 Empty final answer for ${message.id}: one more try on ${retryModel}`);
+            const msgs = [...turn.modelAwareMessages];
+            if (msgs.at(-1)?.content !== FINAL_ANSWER_NOTE) {
+              msgs.push({ role: 'user', content: FINAL_ANSWER_NOTE });
+            }
+            round++;
+            try {
+              const retry = await openRouterService.generateWithTools(
+                msgs,
+                toolSet.tools(),
+                message.userId,
+                `${message.id}_final_retry`,
+                retryModel,
+                // One model, one request: an empty answer here is final, not a reason to
+                // re-send the whole prompt down the ladder this late in the turn.
+                { ...turn.generationOptions, toolChoice: 'none', promptCache: 'skip', onlyThisModel: true }
+              );
+              billed.prompt += retry.usage.prompt_tokens;
+              finalText = retry.content ?? '';
+            } catch (retryError) {
+              // A failed second try is no worse than the silence it was trying to avoid.
+              logger.warn(`🔧 Final-answer retry failed for ${message.id}: ${getErrorMessage(retryError)}`);
+            }
+          }
+        }
       } catch (loopError) {
         if (round > 1 && lastText) {
           logger.warn(
