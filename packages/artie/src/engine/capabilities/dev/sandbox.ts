@@ -13,9 +13,10 @@
  *   search files → find_files, content → grep, both → search
  *
  * The old names still work through CAPABILITY_ALIASES in capabilities/registry.ts.
- * The docker command strings are byte-identical to the pre-merge files (each section keeps its
- * own exec helper, because their -w / -e flags differ), except shell's tmux/pwd helper, which
- * became an execFile argv call in wave 7 (ledger #10; see execInContainer).
+ *
+ * No keys go in (2026-12-10): `exec` used to pass GITHUB_TOKEN and OPENAI_API_KEY through, so a
+ * web page that talked the model into one command could take both. GitHub work goes through the
+ * github capability. The container itself is deploy/sandbox/.
  */
 
 import { logger } from '../../../shared/logger.js';
@@ -52,17 +53,16 @@ interface ShellParams {
  * This used to join ['docker', 'exec', …, '/bin/bash', '-c', command] with spaces and hand
  * the string to the HOST shell. The command wasn't quoted, so the container's bash got only
  * its first word (`tmux` with no arguments), and anything the host shell expands in the
- * rest ($(…), backticks, the old "-escaped send-keys text) ran on the host. It also put the
- * token values in the process list. execFile runs docker directly with no shell; `-e NAME`
- * passes the variable through from this process's environment.
+ * rest ($(…), backticks, the old "-escaped send-keys text) ran on the host. execFile runs
+ * docker directly with no shell.
  */
 async function execInContainer(argv: string[], timeout: number = 30000) {
   const containerName = process.env.SANDBOX_CONTAINER_NAME || 'coachartie-sandbox';
-  return await execFileAsync(
-    'docker',
-    ['exec', '-e', 'GITHUB_TOKEN', '-e', 'OPENAI_API_KEY', containerName, ...argv],
-    { timeout, maxBuffer: 1024 * 1024 * 5, env: process.env }
-  );
+  return await execFileAsync('docker', ['exec', containerName, ...argv], {
+    timeout,
+    maxBuffer: 1024 * 1024 * 5,
+    env: process.env,
+  });
 }
 
 /**
@@ -74,16 +74,12 @@ async function execInContainer(argv: string[], timeout: number = 30000) {
  */
 async function bashInContainer(
   command: string,
-  options: { cwd?: string; secrets?: boolean; timeout?: number } = {}
+  options: { cwd?: string; timeout?: number } = {}
 ) {
   const containerName = process.env.SANDBOX_CONTAINER_NAME || 'coachartie-sandbox';
   const argv = ['exec'];
   if (options.cwd) {
     argv.push('-w', options.cwd);
-  }
-  if (options.secrets) {
-    // By NAME only: docker reads the values from this process's environment.
-    argv.push('-e', 'GITHUB_TOKEN', '-e', 'OPENAI_API_KEY');
   }
   argv.push(containerName, '/bin/bash', '-c', command);
   const { stdout, stderr } = await execFileAsync('docker', argv, {
@@ -259,9 +255,8 @@ Use an explicit heredoc in your command instead.`;
           // Use default cwd
         }
 
-        // SECURITY: secrets go by NAME only (-e VAR, no =value), and nothing passes through
-        // the host shell (bashInContainer above).
-        const { stdout, stderr } = await bashInContainer(execCommand, { cwd, secrets: true, timeout });
+        // SECURITY: nothing passes through the host shell (bashInContainer above).
+        const { stdout, stderr } = await bashInContainer(execCommand, { cwd, timeout });
 
         // Truncate if needed
         const truncatedStdout = truncateOutput(stdout.trim());
@@ -489,97 +484,77 @@ async function readWithLineNumbers(
   }
 }
 
-// Count occurrences of a string in file
-async function countOccurrences(file: string, searchString: string): Promise<number> {
-  // Escape for grep
-  const escaped = searchString.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const command = `grep -c -F "${escaped.replace(/"/g, '\\"')}" "${file}" || echo 0`;
-
+// The edits below run these fixed scripts in the container's node, with the file and the text
+// as arguments, so no quote, newline or $ in either can break them. (Until 2026-12-10 the text
+// was pasted into a shell string, and any replace failed on its own newlines.)
+// save: a full disk fails before the original is touched, instead of leaving half a file.
+const SAVE_FUNCTION = `
+function save(file, text) {
+  const target = fs.realpathSync(file);
+  const temp = target + '.edit-' + process.pid;
   try {
-    const { stdout } = await editExecInContainer(command);
-    return parseInt(stdout.trim()) || 0;
-  } catch {
-    return 0;
-  }
-}
-
-// Find line numbers where string occurs
-async function findLineNumbers(file: string, searchString: string): Promise<number[]> {
-  const escaped = searchString.replace(/"/g, '\\"').replace(/\$/g, '\\$');
-  const command = `grep -n -F "${escaped}" "${file}" | cut -d: -f1`;
-
-  try {
-    const { stdout } = await editExecInContainer(command);
-    return stdout
-      .trim()
-      .split('\n')
-      .filter(Boolean)
-      .map((n) => parseInt(n));
-  } catch {
-    return [];
-  }
-}
-
-// Perform the replacement
-async function replaceInFile(
-  file: string,
-  oldString: string,
-  newString: string,
-  replaceAll: boolean
-): Promise<{ linesChanged: number[]; diff: string }> {
-  // Create a temp file with the replacement
-  const timestamp = Date.now();
-  const tempFile = `/tmp/edit_${timestamp}.txt`;
-  const backupFile = `/tmp/edit_backup_${timestamp}.txt`;
-
-  // Backup original
-  await editExecInContainer(`cp "${file}" "${backupFile}"`);
-
-  // Use node for reliable string replacement (sed is painful with special chars)
-  const script = `
-    const fs = require('fs');
-    const content = fs.readFileSync('${file}', 'utf8');
-    const oldStr = ${JSON.stringify(oldString)};
-    const newStr = ${JSON.stringify(newString)};
-    const replaceAll = ${replaceAll};
-
-    let result;
-    if (replaceAll) {
-      result = content.split(oldStr).join(newStr);
-    } else {
-      const idx = content.indexOf(oldStr);
-      if (idx === -1) {
-        console.error('STRING_NOT_FOUND');
-        process.exit(1);
-      }
-      result = content.slice(0, idx) + newStr + content.slice(idx + oldStr.length);
-    }
-
-    fs.writeFileSync('${file}', result);
-    console.log('OK');
-  `;
-
-  try {
-    await editExecInContainer(`node -e ${JSON.stringify(script)}`);
-  } catch (error: any) {
-    // Restore backup on failure
-    await editExecInContainer(`mv "${backupFile}" "${file}"`);
-    if (error.stderr?.includes('STRING_NOT_FOUND')) {
-      throw new Error(`String not found in ${file}`);
-    }
+    fs.writeFileSync(temp, text, { mode: fs.statSync(target).mode });
+    fs.renameSync(temp, target);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
     throw error;
   }
+}
+`;
 
-  // Generate diff
-  const { stdout: diff } = await editExecInContainer(`diff -u "${backupFile}" "${file}" || true`);
+// replace: file, old text, new text, "all" or "one". Writes only when the match is unambiguous.
+const REPLACE_SCRIPT = `
+const fs = require('fs');
+${SAVE_FUNCTION}
+const { spawnSync } = require('child_process');
+const [file, oldText, newText, mode] = process.argv.slice(1);
+const before = fs.readFileSync(file, 'utf8');
+const parts = before.split(oldText);
+const count = parts.length - 1;
+let line = 1;
+const lines = parts.slice(0, -1).map((part) => {
+  line += part.split('\\n').length - 1;
+  const at = line;
+  line += oldText.split('\\n').length - 1;
+  return at;
+});
+let diff = '';
+if (count === 1 || (count > 1 && mode === 'all')) {
+  save(file, parts.join(newText));
+  diff = spawnSync('diff', ['-u', '-', file], { input: before, encoding: 'utf8' }).stdout;
+}
+console.log(JSON.stringify({ count, lines, diff }));
+`;
 
-  // Find which lines changed
-  const linesChanged = await findLineNumbers(file, newString);
+// insert: file, line number, text.
+const INSERT_SCRIPT = `
+const fs = require('fs');
+${SAVE_FUNCTION}
+const [file, line, text] = process.argv.slice(1);
+const lines = fs.readFileSync(file, 'utf8').split('\\n');
+if (Number(line) > lines.length) {
+  throw new Error('the file only has ' + lines.length + ' lines');
+}
+lines.splice(Number(line) - 1, 0, text);
+save(file, lines.join('\\n'));
+`;
 
-  // Cleanup
-  await editExecInContainer(`rm -f "${backupFile}" "${tempFile}"`);
+async function nodeInContainer(script: string, ...args: string[]): Promise<string> {
+  const { stdout } = await execInContainer(['node', '-e', script, '--', ...args]);
+  return String(stdout);
+}
 
-  return { linesChanged, diff };
+async function replaceInFile(
+  file: string,
+  oldText: string,
+  newText: string,
+  replaceAll: boolean
+): Promise<{ count: number; lines: number[]; diff: string }> {
+  let mode = 'one';
+  if (replaceAll) {
+    mode = 'all';
+  }
+  return JSON.parse(await nodeInContainer(REPLACE_SCRIPT, file, oldText, newText, mode));
 }
 
 async function runEdit(params: any, _content: string | undefined): Promise<string> {
@@ -651,8 +626,9 @@ async function runEdit(params: any, _content: string | undefined): Promise<strin
           `Replacing in ${file}: "${old_string.slice(0, 50)}..." -> "${new_string.slice(0, 50)}..."`
         );
 
-        // Check how many times old_string appears
-        const count = await countOccurrences(file, old_string);
+        // The model sends replace_all as "true"/"false" text as often as a boolean.
+        const all = String(replace_all) === 'true';
+        const { count, lines: matchLines, diff } = await replaceInFile(file, old_string, new_string, all);
 
         if (count === 0) {
           // Help the LLM by showing nearby content
@@ -667,17 +643,13 @@ ${preview}
 Make sure old_string matches exactly (including whitespace).`;
         }
 
-        if (count > 1 && !replace_all) {
-          const lineNums = await findLineNumbers(file, old_string);
-          return `Found ${count} occurrences of old_string in ${file} (lines: ${lineNums.join(', ')}).
+        if (count > 1 && !all) {
+          return `Found ${count} occurrences of old_string in ${file} (lines: ${matchLines.join(', ')}).
 
 Either:
 1. Make old_string more specific (include surrounding context)
 2. Use replace_all="true" to replace all occurrences`;
         }
-
-        // Do the replacement
-        const { diff } = await replaceInFile(file, old_string, new_string, replace_all);
 
         // Format diff nicely
         const diffLines = diff.split('\n').slice(2); // Skip header
@@ -705,9 +677,10 @@ Either:
         const lineNum = parseInt(String(line));
         logger.info(`Inserting at ${file}:${lineNum}`);
 
-        // Use sed to insert
-        const escaped = new_string.replace(/'/g, "'\\''");
-        await editExecInContainer(`sed -i '${lineNum}i\\${escaped}' "${file}"`);
+        if (!Number.isInteger(lineNum) || lineNum < 1) {
+          return `Error: line must be a line number, starting at 1.`;
+        }
+        await nodeInContainer(INSERT_SCRIPT, file, String(lineNum), new_string);
 
         let insertResult = `Inserted at ${file}:${lineNum}:\n+ ${new_string.split('\n')[0]}`;
         if (new_string.includes('\n')) {
@@ -775,11 +748,6 @@ interface GitParams {
   count?: number;
 }
 
-// Execute in sandbox container
-async function gitExecInContainer(command: string, timeout: number = 30000) {
-  return await bashInContainer(command, { cwd: '/workspace', timeout });
-}
-
 // Truncate long output intelligently
 function truncateGitOutput(
   output: string,
@@ -804,11 +772,14 @@ function truncateGitOutput(
 async function runGit(params: any, _content: string | undefined): Promise<string> {
   const {
     action = 'status',
-    path: _path = '/workspace',
+    path = '/workspace',
     file,
     ref,
     count = 10,
   } = params as GitParams;
+
+  // `path` is the repo: a clone lands in /workspace/<name>, not in /workspace itself.
+  const gitExecInContainer = (command: string) => bashInContainer(command, { cwd: path });
 
   let gitLogMsg = `Git: ${action}`;
   if (file) {
@@ -1293,7 +1264,7 @@ const SANDBOX_ACTIONS: Record<string, { run: SectionRunner; inner: string }> = {
 export const sandboxCapability: RegisteredCapability = {
   name: 'sandbox',
   emoji: '💻',
-  // Owner only: docker exec forwards GITHUB_TOKEN and OPENAI_API_KEY into the container.
+  // Owner only: it runs whatever it's told, on EJ's VPS.
   actions: {
     exec: { effect: 'workspace', who: 'owner' },
     send: { effect: 'workspace', who: 'owner' },
@@ -1317,8 +1288,9 @@ export const sandboxCapability: RegisteredCapability = {
   supportedActions: Object.keys(SANDBOX_ACTIONS),
   description: `Your Linux laptop. A persistent Debian environment where you can do real work.
 
-You have: git, gh (authenticated), node, npm, python3, pip, curl, jq, ripgrep, and standard Unix tools.
-Your workspace is /workspace - files persist between sessions.
+You have: git, gh (not logged in: public repos only, use the github tool for the rest), node, npm, python3 (pip inside a venv), sqlite3, curl, jq, ripgrep, and standard Unix tools.
+Your workspace is /workspace - files persist between sessions. 512 MB of memory.
+It can reach the public internet, but no private machines, and it holds no keys or passwords.
 
 Output comes back as terminal text, not JSON. Read it like you're looking at a screen.
 
@@ -1332,7 +1304,7 @@ Edit files surgically (don't rewrite whole files):
 - insert: add new_string at a line; delete: remove a line or range
 
 Git (read-only; commit with exec):
-- git_status, git_diff, git_log, git_branch, git_show, git_blame
+- git_status, git_diff, git_log, git_branch, git_show, git_blame (path="/workspace/your-clone")
 
 Find things:
 - find_files: files by name or glob (pattern="*.ts")
@@ -1345,7 +1317,6 @@ You can build tools, write scripts, clone repos, and experiment. This is your sp
     '<capability name="sandbox" action="exec" command="echo hello world" />',
     '<capability name="sandbox" action="exec" command="ls -la /workspace" />',
     '<capability name="sandbox" action="exec" command="cat package.json | jq .name" />',
-    '<capability name="sandbox" action="exec" command="gh repo view --json name,description" />',
     `<capability name="sandbox" action="exec" command="cat > /workspace/hello.py << 'EOF'
 print('Hello from Python!')
 EOF" />`,

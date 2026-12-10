@@ -104,8 +104,8 @@ describe('context and diagnose', () => {
     const run = h.calls.find((c) => c.args.includes('-c'));
     expect(run?.file).toBe('docker');
     expect(run?.args.slice(-3)).toEqual(['/bin/bash', '-c', command]);
-    expect(run?.args).toEqual(expect.arrayContaining(['-w', '/workspace', '-e', 'GITHUB_TOKEN']));
-    expect(run?.args.some((a) => a.includes('='))).toBe(false); // secrets by name only
+    expect(run?.args.slice(0, 3)).toEqual(['exec', '-w', '/workspace']);
+    expect(run?.args).not.toContain('-e'); // no keys go in
     expect(h.exec).not.toHaveBeenCalled();
   });
 
