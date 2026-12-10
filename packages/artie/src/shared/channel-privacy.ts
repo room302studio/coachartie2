@@ -307,6 +307,31 @@ export function mostPrivate(sources: Array<Origin | null | undefined>): Origin {
 }
 
 /**
+ * A stored row's origin as a SOURCE for derived content, with its group worked out as of now
+ * (never written back to the row): the stored group, else the group its channel is in today,
+ * else the guild's unplaced group. A stored group that disagrees with the channel's group
+ * today is MIXED_GROUP. Pass the results to mostPrivate.
+ */
+export function placedOrigin(row: StoredOrigin, guildId: string, privateNow: PrivateChannels): Origin {
+  const channelId = row.channelId || row.placeChannelId || null;
+  if (effectiveLabel(row, privateNow) === 'public') {
+    return { label: 'public', guildId: row.guildId, channelId: row.channelId, group: null };
+  }
+  let current: string | undefined;
+  if (channelId) {
+    current = privateNow.get(channelId);
+  }
+  let group = row.group || null;
+  if (group && current !== undefined && current !== group) {
+    group = MIXED_GROUP;
+  }
+  if (!group) {
+    group = current ?? unplacedGroupFor(guildId);
+  }
+  return { label: 'private', guildId: row.guildId || row.placeGuildId || guildId, channelId, group };
+}
+
+/**
  * Where a reply lands. Not where it was asked: a reminder, a scribe summary or a scheduled
  * post is judged by the channel it is delivered to.
  */

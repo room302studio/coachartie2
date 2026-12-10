@@ -93,6 +93,14 @@ export function channelFacts(channel: LabelableChannel): ChannelFacts | null {
   };
 }
 
+/** Groups wall a guild that enforces channel privacy; a guild that only labels has none. */
+function groupWhereEnforced(guildId: string, group: string | null): string | null {
+  if (!enforcingGuildIds().includes(guildId)) {
+    return null;
+  }
+  return group;
+}
+
 // One warning per channel per disagreement, not one per message.
 const warned = new Map<string, string>();
 
@@ -127,7 +135,7 @@ export function labelOf(channel: LabelableChannel | null | undefined): ChannelLa
     channelId: facts.channelId,
     anchorChannelId: facts.anchorChannelId,
     label: verdict.label,
-    group: verdict.group,
+    group: groupWhereEnforced(facts.guildId, verdict.group),
   };
 }
 

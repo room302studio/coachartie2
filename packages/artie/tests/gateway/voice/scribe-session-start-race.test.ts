@@ -29,8 +29,10 @@ vi.mock('@discordjs/voice', () => ({
 }));
 
 import {
+  scribeNotesRefusal,
   startVoiceScribeSession,
   stopVoiceScribeSession,
+  SCRIBE_PRIVACY_REFUSAL,
 } from '../../../src/gateway/voice/scribe-session.js';
 
 function channelIn(guildId: string) {
@@ -112,12 +114,28 @@ describe('startVoiceScribeSession', () => {
       permissionsFor: () => ({ has: () => everyoneCanView }),
     });
     const publicText = inGroup('general', group('🌐 Public'), true);
-    const privateText = inGroup('studio', group('🔒 Studio'), false);
-    const privateVoice = inGroup('studio-voice', group('🔒 Studio'), false);
+    const privateText = inGroup('studio', group('🔒 Studio · staff'), false);
+    const privateVoice = inGroup('studio-voice', group('🔒 Studio · staff'), false);
+    const teamText = inGroup('subwaybuilder-2', group('🔒 Subway Builder 2 · team'), false);
+    const teamVoice = inGroup('team-voice', group('🔒 Subway Builder 2 · team'), false);
     guild.channels = { cache: new Map<string, unknown>([['general', publicText], ['studio', privateText]]) };
+    // The target is resolved through the client (a DM is in no guild cache), fetched when
+    // it isn't cached: EJ's DM, an uncached thread.
+    const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
+    const fetched = new Map<string, unknown>([
+      ['ej-dm', { id: 'ej-dm', isDMBased: () => true, recipientId: OWNER_USER_ID }],
+      ['someone-dm', { id: 'someone-dm', isDMBased: () => true, recipientId: 'someone' }],
+      ['uncached-staff-thread', { ...inGroup('uncached-staff-thread', null, false), parent: privateText, isThread: () => true, type: 11 }],
+    ]);
+    const client = {
+      channels: {
+        cache: new Map<string, unknown>([['general', publicText], ['studio', privateText], ['subwaybuilder-2', teamText]]),
+        fetch: vi.fn(async (id: string) => fetched.get(id) ?? null),
+      },
+    };
 
     const refused = await startVoiceScribeSession({
-      client: {} as never,
+      client: client as never,
       channel: privateVoice as never,
       textChannelId: 'general',
       startedBy: 'owner',
@@ -127,7 +145,7 @@ describe('startVoiceScribeSession', () => {
     expect(refused.reason).toContain('private channel');
     // A text channel nobody can look up counts as public too.
     const unknown = await startVoiceScribeSession({
-      client: {} as never,
+      client: client as never,
       channel: privateVoice as never,
       textChannelId: 'not-cached',
       startedBy: 'owner',
@@ -138,7 +156,7 @@ describe('startVoiceScribeSession', () => {
 
     scribeStartMock.mockResolvedValue({ sessionId: 'session-private' });
     const allowed = await startVoiceScribeSession({
-      client: {} as never,
+      client: client as never,
       channel: privateVoice as never,
       textChannelId: 'studio',
       startedBy: 'owner',
@@ -146,5 +164,23 @@ describe('startVoiceScribeSession', () => {
     });
     expect(allowed).toMatchObject({ ok: true });
     await stopVoiceScribeSession(ROOM_302, 'test-cleanup');
+    expect(refused.refusedByPrivacy).toBe(true);
+
+    // Regression: EJ's DM (prod's SCRIBE_AUTO_TEXT_CHANNEL_ID) and an uncached thread were
+    // looked up in the guild cache, missed, and counted as public, so a private call never
+    // got a scribe. EJ's DM takes any call; the thread is judged by its parent's group.
+    const refusal = (voice: unknown, textChannelId: string) =>
+      scribeNotesRefusal(client as never, voice as never, textChannelId);
+    expect(await refusal(privateVoice, 'ej-dm')).toBeNull();
+    expect(await refusal(teamVoice, 'ej-dm')).toBeNull();
+    expect(await refusal(privateVoice, 'uncached-staff-thread')).toBeNull();
+    expect(client.channels.fetch).toHaveBeenCalledWith('ej-dm');
+    expect(await refusal(privateVoice, 'someone-dm')).toBe(SCRIBE_PRIVACY_REFUSAL);
+    // The wall between groups: a staff call's notes don't land in the team channel, nor a
+    // team call's in a staff channel.
+    expect(await refusal(privateVoice, 'subwaybuilder-2')).toBe(SCRIBE_PRIVACY_REFUSAL);
+    expect(await refusal(teamVoice, 'studio')).toBe(SCRIBE_PRIVACY_REFUSAL);
+    expect(await refusal(teamVoice, 'uncached-staff-thread')).toBe(SCRIBE_PRIVACY_REFUSAL);
+    expect(await refusal(teamVoice, 'subwaybuilder-2')).toBeNull();
   });
 });

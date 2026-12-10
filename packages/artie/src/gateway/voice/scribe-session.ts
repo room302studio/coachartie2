@@ -27,6 +27,7 @@ import { opus } from 'prism-media';
 import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { isBlockedUser } from '../../shared/blocklist.js';
+import { isOwner } from '../../shared/config/owner.js';
 import * as engine from '../../engine/api.js';
 import { pcmToWav, pcmDurationSeconds, stereoToMonoPcm16 } from './wav.js';
 import { postIssueCallouts, clearMeetingCallouts, startMeetingCallouts } from './scribe-issue-callouts.js';
@@ -245,6 +246,50 @@ interface StartVoiceResult {
   ok: boolean;
   sessionId?: string;
   reason?: string;
+  /** Refused by channel privacy: the same start will be refused again, so don't retry it. */
+  refusedByPrivacy?: boolean;
+}
+
+export const SCRIBE_PRIVACY_REFUSAL =
+  "That call is in a private channel and the notes would land outside it (a public channel, or another private group's). Start it from a channel in the same group, or from EJ's DM.";
+
+/**
+ * Channel privacy: the summary is what the call said, posted where `textChannelId` is. May
+ * the notes of a call in `voice` land there? Returns the refusal, or null to go ahead.
+ *  - EJ's own DM takes any call (it sees everything).
+ *  - A guild channel takes a call from a public channel or from its own group.
+ *  - The target is looked up through the client, fetched when it isn't cached (a DM, a
+ *    thread or a text channel can all be uncached); one nobody can find counts as public.
+ * Callers that announce "taking notes" check this BEFORE the announcement.
+ */
+export async function scribeNotesRefusal(
+  client: Client,
+  voice: VoiceBasedChannel,
+  textChannelId: string
+): Promise<string | null> {
+  let home: unknown = client.channels?.cache?.get(textChannelId);
+  if (!home && client.channels?.fetch) {
+    home = await client.channels.fetch(textChannelId).catch(() => null);
+  }
+  const target = home as (LabelableChannel & { recipientId?: string | null }) | null | undefined;
+  if (target?.isDMBased?.()) {
+    if (target.recipientId && isOwner(String(target.recipientId))) {
+      return null;
+    }
+    // Someone else's DM: only what a public channel may take.
+    if (unknownPlaceMayTake(voice as LabelableChannel)) {
+      return null;
+    }
+    return SCRIBE_PRIVACY_REFUSAL;
+  }
+  let allowed = unknownPlaceMayTake(voice as LabelableChannel);
+  if (target) {
+    allowed = mayQuoteInto(voice as LabelableChannel, target);
+  }
+  if (allowed) {
+    return null;
+  }
+  return SCRIBE_PRIVACY_REFUSAL;
 }
 
 export async function startVoiceScribeSession(input: {
@@ -281,19 +326,10 @@ async function joinAndStart(input: {
   const { client, channel, textChannelId, startedBy, summaryOnly } = input;
   const guildId = channel.guild.id;
 
-  // Channel privacy: the summary is what the call said, posted where `textChannelId` is.
-  // A call in a private voice channel never gets its notes posted in a public channel.
-  // A text channel that isn't cached is unknown, and unknown reads as public (fail closed).
-  const home = channel.guild.channels.cache.get(textChannelId);
-  let notesMayLandThere = unknownPlaceMayTake(channel as LabelableChannel);
-  if (home) {
-    notesMayLandThere = mayQuoteInto(channel as LabelableChannel, home as LabelableChannel);
-  }
-  if (!notesMayLandThere) {
-    return {
-      ok: false,
-      reason: 'That call is in a private channel and the notes would land in a public one. Start it from a private channel.',
-    };
+  // Channel privacy, checked again here for every caller (they check before announcing).
+  const refusal = await scribeNotesRefusal(client, channel, textChannelId);
+  if (refusal) {
+    return { ok: false, reason: refusal, refusedByPrivacy: true };
   }
 
   // A scheduled auto-scribe meeting (summaryOnly) is EJ's standing ask and costs cents

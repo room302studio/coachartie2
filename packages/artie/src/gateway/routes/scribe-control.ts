@@ -16,7 +16,9 @@ import {
   stopVoiceScribeSession,
   getActiveVoiceSession,
   ensureVoiceStateListener,
+  scribeNotesRefusal,
 } from '../voice/scribe-session.js';
+import { mayQuoteInto, unknownPlaceMayTake, type LabelableChannel } from '../channel-label.js';
 import { ANNOUNCE_TEXT } from '../commands/scribe.js';
 import { audienceReadable, hasTargetedDeny } from './message-search.js';
 import { logger } from '../../shared/logger.js';
@@ -63,6 +65,11 @@ async function audienceVisibility(
   if (fromChannelId) {
     conv = guild?.channels.cache.get(fromChannelId);
   }
+  // EJ asking from his own DM: nothing said there lands in a guild channel.
+  const fromChannel: any = fromChannelId && client.channels?.cache?.get(fromChannelId);
+  const fromOwnerDm = Boolean(
+    fromChannel?.isDMBased?.() && fromChannel.recipientId && isOwner(String(fromChannel.recipientId))
+  );
   return (channelId: string) => {
     if (allowed.has(channelId)) {
       return true;
@@ -70,6 +77,18 @@ async function audienceVisibility(
     const ch = guild?.channels.cache.get(channelId);
     if (!guild || !ch?.isVoiceBased()) {
       return false;
+    }
+    // Channel privacy on top of the @everyone rule below: a 🔒 voice channel that @everyone
+    // happens to be able to view is still private, and its summary is not read out in a
+    // public channel or in another private group. An unknown conversation counts as public.
+    if (!fromOwnerDm) {
+      let mayReadHere = unknownPlaceMayTake(ch as LabelableChannel);
+      if (conv) {
+        mayReadHere = mayQuoteInto(ch as LabelableChannel, conv as LabelableChannel);
+      }
+      if (!mayReadHere) {
+        return false;
+      }
     }
     // Same rule search uses: @everyone may view it AND no role/member overwrite shuts out
     // part of this conversation's audience (Codex: @everyone alone missed targeted denies).
@@ -217,6 +236,12 @@ export async function scribeStart(
   }
   if (!voice) {
     return { status: 400, body: { success: false, error: 'EJ is not in a voice channel; join one or name it.' } };
+  }
+  // Channel privacy before the notice: a start that will be refused must not tell the call
+  // "taking notes" first.
+  const refusal = await scribeNotesRefusal(client, voice, fromChannelId);
+  if (refusal) {
+    return { status: 403, body: { success: false, error: refusal } };
   }
   // Consent first (Codex High): the notice goes to the voice channel's own chat, which everyone
   // in the call sees, BEFORE anything is captured. No notice, no recording.
