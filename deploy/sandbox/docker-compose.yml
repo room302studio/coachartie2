@@ -1,0 +1,58 @@
+# Artie's sandbox: the Linux box the `sandbox`, `context` and `diagnose` tools run in.
+#
+# Anything can run in here, including commands a web page talked the model into, so it gets
+# nothing worth stealing: no keys, no Redis, no host services, no Tailscale machines. Its own
+# compose project on purpose: the root docker-compose.yml fills values in from .env, which is
+# how two live keys ended up baked into the old container (October 2026).
+#
+# The network block is firewall.sh, keyed to the bridge name below. Install that first.
+#
+#   docker compose -f deploy/sandbox/docker-compose.yml up -d
+name: artie-sandbox
+
+services:
+  sandbox:
+    image: node:22-bookworm-slim
+    container_name: coachartie-sandbox
+    hostname: artie-laptop
+    init: true
+    restart: unless-stopped
+    command: ["/bin/bash", "/opt/sandbox/start.sh"]
+    working_dir: /workspace
+    volumes:
+      - ./start.sh:/opt/sandbox/start.sh:ro
+      - workspace:/workspace
+      - home:/root
+    networks: [sandbox]
+    dns: [1.1.1.1, 8.8.8.8]
+    security_opt:
+      - no-new-privileges:true
+    # Only what apt needs to unpack and own files.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID]
+    cpus: 1.0
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options: { max-size: 1m, max-file: "2" }
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/sandbox-ready"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+
+volumes:
+  workspace:
+  home:
+
+networks:
+  sandbox:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-artiebox
+    ipam:
+      config:
+        - subnet: 10.214.0.0/24

@@ -63,13 +63,27 @@ describe('sandbox tmux uses argv + send-keys -l', () => {
     expect(execMock).not.toHaveBeenCalled();
   });
 
-  it('docker gets env var names, never values, and no bash -c', async () => {
+  it('no key ever goes into the container, and send has no bash -c', async () => {
     await sandboxCapability.handler({ action: 'send', session: 's1', command: 'ls' }, undefined);
     for (const { args } of argvs()) {
-      expect(args.slice(0, 5)).toEqual(['exec', '-e', 'GITHUB_TOKEN', '-e', 'OPENAI_API_KEY']);
       expect(args).not.toContain('-c');
-      expect(args.some((a) => a.includes('='))).toBe(false);
     }
+    await sandboxCapability.handler({ action: 'exec', command: 'ls' }, undefined);
+    for (const { args } of argvs()) {
+      expect(args).not.toContain('-e');
+    }
+  });
+
+  it('replace and insert pass the file and the text as arguments, untouched', async () => {
+    const text = 'a "b" $(c) `d`\nsecond \'line\'';
+    await sandboxCapability.handler({ action: 'insert', file: '/workspace/f', line: 2, new_string: text }, undefined);
+    await sandboxCapability.handler(
+      { action: 'replace', file: '/workspace/f', old_string: text, new_string: 'x' },
+      undefined
+    );
+    const [insert, replace] = argvs();
+    expect(insert.args.slice(-3)).toEqual(['/workspace/f', '2', text]);
+    expect(replace.args.slice(-4)).toEqual(['/workspace/f', text, 'x', 'one']);
   });
 
   it('split passes the command as one argv element', async () => {

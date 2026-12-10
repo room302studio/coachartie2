@@ -218,7 +218,7 @@ describe('execution through an alias', () => {
     const commands = execFileMock.mock.calls.map((c) => `${c[0]} ${(c[1] as string[]).join(' ')}`);
     expect(
       commands.includes(
-        'docker exec -w /workspace -e GITHUB_TOKEN -e OPENAI_API_KEY coachartie-sandbox /bin/bash -c echo hi'
+        'docker exec -w /workspace coachartie-sandbox /bin/bash -c echo hi'
       ),
       'sandbox:exec docker command unchanged'
     ).toBe(true);
