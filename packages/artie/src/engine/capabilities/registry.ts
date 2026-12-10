@@ -58,6 +58,9 @@ const PRIVATE_SIDE_STORES: Record<string, '*' | string[]> = {
   // Meetings (who meets whom, about what) and flashcard decks: rows with no origin.
   'meeting-scheduler': '*',
   flashcard: '*',
+  // The briefing reads the task board, relays and EJ's own feeds. The scheduled run calls
+  // the handler directly and DMs it, so it is not affected.
+  'morning-briefing': ['show', 'preview', 'now'],
 };
 
 function keptOnPrivateSide(name: string, action: string): boolean {

@@ -14,6 +14,7 @@ import { RegisteredCapability, CapabilityContext } from '../registry.js';
 import { logger } from '../../../shared/logger.js';
 import * as gateway from '../../../gateway/api.js';
 import { isOwner } from '../../../shared/config/owner.js';
+import { crossPostRefusalForTurn } from '../../privacy.js';
 import { askerOf } from './send-message.js';
 import { isYes } from '../args.js';
 
@@ -100,6 +101,12 @@ export async function pollTarget(params: Record<string, unknown>, context?: Capa
       ok: false,
       error: 'I only post polls in the channel we are talking in (EJ can send one elsewhere in Room 302 or the SB2 alpha server)',
     };
+  }
+  // Channel privacy: EJ's own request only when the turn hasn't read outside text
+  // (engine/privacy.ts crossPostRefusal, the check send_message and threads use).
+  const crossPost = crossPostRefusalForTurn(context, asked);
+  if (crossPost) {
+    return { ok: false, error: crossPost };
   }
   return { ok: true, channelId: asked };
 }

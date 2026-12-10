@@ -604,6 +604,18 @@ describe('leak path: posting where the model says (send_message, threads, forum 
     expect(gatewayMock.sent).toEqual(['thread:priv2']);
   });
 
+  it("a poll EJ sends elsewhere asks the same check: his tainted turn can't carry a private channel out", async () => {
+    const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
+    const { noteTaintedTurn } = await import('../../../src/shared/pending-actions.js');
+    const { pollTarget } = await import('../../../src/engine/capabilities/discord/poll.js');
+    expect(await pollTarget({ channelId: PUBLIC }, withId(turn(OWNER_USER_ID, PRIVATE), 'poll-clean'))).toEqual({ ok: true, channelId: PUBLIC });
+    noteTaintedTurn('poll-read-a-web-page');
+    expect(await pollTarget({ channelId: PUBLIC }, withId(turn(OWNER_USER_ID, PRIVATE), 'poll-read-a-web-page'))).toEqual({
+      ok: false,
+      error: privacy.CROSS_POST_REFUSAL,
+    });
+  });
+
   it('a voice note goes to the channel of the turn, not one the model names', async () => {
     const { voiceNoteChannel } = await import('../../../src/engine/capabilities/media/tts.js');
     expect(voiceNoteChannel({ channelId: PUBLIC }, { channelId: PRIVATE })).toBe(PRIVATE);
@@ -668,6 +680,12 @@ describe('reaction feedback, old saved tool results, system rules, more stores',
       expect(await capabilityRegistry.execute(name, 'list', {}, undefined, turn(ALICE, PUBLIC))).toBe(privacy.PUBLIC_CHANNEL_REFUSAL);
       expect(await capabilityRegistry.execute(name, 'list', {}, undefined, turn(ALICE, TEAM))).toBe(privacy.OTHER_GROUP_REFUSAL);
     }
+    capabilityRegistry.register({
+      name: 'morning-briefing', emoji: '🔧', description: 'stand-in', supportedActions: ['now', 'status'],
+      actions: { now: { effect: 'read' }, status: { effect: 'read' } }, handler: ran,
+    } as never);
+    expect(await capabilityRegistry.execute('morning-briefing', 'now', {}, undefined, turn(ALICE, PUBLIC))).toBe(privacy.PUBLIC_CHANNEL_REFUSAL);
+    expect(await capabilityRegistry.execute('morning-briefing', 'now', {}, undefined, turn(ALICE, TEAM))).toBe(privacy.OTHER_GROUP_REFUSAL);
     expect(ran).not.toHaveBeenCalled();
     expect(await capabilityRegistry.execute('flashcard', 'list', {}, undefined, turn(ALICE, PRIVATE))).toContain('acquirer');
   });
