@@ -19,29 +19,40 @@ process.env.YARD_CALLBACK_CHANCE = '1';
 const ROOM_302 = '932719842522443928';
 const SUBWAY_BUILDER = '1420846272545296470';
 const PUBLIC = 'pub1';
+/** A staff channel. */
 const PRIVATE = 'priv1';
+/** A Subway Builder team channel: private, and walled from staff both ways. */
+const TEAM = 'sb1';
 /** Written as public, made private later (in `demoted` below). */
 const WAS_PUBLIC = 'pub2';
 
 const gatewayMock = vi.hoisted(() => {
   const state = { demoted: [] as string[] };
   const guild = '932719842522443928';
-  const label = (channelId: string, privacy: 'public' | 'private') => ({
+  const label = (channelId: string, privacy: 'public' | 'private', group: string | null = null) => ({
     dm: false as const,
     guildId: guild,
     channelId,
     anchorChannelId: channelId,
     label: privacy,
+    group,
   });
   return {
     state,
+    // priv1 is a staff channel, sb1 a Subway Builder team channel (the two walled groups).
     channelPrivacy: (channelId: string) => {
-      if (channelId === 'priv1' || state.demoted.includes(channelId)) return label(channelId, 'private');
+      if (channelId === 'priv1' || state.demoted.includes(channelId)) return label(channelId, 'private', 'staff');
+      if (channelId === 'sb1') return label(channelId, 'private', 'subway-builder');
       if (channelId === 'pub1' || channelId === 'pub2') return label(channelId, 'public');
       if (channelId.startsWith('dm-')) return { dm: true as const, channelId };
       return undefined; // every other channel: unknown
     },
-    privateChannelsNow: () => ['priv1', ...state.demoted],
+    privateChannelsNow: (): Array<[string, string]> => [
+      ['priv1', 'staff'],
+      ['sb1', 'subway-builder'],
+      ...state.demoted.map((id): [string, string] => [id, 'staff']),
+    ],
+    botUserId: () => 'artie-bot',
   };
 });
 vi.mock('../../../src/gateway/api.js', () => gatewayMock);
@@ -203,7 +214,7 @@ describe('the destination, from the conversation', () => {
 
   it("a DM is private origin; EJ's DM sees everything and anyone else's is their own", async () => {
     const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
-    expect(privacy.originFor({ channelId: 'dm-alice' })).toEqual({ label: 'private', guildId: null, channelId: 'dm-alice' });
+    expect(privacy.originFor({ channelId: 'dm-alice' })).toEqual({ label: 'private', guildId: null, channelId: 'dm-alice', group: null });
     expect(privacy.destinationFor({ userId: OWNER_USER_ID, channelId: 'dm-ej' })).toEqual({ kind: 'owner-dm' });
     expect(privacy.destinationFor({ userId: ALICE, channelId: 'dm-alice' })).toEqual({ kind: 'dm', userId: ALICE, channelId: 'dm-alice' });
   });
@@ -236,7 +247,9 @@ describe('leak path: the memory tool (remember, then recall / recent)', () => {
         })
       ).content;
     expect(await prompt(PUBLIC)).not.toContain('walnuts');
-    expect(await prompt(PRIVATE)).toContain('walnuts');
+    // A DM is its own group: what was said there stays out of every guild channel.
+    expect(await prompt(PRIVATE)).not.toContain('walnuts');
+    expect(await prompt(TEAM)).not.toContain('walnuts');
     expect(await call({ action: 'recall', query: 'allergic to walnuts' }, turn(ALICE, 'dm-alice', null))).toContain('alice is');
   });
 
@@ -506,5 +519,150 @@ describe('leak path: learned guild rules', () => {
     const inPrivate: any[] = [];
     await addLearnedRules(message(BOB, PRIVATE), inPrivate);
     expect(JSON.stringify(inPrivate)).toContain('gecko');
+    // They carry no origin, so between private groups they are staff's.
+    const inTeam: any[] = [];
+    await addLearnedRules(message(BOB, TEAM), inTeam);
+    expect(JSON.stringify(inTeam)).not.toContain('gecko');
+  });
+});
+
+describe('the wall between the staff and Subway Builder groups (EJ, 2026-12-10)', () => {
+  const ejsDm = async () => {
+    const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
+    return privacy.destinationFor({ userId: OWNER_USER_ID, channelId: 'dm-ej' });
+  };
+
+  it('a staff fact is not recalled in the team channel, a team fact not in staff; both show in EJ\'s DM', async () => {
+    await call({ action: 'remember', scope: 'here', content: 'the osprey payroll run slips to friday', importance: 6 }, turn(ALICE, PRIVATE));
+    await call({ action: 'remember', scope: 'here', content: 'the osprey tram depot save crashes on load', importance: 6 }, turn(ALICE, TEAM));
+    await settle();
+
+    const inTeam = await call({ action: 'recall', query: 'osprey' }, turn(ALICE, TEAM));
+    expect(inTeam).toContain('tram depot');
+    expect(inTeam).not.toContain('payroll');
+    expect(await call({ action: 'recent' }, turn(ALICE, TEAM))).not.toContain('payroll');
+
+    const inStaff = await call({ action: 'recall', query: 'osprey' }, turn(ALICE, PRIVATE));
+    expect(inStaff).toContain('payroll');
+    expect(inStaff).not.toContain('tram depot');
+    expect(await call({ action: 'recent' }, turn(ALICE, PRIVATE))).not.toContain('tram depot');
+
+    // The group is stored with the row, and EJ's DM sees both.
+    const rows = db.all<any>(`SELECT * FROM memories WHERE content LIKE '%osprey%' ORDER BY id`);
+    expect(rows.map((r) => r.origin_group)).toEqual(['staff', 'subway-builder']);
+    const dm = await ejsDm();
+    expect(rows.every((r) => privacy.visible(r, dm))).toBe(true);
+  });
+
+  it('a public fact is recalled in both groups', async () => {
+    await call({ action: 'remember', scope: 'here', content: 'the pelican meetup is on the ninth', importance: 6 }, turn(ALICE, PUBLIC));
+    await settle();
+    expect(await call({ action: 'recall', query: 'pelican meetup' }, turn(BOB, PRIVATE))).toContain('the ninth');
+    expect(await call({ action: 'recall', query: 'pelican meetup' }, turn(BOB, TEAM))).toContain('the ninth');
+  });
+
+  it('the prompt of a team turn carries no staff note, and the other way round', async () => {
+    row({ userId: BOB, content: 'the magpie client wants a refund', origin: 'private', channel: PRIVATE });
+    row({ userId: BOB, content: 'the magpie signal bug is fixed in build 40', origin: 'private', channel: TEAM });
+    const { MemoryRecaller } = await import('../../../src/engine/memory/recall.js');
+    const prompt = async (channelId: string) =>
+      (
+        await new MemoryRecaller().getMemoryContext('what is new with magpie', ALICE, {
+          guildId: ROOM_302,
+          dest: privacy.destinationFor(turn(ALICE, channelId)),
+        })
+      ).content;
+    const team = await prompt(TEAM);
+    expect(team).toContain('build 40');
+    expect(team).not.toContain('refund');
+    const staff = await prompt(PRIVATE);
+    expect(staff).toContain('refund');
+    expect(staff).not.toContain('build 40');
+  });
+
+  it('a row from before labels is placed by its own channel, never rewritten; unplaceable ones are staff only', async () => {
+    privacy.visibleWhere(privacy.SEES_EVERYTHING, 'memories');
+    const at = new Date().toISOString();
+    const legacy = (content: string, channelId: string | null) =>
+      db.run(
+        `INSERT INTO memories (user_id, content, tags, timestamp, created_at, importance, metadata, guild_id, channel_id)
+         VALUES (?, ?, '[]', ?, ?, 6, '{}', ?, ?)`,
+        [ALICE, content, at, at.replace('T', ' ').slice(0, 19), ROOM_302, channelId]
+      );
+    legacy('old team note about the kestrel line', TEAM);
+    legacy('old staff note about the kestrel invoice', PRIVATE);
+    legacy('old note from nowhere about the kestrel lease', null);
+    reindex();
+
+    const inTeam = await call({ action: 'recent' }, turn(ALICE, TEAM));
+    expect(inTeam).toContain('kestrel line');
+    expect(inTeam).not.toContain('kestrel invoice');
+    expect(inTeam).not.toContain('kestrel lease');
+    const inStaff = await call({ action: 'recent' }, turn(ALICE, PRIVATE));
+    expect(inStaff).toContain('kestrel invoice');
+    expect(inStaff).toContain('kestrel lease');
+    expect(inStaff).not.toContain('kestrel line');
+    expect(await call({ action: 'recent' }, turn(ALICE, PUBLIC))).not.toContain('kestrel');
+    const labels = db.all<any>(`SELECT origin_privacy, origin_group FROM memories`);
+    expect(labels.every((r) => r.origin_privacy === null && r.origin_group === null)).toBe(true);
+  });
+
+  it('moving a channel to another group does not widen what was stored in it', async () => {
+    await call({ action: 'remember', scope: 'here', content: 'the curlew severance terms are signed', importance: 6 }, turn(ALICE, 'pub2'));
+    await settle();
+    // Written public in #pub2, which then became a staff channel: staff's now, not the team's.
+    gatewayMock.state.demoted = ['pub2'];
+    expect(await call({ action: 'recall', query: 'curlew severance' }, turn(ALICE, TEAM))).not.toContain('signed');
+    expect(await call({ action: 'recall', query: 'curlew severance' }, turn(ALICE, PRIVATE))).toContain('signed');
+    // Stored as staff, but its channel sits in the team group today: neither group gets it.
+    db.run(
+      `INSERT INTO memories (user_id, content, tags, timestamp, importance, metadata, guild_id,
+                             origin_privacy, origin_guild_id, origin_channel_id, origin_group)
+       VALUES (?, 'the curlew bonus pool is frozen', '[]', ?, 6, '{}', ?, 'private', ?, ?, 'staff')`,
+      [ALICE, new Date().toISOString(), ROOM_302, ROOM_302, TEAM]
+    );
+    reindex();
+    expect(await call({ action: 'recent' }, turn(ALICE, TEAM))).not.toContain('bonus pool');
+    expect(await call({ action: 'recent' }, turn(ALICE, PRIVATE))).not.toContain('bonus pool');
+    const stored = db.get<any>(`SELECT * FROM memories WHERE content LIKE '%bonus pool%'`);
+    expect(privacy.visible(stored, await ejsDm())).toBe(true);
+  });
+
+  it('a promise made in a staff channel is not listed in the team channel', async () => {
+    const { promisesCapability } = await import('../../../src/engine/capabilities/core/promises.js');
+    const { addPromise } = await import('../../../src/shared/db/promise-store.js');
+    addPromise({
+      userId: ALICE, guildId: ROOM_302, channelId: PRIVATE, text: 'send the wren contract redline',
+      origin: privacy.originFor(turn(ALICE, PRIVATE)),
+    });
+    const list = (channelId: string) =>
+      promisesCapability.handler({ action: 'list' } as never, undefined, turn(ALICE, channelId)) as Promise<string>;
+    expect(await list(PRIVATE)).toContain('wren contract');
+    expect(await list(TEAM)).not.toContain('wren contract');
+  });
+
+  it('the stores with no origin, and the guild scratchpad, are staff only: the team gets a plain refusal', async () => {
+    const { capabilityRegistry } = await import('../../../src/engine/capabilities/registry.js');
+    const ran = vi.fn(async () => 'the goal is to sell the company');
+    for (const name of ['goals', 'deep_research']) {
+      capabilityRegistry.register({
+        name, emoji: '🔧', description: 'stand-in', supportedActions: ['list'], actions: { list: { effect: 'read' } }, handler: ran,
+      } as never);
+      expect(await capabilityRegistry.execute(name, 'list', {}, undefined, turn(ALICE, TEAM))).toBe(privacy.OTHER_GROUP_REFUSAL);
+      expect(await capabilityRegistry.execute(name, 'list', {}, undefined, turn(ALICE, PUBLIC))).toBe(privacy.PUBLIC_CHANNEL_REFUSAL);
+    }
+    expect(ran).not.toHaveBeenCalled();
+    expect(await capabilityRegistry.execute('goals', 'list', {}, undefined, turn(ALICE, PRIVATE))).toContain('sell the company');
+
+    const { scratchpadCapability, getGuildNotesPath } = await import('../../../src/engine/capabilities/planning/scratchpad.js');
+    const padPath = getGuildNotesPath(ROOM_302);
+    mkdirSync(join(padPath, '..'), { recursive: true });
+    writeFileSync(padPath, '# Guild Notes\n- [2026-12-01] the landlord is raising the rent\n');
+    const pad = (params: Record<string, unknown>, context: unknown) =>
+      scratchpadCapability.handler(params, undefined, context as never) as Promise<string>;
+    expect(await pad({ action: 'read' }, turn(BOB, TEAM))).toBe(privacy.OTHER_GROUP_REFUSAL);
+    // Nor added to from the team side: staff would read it back.
+    expect(await pad({ action: 'note', content: 'the team hates the new tram art' }, turn(BOB, TEAM))).toBe(privacy.OTHER_GROUP_REFUSAL);
+    expect(await pad({ action: 'read' }, turn(BOB, PRIVATE))).not.toContain('tram art');
   });
 });

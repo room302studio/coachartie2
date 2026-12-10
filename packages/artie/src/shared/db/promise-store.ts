@@ -17,6 +17,7 @@ import {
   mayShow,
   originColumns,
   originOfRow,
+  type PrivateChannels,
   visibleSql,
   type Destination,
   type Origin,
@@ -29,7 +30,7 @@ import {
  */
 export interface PromiseAudience {
   dest: Destination;
-  privateNow: ReadonlySet<string>;
+  privateNow: PrivateChannels;
 }
 
 export const PROMISE_WINDOW_DAYS = 30;
@@ -52,6 +53,7 @@ export interface PromiseRow {
   origin_privacy?: string | null;
   origin_guild_id?: string | null;
   origin_channel_id?: string | null;
+  origin_group?: string | null;
 }
 
 /** A row plus the live status of the approval it waits on (null if none or unreadable). */
@@ -206,8 +208,8 @@ export function addPromise(
   const info = db()
     .prepare(
       `INSERT INTO artie_promises (user_id, guild_id, channel_id, text, status, created_at, waits_on,
-                                   origin_privacy, origin_guild_id, origin_channel_id)
-       VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`
+                                   origin_privacy, origin_guild_id, origin_channel_id, origin_group)
+       VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`
     )
     .run(
       input.userId,

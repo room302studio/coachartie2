@@ -27,7 +27,7 @@ import { isOptedOut } from '../../shared/privacy-opt-out.js';
 import { SNOWFLAKE } from '../../shared/discord-ids.js';
 import { delay } from '../../shared/async.js';
 import { enforcingGuildIds } from '../../shared/channel-privacy.js';
-import { isPublicPlace, labelOf } from '../channel-label.js';
+import { labelOf, mayQuoteInto } from '../channel-label.js';
 
 const SEARCH_MAX_LIMIT = 25;
 const EXCERPT_MAX = 300;
@@ -363,13 +363,15 @@ export function audienceCanRead(guild: any, fromChannelId: string | undefined): 
     return byPermissions;
   }
   const from: any = fromChannelId && guild.channels.cache.get(String(fromChannelId));
-  if (from && !isPublicPlace(from)) {
-    return byPermissions;
+  if (!from) {
+    return (ch: any) => {
+      const label = labelOf(ch);
+      return Boolean(label && !label.dm && label.label === 'public') && byPermissions(ch);
+    };
   }
-  return (ch: any) => {
-    const label = labelOf(ch);
-    return Boolean(label && !label.dm && label.label === 'public') && byPermissions(ch);
-  };
+  // A private conversation reads public channels and its own group's (by sidebar category,
+  // not by who can view: the staff and Subway Builder groups are walled both ways).
+  return (ch: any) => mayQuoteInto(ch, from) && byPermissions(ch);
 }
 
 function audienceCanReadByPermissions(guild: any, fromChannelId: string | undefined): (ch: any) => boolean {

@@ -6,8 +6,8 @@ import {
   destinationFor,
   isPublicDestination,
   originFor,
-  PUBLIC_CHANNEL_REFUSAL,
   PUBLIC_SIDE_MARK,
+  unplacedStoreRefusal,
 } from '../../privacy.js';
 import { readFile, writeFile, mkdir, rename } from 'fs/promises';
 import { dirname, resolve } from 'path';
@@ -286,9 +286,15 @@ Use it for community quirks, recurring questions, solutions that worked. Facts a
     // a whole. From a public channel Artie can still add to it, but can't read it back,
     // replace it or wipe it; what he adds there is marked as coming from the public side.
     // A context-less internal caller is not a reply anywhere and is left alone.
-    if (context && isPublicDestination(destinationFor(context))) {
-      if (action === 'read' || action === 'write' || action === 'clear') {
-        return PUBLIC_CHANNEL_REFUSAL;
+    // Between private groups it is walled both ways: the pad belongs to the guild's unplaced
+    // group (staff, in Room 302), so another private group can neither read it nor add to it
+    // (a note added there would be read back by staff).
+    if (context) {
+      const dest = destinationFor(context);
+      const refusal = unplacedStoreRefusal(dest);
+      const readsOrReplaces = action === 'read' || action === 'write' || action === 'clear';
+      if (refusal && (readsOrReplaces || !isPublicDestination(dest))) {
+        return refusal;
       }
     }
     const addsText = action === 'note' || action === 'append' || action === 'section';

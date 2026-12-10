@@ -15,6 +15,7 @@ import {
   classifyChannel,
   configuredLabel,
   enforcingGuildIds,
+  unplacedGroupFor,
   type ChannelFacts,
   type PrivacyLabel,
 } from '../shared/channel-privacy.js';
@@ -42,7 +43,15 @@ export interface LabelableChannel {
 
 export type ChannelLabel =
   | { dm: true; channelId: string }
-  | { dm: false; guildId: string; channelId: string; anchorChannelId: string; label: PrivacyLabel };
+  | {
+      dm: false;
+      guildId: string;
+      channelId: string;
+      anchorChannelId: string;
+      label: PrivacyLabel;
+      /** The private group the channel is in (shared/channel-privacy.ts); null when public. */
+      group: string | null;
+    };
 
 /** The plain facts about a guild channel, or null when it isn't one we can judge. */
 export function channelFacts(channel: LabelableChannel): ChannelFacts | null {
@@ -61,8 +70,12 @@ export function channelFacts(channel: LabelableChannel): ChannelFacts | null {
   }
   const group = anchor.parent;
   let categoryName: string | null = null;
+  let categoryId: string | null = null;
   if (group && (group.type === undefined || group.type === CATEGORY)) {
     categoryName = group.name ?? null;
+    if (group.id) {
+      categoryId = String(group.id);
+    }
   }
   const everyone = anchor.guild?.roles?.everyone ?? channel.guild?.roles?.everyone;
   let everyoneCanView = false;
@@ -74,6 +87,7 @@ export function channelFacts(channel: LabelableChannel): ChannelFacts | null {
     channelId: String(channel.id),
     anchorChannelId: String(anchor.id),
     categoryName,
+    categoryId,
     everyoneCanView,
     isPrivateThread: isThread && channel.type === PRIVATE_THREAD,
   };
@@ -113,7 +127,27 @@ export function labelOf(channel: LabelableChannel | null | undefined): ChannelLa
     channelId: facts.channelId,
     anchorChannelId: facts.anchorChannelId,
     label: verdict.label,
+    group: verdict.group,
   };
+}
+
+/**
+ * Is this channel in the group that holds the stores with no origin (the guild scratchpad;
+ * shared/channel-privacy.ts unplacedGroupFor)? Outside an enforcing guild, always.
+ */
+export function seesUnplacedStoresAt(channel: LabelableChannel | null | undefined): boolean {
+  if (!channel || channel.isDMBased?.()) {
+    return true;
+  }
+  const guildId = channel.guild?.id ?? channel.guildId ?? null;
+  if (!guildId || !enforcingGuildIds().includes(String(guildId))) {
+    return true;
+  }
+  const label = labelOf(channel);
+  if (!label || label.dm || label.label !== 'private') {
+    return false;
+  }
+  return Boolean(label.group) && label.group === unplacedGroupFor(label.guildId);
 }
 
 /**
@@ -144,11 +178,27 @@ export function mayQuoteInto(
   source: LabelableChannel | null | undefined,
   destination: LabelableChannel | null | undefined
 ): boolean {
-  if (!isPublicPlace(destination)) {
+  const from = labelOf(source);
+  const fromPublic = Boolean(from && !from.dm && from.label === 'public');
+  if (isPublicPlace(destination)) {
+    return fromPublic;
+  }
+  const to = labelOf(destination);
+  if (!to || to.dm || !enforcingGuildIds().includes(to.guildId)) {
+    return true; // a DM or a guild that only labels: as before
+  }
+  // A private channel of an enforcing guild: public, or its own group (by category, not by
+  // who can view). Another guild's channel is outside the walls, as before.
+  if (fromPublic) {
     return true;
   }
-  const label = labelOf(source);
-  return Boolean(label && !label.dm && label.label === 'public');
+  if (!from || from.dm) {
+    return false;
+  }
+  if (from.guildId !== to.guildId) {
+    return !enforcingGuildIds().includes(from.guildId);
+  }
+  return Boolean(from.group) && from.group === to.group;
 }
 
 /**
@@ -170,12 +220,13 @@ interface GuildLike {
 }
 
 /**
- * Ids of every cached channel and thread in the enforcing guilds that is private right now.
- * A row labeled public at write time stops being public when its origin channel is in here.
+ * Every cached channel and thread in the enforcing guilds that is private right now, with
+ * the group it is in. A row labeled public at write time stops being public when its origin
+ * channel is in here, and a private row shows only where its channel's group today allows.
  */
-export function privateChannelIdsNow(guilds: Iterable<GuildLike>): string[] {
+export function privateChannelIdsNow(guilds: Iterable<GuildLike>): Array<[string, string]> {
   const enforcing = enforcingGuildIds();
-  const ids: string[] = [];
+  const ids: Array<[string, string]> = [];
   for (const guild of guilds) {
     if (!enforcing.includes(String(guild.id))) {
       continue;
@@ -186,7 +237,7 @@ export function privateChannelIdsNow(guilds: Iterable<GuildLike>): string[] {
       }
       const label = labelOf(channel);
       if (label && !label.dm && label.label === 'private') {
-        ids.push(label.channelId);
+        ids.push([label.channelId, label.group ?? `channel:${label.anchorChannelId}`]);
       }
     }
   }

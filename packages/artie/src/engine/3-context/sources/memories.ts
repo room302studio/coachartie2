@@ -13,7 +13,7 @@ import type { IncomingMessage } from '../../../shared/queue/types.js';
 import type { MemoryEntourageInterface } from '../../memory/types.js';
 import type { ContextSource } from './types.js';
 import { DEBUG } from './types.js';
-import { destinationOfTurn, isPublicDestination, publicSideMark, visibleWhere } from '../../privacy.js';
+import { destinationOfTurn, publicSideMark, seesUnplacedStores, visibleWhere } from '../../privacy.js';
 
 /** Heads the recalled notes: when a note disagrees with the live prompt, the prompt wins. */
 const MEMORY_PRECEDENCE_LINE =
@@ -115,7 +115,8 @@ export async function addLearnedRules(
     // every channel of the guild and carry no origin, so they count as private: a public
     // channel of a guild that enforces channel privacy goes without them.
     let guildRules: any[] = [];
-    if (guildId && !isPublicDestination(destinationOfTurn(message))) {
+    // Between private groups they belong to the unplaced group (staff, in Room 302).
+    if (guildId && seesUnplacedStores(destinationOfTurn(message))) {
       guildRules = await learnedRulesReader.getActiveRules('guild', guildId);
     }
 

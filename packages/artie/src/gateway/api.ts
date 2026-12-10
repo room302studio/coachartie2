@@ -109,15 +109,15 @@ export function channelPrivacy(channelId: string): ChannelLabel | undefined {
   return labelOf(liveClient.channels.cache.get(channelId) as LabelableChannel | undefined);
 }
 
-let privateNowMemo: { at: number; client: Client; ids: string[] } | null = null;
+let privateNowMemo: { at: number; client: Client; ids: Array<[string, string]> } | null = null;
 const PRIVATE_NOW_TTL_MS = 5_000;
 
 /**
- * Channel ids in the enforcing guilds that are private right now (a few seconds stale at
- * most). Empty when the gateway isn't up: then nothing is "known private", and rows keep the
- * label they were written with.
+ * The channels in the enforcing guilds that are private right now, each with its group
+ * ([channelId, group]; a few seconds stale at most). Empty when the gateway isn't up: then
+ * nothing is "known private", and rows keep the label and group they were written with.
  */
-export function privateChannelsNow(): string[] {
+export function privateChannelsNow(): Array<[string, string]> {
   if (!liveClient) {
     return [];
   }

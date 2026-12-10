@@ -54,7 +54,7 @@ describe('pending-attachments store', () => {
     const { storeAnalyzedMetroFile } = await import(
       '../../../src/engine/1-intake/pending-attachments.js'
     );
-    storeAnalyzedMetroFile('metro-user', 'city.metro', Buffer.from('x'), 'summary');
+    storeAnalyzedMetroFile('metro-user', 'city.metro', Buffer.from('x'), 'summary', null);
     await sendMetroFileCapability.handler({ action: 'send', userId: 'metro-user' }, undefined, {
       userId: testUserId('metro-user'),
       messageId: 'turn-metro',

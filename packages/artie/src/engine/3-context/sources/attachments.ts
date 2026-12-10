@@ -625,7 +625,7 @@ ${recentMetroMemory.content}`;
           } else {
             storedFilename = `analyzed_${first.name || 'save.metro'}`;
           }
-          storeAnalyzedMetroFile(message.userId, storedFilename, result.buffer, summary);
+          storeAnalyzedMetroFile(message.userId, storedFilename, result.buffer, summary, originOfTurn(message));
           logger.info(
             `📦 Stored metro file for LLM to send: ${storedFilename} (repaired: ${repairsMade})`
           );
@@ -916,7 +916,7 @@ export async function addStoredFileContext(
   sources: ContextSource[]
 ): Promise<void> {
   try {
-    const analysis = readAnalysis(message.userId);
+    const analysis = readAnalysis(message.userId, destinationOfTurn(message));
 
     if (analysis) {
       const content = `PREVIOUS ANALYSIS (${analysis.age}min ago) - ${analysis.filename}:

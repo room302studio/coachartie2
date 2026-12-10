@@ -11,7 +11,7 @@ import { logger } from '../../shared/logger.js';
 import { getGuildDocsRoot } from '../../shared/paths.js';
 import { isStaffRole } from '../../shared/staff-role.js';
 import type { ChannelPersona, GuildConfig } from '../../shared/config/guilds.js';
-import { isPublicPlace, type LabelableChannel } from '../channel-label.js';
+import { seesUnplacedStoresAt, type LabelableChannel } from '../channel-label.js';
 import {
   getShortRulesBlock,
   getStaffRespectBlock,
@@ -68,7 +68,8 @@ export function getEnhancedGuildContext(
   guildConfig: GuildConfig | null | undefined,
   // Channel privacy: the scratchpad is one file of notes from every channel of the guild,
   // with nothing saying where each line came from, so it is private as a whole. A reply in
-  // a public place (channel-label.ts isPublicPlace) is built without it.
+  // a public place, or in a private group other than the one that holds it
+  // (channel-label.ts seesUnplacedStoresAt), is built without it.
   forPublicPlace = false
 ): string | undefined {
   // Load context from file if contextPath is set, otherwise use inline context
@@ -137,7 +138,7 @@ export function buildReplyGuildContext(
   // Always pass guild context if available (not just for proactive answers)
   let guildContextToPass =
     proactiveAnswerContext ||
-    getEnhancedGuildContext(guildConfig, isPublicPlace(message.channel as LabelableChannel));
+    getEnhancedGuildContext(guildConfig, !seesUnplacedStoresAt(message.channel as LabelableChannel));
 
   // If there's a channel persona (Judge/Warden/Yard Artie), it REPLACES the
   // guild's on-topic mandate for this channel. Otherwise the Subway Builder

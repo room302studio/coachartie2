@@ -3,7 +3,19 @@
  * to him next. The privacy-critical direction is DM to server: a DM promise must never show,
  * be listed, or be closed (which echoes its text) inside a server.
  */
-import { describe, it, expect, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
+
+// EJ's DM counts as his only when the gateway says the channel really is a DM.
+vi.mock('../../../../src/gateway/api.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../src/gateway/api.js')>();
+  return {
+    ...actual,
+    channelPrivacy: (channelId: string) => {
+      if (channelId === 'dm') return { dm: true as const, channelId };
+      return undefined;
+    },
+  };
+});
 import { getSyncDb, initializeDb } from '../../../../src/shared/db/client.js';
 import {
   addPromise,
@@ -22,7 +34,7 @@ import { OWNER_USER_ID } from '../../../../src/shared/config/owner.js';
 
 // These tests are about server/DM scope, not channel privacy (tests/engine/privacy/ has
 // that): an audience that sees everything.
-const ALL: PromiseAudience = { dest: { kind: 'owner-dm' }, privateNow: new Set() };
+const ALL: PromiseAudience = { dest: { kind: 'owner-dm' }, privateNow: new Map() };
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -113,7 +125,7 @@ describe('promises tool', () => {
     expect(closed).not.toContain('secret dm promise');
     expect(listOpenPromises(OWNER_USER_ID, null, ALL)).toHaveLength(1);
     // From the DM it works.
-    expect(await call({ action: 'drop', id }, { userId: OWNER_USER_ID })).toContain('dropped');
+    expect(await call({ action: 'drop', id }, { userId: OWNER_USER_ID, channelId: 'dm' })).toContain('dropped');
   });
 
   it('the owner can close a promise made in this server to someone else', async () => {

@@ -15,7 +15,7 @@ import { visible, visibleWhere, type Destination } from '../privacy.js';
  */
 const MEMORY_COLUMNS = `id, user_id, content, tags, context, timestamp, importance,
                metadata, embedding, related_message_id, guild_id, channel_id,
-               origin_privacy, origin_guild_id, origin_channel_id, created_at, updated_at`;
+               origin_privacy, origin_guild_id, origin_channel_id, origin_group, created_at, updated_at`;
 
 // Memories keyed to blocked users never surface in recall. Memories that merely
 // mention a BANNED user are allowed (policy 2026-07-16: Artie may reference banned users;
@@ -123,6 +123,7 @@ export interface MemoryRecord {
   origin_privacy?: string | null;
   origin_guild_id?: string | null;
   origin_channel_id?: string | null;
+  origin_group?: string | null; // the private group of the origin channel when written
   created_at?: string;
   updated_at?: string;
 }
@@ -288,16 +289,17 @@ class MemoryStore {
    * Accepts a partial memory (without id) and returns the assigned id
    */
   async storeMemory(
-    input: Omit<MemoryRecord, 'id' | 'created_at' | 'updated_at' | 'origin_privacy' | 'origin_guild_id' | 'origin_channel_id'>,
+    input: Omit<MemoryRecord, 'id' | 'created_at' | 'updated_at' | 'origin_privacy' | 'origin_guild_id' | 'origin_channel_id' | 'origin_group'>,
     origin: Origin | null
   ): Promise<number> {
     // Where it was learned, written with the row. No origin = private (fail closed).
-    const [originPrivacy, originGuildId, originChannelId] = originColumns(origin);
+    const [originPrivacy, originGuildId, originChannelId, originGroup] = originColumns(origin);
     const memory = {
       ...input,
       origin_privacy: originPrivacy,
       origin_guild_id: originGuildId,
       origin_channel_id: originChannelId,
+      origin_group: originGroup,
     };
     // Generate a temporary negative ID for immediate hot cache storage
     // This will be replaced with the real auto-increment ID after persistence
@@ -477,7 +479,7 @@ class MemoryStore {
         `
         SELECT m.id, m.user_id, m.content, m.tags, m.context, m.timestamp, m.importance,
                m.metadata, m.related_message_id, m.guild_id, m.channel_id,
-               m.origin_privacy, m.origin_guild_id, m.origin_channel_id, m.created_at, m.updated_at
+               m.origin_privacy, m.origin_guild_id, m.origin_channel_id, m.origin_group, m.created_at, m.updated_at
         FROM (
           -- FTS first, scope after: with the scope in the same WHERE, SQLite drove the join
           -- from memories and ran MATCH per row (4s on prod; this is ~20ms).
@@ -592,7 +594,7 @@ class MemoryStore {
           `
           SELECT m.id, m.user_id, m.content, m.tags, m.context, m.timestamp, m.importance,
                  m.metadata, m.embedding, m.related_message_id, m.guild_id, m.channel_id,
-                 m.origin_privacy, m.origin_guild_id, m.origin_channel_id, m.created_at, m.updated_at
+                 m.origin_privacy, m.origin_guild_id, m.origin_channel_id, m.origin_group, m.created_at, m.updated_at
           FROM memories_fts f
           JOIN memories m ON m.rowid = f.rowid
           WHERE f.content MATCH ? AND m.user_id = ? ${guildFilter}
@@ -630,8 +632,8 @@ class MemoryStore {
         `
         INSERT INTO memories
         (user_id, content, tags, context, timestamp, importance, metadata, related_message_id, guild_id, channel_id,
-         origin_privacy, origin_guild_id, origin_channel_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         origin_privacy, origin_guild_id, origin_channel_id, origin_group)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
         [
           memory.user_id,
@@ -648,6 +650,7 @@ class MemoryStore {
           memory.origin_privacy || 'private',
           memory.origin_guild_id || null,
           memory.origin_channel_id || null,
+          memory.origin_group || null,
         ]
       );
 

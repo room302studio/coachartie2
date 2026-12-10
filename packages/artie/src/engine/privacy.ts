@@ -8,6 +8,8 @@
  *  - A row in hand:                      visible(row, destination)
  *  - A query with a LIMIT:               visibleWhere(destination, table, alias) in its WHERE
  *  - Showing a row on the private side:  publicSideMark(row, destination) in front of it
+ *  - A whole store with no origin:       unplacedStoreRefusal(destination)
+ *  - Posting where the model said:       crossPostRefusal(context, targetChannelId, tainted)
  *
  * Both lookups fail closed: a channel the gateway can't place WRITES as private origin and
  * READS as a public destination. The ids must be the conversation's own (the trusted context,
@@ -28,6 +30,7 @@ import {
   type Destination,
   type Origin,
   type PrivacyLabel,
+  type PrivateChannels,
 } from '../shared/channel-privacy.js';
 
 export type { Destination, Origin } from '../shared/channel-privacy.js';
@@ -35,7 +38,12 @@ export {
   isPublicDestination,
   mostPrivate,
   originColumns,
+  originOfRow,
   privateOrigin,
+  seesUnplacedStores,
+  unplacedStoreRefusal,
+  MIXED_GROUP,
+  OTHER_GROUP_REFUSAL,
   PUBLIC_CHANNEL_REFUSAL,
   PUBLIC_SIDE_MARK,
 } from '../shared/channel-privacy.js';
@@ -53,6 +61,9 @@ export interface Place {
  * routes). Never pass this for anything said in Discord: use destinationFor.
  */
 export const SEES_EVERYTHING: Destination = { kind: 'owner-dm' };
+
+/** A user id nobody has: a destination keyed to it gets public rows only. */
+const NOBODY = '*nobody*';
 
 /**
  * The gateway's label for a channel, or undefined when it can't say. A lookup that throws
@@ -79,32 +90,96 @@ export function originFor(place: Place | null | undefined): Origin {
   if (known.dm) {
     return privateOrigin(null, known.channelId);
   }
-  return { label: known.label, guildId: known.guildId, channelId: known.anchorChannelId };
+  return { label: known.label, guildId: known.guildId, channelId: known.anchorChannelId, group: known.group };
 }
 
 /**
- * Where a reply to `place` lands. No guild = a DM (or EJ's local tooling): EJ's sees
- * everything, anyone else's sees public rows and their own DM's. In a guild, a channel the
- * gateway can't place is treated as public.
+ * Where a reply to `place` lands. In a guild, a channel the gateway can't place is treated
+ * as public. With no guild it is a DM: EJ's sees everything, but only when the gateway says
+ * the channel really is a DM; an owner id with a channel nobody can place (or none) gets
+ * public rows only (fail closed: a tool or job passing EJ's id is not EJ's DM). Anyone
+ * else's DM sees public rows and their own.
  */
 export function destinationFor(place: Place | null | undefined): Destination {
   const channelId = place?.channelId || null;
   const known = lookUp(channelId);
   let guildId = place?.guildId || null;
   let label: PrivacyLabel = 'public';
+  let group: string | null = null;
   if (known && !known.dm) {
     // The gateway's own word on which guild the channel is in beats the caller's.
     guildId = known.guildId;
     label = known.label;
+    group = known.group;
   }
   if (!guildId) {
     const userId = String(place?.userId || '');
     if (userId && isOwner(userId)) {
-      return { kind: 'owner-dm' };
+      if (known && known.dm) {
+        return { kind: 'owner-dm' };
+      }
+      return { kind: 'dm', userId: NOBODY, channelId: null };
     }
-    return { kind: 'dm', userId, channelId };
+    return { kind: 'dm', userId: userId || NOBODY, channelId };
   }
-  return { kind: 'guild', guildId, channelId, label, mode: privacyModeFor(guildId) };
+  return { kind: 'guild', guildId, channelId, label, mode: privacyModeFor(guildId), group };
+}
+
+/** What a tool says when a private conversation tries to post outside its own group. */
+export const CROSS_POST_REFUSAL =
+  "This conversation is private and that channel is outside it (public, or another private group's), so I won't post there from here: what I'd write could carry something from this side. EJ can ask me to post it himself, or ask me in that channel.";
+
+/**
+ * A tool that posts somewhere the model named (send_message, a forum post, a thread, a poll,
+ * a voice note): may this turn post in `targetChannelId`? Stopped: a private conversation
+ * (a private channel of a guild that enforces channel privacy, a DM, or a place nobody can
+ * name) posting anywhere but its own channel or its own group, because the text was written
+ * with private context in view. EJ's own untainted request goes through: that is him telling
+ * Artie to say something there. Returns the refusal to give back, or null to go ahead.
+ *
+ * `place` is the trusted conversation context (never model params); `tainted` is
+ * isTaintedTurn(context.messageId): a turn that read outside text is not EJ speaking.
+ * Jobs that post by design (the SB2 digest, GitHub cards) call the gateway, not this, and a
+ * caller with no context at all is not a conversation.
+ */
+export function crossPostRefusal(
+  place: Place | null | undefined,
+  targetChannelId: string | null | undefined,
+  tainted: boolean
+): string | null {
+  if (!place) {
+    return null;
+  }
+  const here = String(place.channelId || '');
+  const target = String(targetChannelId || '');
+  if (!target || target === here) {
+    return null; // the reply's own channel
+  }
+  const source = lookUp(here);
+  let sourceGroup: string | null = null;
+  let sourceGuild: string | null = null;
+  if (source && !source.dm) {
+    if (privacyModeFor(source.guildId) !== 'enforce' || source.label !== 'private') {
+      return null; // a public channel, or a guild that only labels: nothing private in view
+    }
+    sourceGroup = source.group;
+    sourceGuild = source.guildId;
+  }
+  if (!source && place.guildId && privacyModeFor(place.guildId) !== 'enforce') {
+    return null;
+  }
+  const asker = String(place.userId || '');
+  if (asker && isOwner(asker) && !tainted) {
+    return null;
+  }
+  const to = lookUp(target);
+  const sameGroup =
+    Boolean(to) && to !== undefined && !to.dm && to.label === 'private' &&
+    Boolean(sourceGroup) && to.group === sourceGroup && to.guildId === sourceGuild;
+  if (sameGroup) {
+    return null;
+  }
+  return CROSS_POST_REFUSAL;
 }
 
 /** A turn's message as the context sources hold it. */
@@ -127,12 +202,15 @@ export function originOfTurn(message: TurnMessage): Origin {
   return originFor({ guildId: message.context?.guildId, channelId: message.context?.channelId });
 }
 
-/** Channel ids known private right now (rows written public there no longer count as public). */
-export function privateNow(): ReadonlySet<string> {
+/**
+ * The channels known private right now, each with its group (rows written public there no
+ * longer count as public, and a private row shows only where its channel's group allows).
+ */
+export function privateNow(): PrivateChannels {
   try {
-    return new Set(gateway.privateChannelsNow());
+    return new Map(gateway.privateChannelsNow());
   } catch {
-    return new Set();
+    return new Map();
   }
 }
 
@@ -140,13 +218,16 @@ export function privateNow(): ReadonlySet<string> {
  * A destination plus the channels private right now, for a store in shared/ that applies the
  * rules itself (shared/db/promise-store.ts): shared code can't ask the gateway.
  */
-export function audienceFor(dest: Destination): { dest: Destination; privateNow: ReadonlySet<string> } {
+export function audienceFor(dest: Destination): { dest: Destination; privateNow: PrivateChannels } {
   return { dest, privateNow: privateNow() };
 }
 
 type OriginRow = Parameters<typeof originOfRow>[0];
 
-/** May this row (raw SQL shape, with its origin columns and user_id) be shown at `dest`? */
+/**
+ * May this row (raw SQL shape: its origin columns, user_id, and its own channel_id and
+ * guild_id, which place a row stored before labels existed) be shown at `dest`?
+ */
 export function visible(row: OriginRow, dest: Destination): boolean {
   return mayShow(originOfRow(row), dest, privateNow());
 }

@@ -18,7 +18,7 @@ import { originColumns, originFor } from '../privacy.js';
  * channel is right now (engine/privacy.ts). Readers that cross channels (last-time, the
  * guild-activity fallback) filter on these; an unknown channel is stored private.
  */
-function messageOrigin(message: IncomingMessage): [string, string | null, string | null] {
+function messageOrigin(message: IncomingMessage): ReturnType<typeof originColumns> {
   ensureOriginColumns('messages');
   return originColumns(
     originFor({
@@ -127,8 +127,8 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
           await database.run(
             `
               INSERT INTO messages (value, user_id, message_type, channel_id, guild_id, metadata, created_at,
-                                    origin_privacy, origin_guild_id, origin_channel_id)
-              VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)
+                                    origin_privacy, origin_guild_id, origin_channel_id, origin_group)
+              VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?)
             `,
             [
               message.message,
@@ -228,8 +228,8 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
             await database.run(
               `
                 INSERT INTO messages (value, user_id, message_type, channel_id, guild_id, role, related_message_id, created_at,
-                                      origin_privacy, origin_guild_id, origin_channel_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)
+                                      origin_privacy, origin_guild_id, origin_channel_id, origin_group)
+                VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?)
               `,
               [
                 response,
@@ -297,8 +297,8 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
             await database.run(
               `
                 INSERT INTO messages (value, user_id, message_type, channel_id, guild_id, role, related_message_id, created_at,
-                                      origin_privacy, origin_guild_id, origin_channel_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)
+                                      origin_privacy, origin_guild_id, origin_channel_id, origin_group)
+                VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?)
               `,
               [
                 response,

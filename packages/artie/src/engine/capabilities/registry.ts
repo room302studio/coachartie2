@@ -28,7 +28,7 @@ import {
 import { pingApprovalNeeded, postApprovalCardHere, APPROVAL_CARD_NOTE } from './approval-ping.js';
 import { CallerError } from '../../shared/errors.js';
 import { trackRegistryCall, setLedgerNameCheck, type RegistryCallRecord } from './ledger.js';
-import { destinationFor, isPublicDestination, PUBLIC_CHANNEL_REFUSAL } from '../privacy.js';
+import { destinationFor, unplacedStoreRefusal } from '../privacy.js';
 
 /**
  * Capabilities over stores that don't record where a row was learned (goals, tasks and todos,
@@ -53,6 +53,8 @@ const PRIVATE_SIDE_STORES: Record<string, '*' | string[]> = {
   filesystem: '*',
   approvals: ['list'],
   autonomous: ['summaries'],
+  // Saved research reports: written from any channel, listed and read back with no origin.
+  deep_research: '*',
 };
 
 function keptOnPrivateSide(name: string, action: string): boolean {
@@ -585,9 +587,15 @@ export class CapabilityRegistry {
     // Channel privacy: stores whose rows carry no origin are private as a whole, so a turn in
     // a public channel can't use them (PRIVATE_SIDE_STORES below). The tool list stays the
     // same everywhere; the call is refused here.
-    if (context && keptOnPrivateSide(name, action) && isPublicDestination(destinationFor(context))) {
-      logger.info(`🔒 Private-side store refused in a public channel: ${name}:${action}`);
-      return PUBLIC_CHANNEL_REFUSAL;
+    // The same stores are walled between private groups: with nothing to say which group a
+    // row came from, they belong to the guild's unplaced group (staff, in Room 302) and are
+    // refused in any other private group's channels too.
+    if (context && keptOnPrivateSide(name, action)) {
+      const refusal = unplacedStoreRefusal(destinationFor(context));
+      if (refusal) {
+        logger.info(`🔒 Whole store refused outside its group: ${name}:${action}`);
+        return refusal;
+      }
     }
 
     // The capability's own defaults and param aliases, before the gate stores the call.

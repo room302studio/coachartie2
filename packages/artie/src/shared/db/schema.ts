@@ -41,6 +41,7 @@ export const memories = sqliteTable(
     originPrivacy: text('origin_privacy'), // 'public' | 'private'
     originGuildId: text('origin_guild_id'),
     originChannelId: text('origin_channel_id'), // a thread's parent channel, or the DM channel
+    originGroup: text('origin_group'), // the private group that channel was in when written
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
     updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
   },
@@ -69,6 +70,7 @@ export const messages = sqliteTable(
     originPrivacy: text('origin_privacy'),
     originGuildId: text('origin_guild_id'),
     originChannelId: text('origin_channel_id'),
+    originGroup: text('origin_group'),
     role: text('role'),
     memoryId: integer('memory_id'),
     relatedMessageId: text('related_message_id'),

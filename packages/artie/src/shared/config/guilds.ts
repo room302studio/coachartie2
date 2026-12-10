@@ -108,6 +108,18 @@ export interface GuildConfig {
   privacy?: {
     mode: 'enforce' | 'label-only';
     channelLabels?: Record<string, 'public' | 'private'>;
+    /**
+     * The walled private groups: group name -> the exact names of the sidebar categories in
+     * it. A private channel sees only its own group's content (plus public). A private
+     * category not listed here is its own group; so is an ungrouped private channel.
+     */
+    groups?: Record<string, string[]>;
+    /**
+     * The group that holds what can't be placed in one: rows stored before labels existed
+     * with no usable channel, and the stores with no origin at all (the guild scratchpad,
+     * goals, tasks, profiles). Unset = EJ's DM only. Change this one line to loosen it.
+     */
+    unplacedGroup?: string;
   };
 }
 
@@ -125,7 +137,17 @@ export const GUILD_CONFIGS: Record<string, GuildConfig> = {
     scratchpadPath: 'reference-docs/guild-notes/room302studio.md',
     // EJ, 2026-12-10: the studio has public channels (#general, #show-and-tell, #🤖robot) next
     // to private ones. What Artie learns in a 🔒 group never reaches a reply in a 🌐 group.
-    privacy: { mode: 'enforce' },
+    // EJ, same day: "separate the staff and subway builder groups too". Grouped by sidebar
+    // category, not by who can view (#studio-private sits in the staff category and the
+    // whole Subway Builder team can see it: it is still staff).
+    privacy: {
+      mode: 'enforce',
+      groups: {
+        staff: ['🔒 Studio · staff', '🔒 Archive · staff'],
+        'subway-builder': ['🔒 Subway Builder · team', '🔒 Subway Builder 2 · team'],
+      },
+      unplacedGroup: 'staff',
+    },
     // Observe ALL channels for memory formation (empty array = all channels)
     observationChannels: [],
     // Mention-only: Artie responds when @mentioned or DMed, not to un-addressed questions.

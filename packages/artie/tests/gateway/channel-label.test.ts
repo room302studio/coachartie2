@@ -20,6 +20,7 @@ import {
   labelOf,
   mayQuoteInto,
   privateChannelIdsNow,
+  seesUnplacedStoresAt,
   type LabelableChannel,
 } from '../../src/gateway/channel-label.js';
 import { resolveDiscordMessageLinks } from '../../src/gateway/1-receive/expand-links.js';
@@ -61,9 +62,13 @@ function guildOf(guildId: string) {
     return channel;
   };
   const publicGroup = category('cat-public', '🌐 Public');
-  const privateGroup = category('cat-private', '🔒 Studio');
+  const privateGroup = category('cat-private', '🔒 Studio · staff');
+  const teamGroup = category('cat-team', '🔒 Subway Builder 2 · team');
   const general = text('general', publicGroup, true, 'hello from general');
   const studio = text('studio', privateGroup, false, 'the launch date is march 3');
+  // In the staff category, though the whole Subway Builder team can view it.
+  const studioPrivate = text('studio-private', privateGroup, false, 'payroll is late');
+  const subwaybuilder2 = text('subwaybuilder-2', teamGroup, false, 'the tram depot bug');
   const mislabeled = text('mislabeled', publicGroup, false, 'x');
   const ungrouped = text('ungrouped', null, true, 'x');
   const thread = (id: string, parent: Fake | null, type: number): Fake => {
@@ -75,7 +80,9 @@ function guildOf(guildId: string) {
   const privateThread = thread('private-thread-in-general', general, 12);
   const orphanThread = thread('thread-with-no-parent', null, 11);
   guild.channels = { cache: channels };
-  return { guild, general, studio, mislabeled, ungrouped, publicThread, privateThread, orphanThread };
+  return {
+    guild, general, studio, studioPrivate, subwaybuilder2, mislabeled, ungrouped, publicThread, privateThread, orphanThread,
+  };
 }
 
 describe('labelOf', () => {
@@ -113,11 +120,68 @@ describe('labelOf', () => {
 
   it('lists the channels private right now, in enforcing guilds only', () => {
     const other = guildOf(SUBWAY_BUILDER);
-    const ids = privateChannelIdsNow([g.guild, other.guild]);
-    expect(ids).toContain('studio');
-    expect(ids).toContain('private-thread-in-general');
-    expect(ids).not.toContain('general');
-    expect(ids).toHaveLength(4); // studio, mislabeled, ungrouped, the private thread; none of the other guild's
+    const now = new Map(privateChannelIdsNow([g.guild, other.guild]));
+    expect(now.get('studio')).toBe('staff');
+    expect(now.get('studio-private')).toBe('staff');
+    expect(now.get('subwaybuilder-2')).toBe('subway-builder');
+    // Private but in neither configured group: each its own.
+    expect(now.get('mislabeled')).toBe('category:cat-public');
+    expect(now.get('ungrouped')).toBe('channel:ungrouped');
+    expect(now.get('private-thread-in-general')).toBe('channel:private-thread-in-general');
+    expect(now.has('general')).toBe(false);
+    expect(now.size).toBe(6); // none of the other guild's
+  });
+
+  it('a channel carries the group of its sidebar category', () => {
+    expect(labelOf(g.studioPrivate)).toMatchObject({ label: 'private', group: 'staff' });
+    expect(labelOf(g.subwaybuilder2)).toMatchObject({ label: 'private', group: 'subway-builder' });
+    expect(labelOf(g.general)).toMatchObject({ label: 'public', group: null });
+  });
+});
+
+describe('the wall between private groups, on live reads', () => {
+  function readable() {
+    const g = guildOf(ROOM_302);
+    for (const ch of g.guild.channels.cache.values()) {
+      ch.permissionsFor = () => ({ has: () => true });
+      (ch as any).permissionOverwrites = { cache: new Map() };
+    }
+    return g;
+  }
+
+  it('a staff message is not quoted into the team channel, nor a team message into staff', () => {
+    const g = guildOf(ROOM_302);
+    expect(mayQuoteInto(g.studioPrivate, g.subwaybuilder2)).toBe(false);
+    expect(mayQuoteInto(g.subwaybuilder2, g.studio)).toBe(false);
+    expect(mayQuoteInto(g.studioPrivate, g.studio)).toBe(true);
+    expect(mayQuoteInto(g.general, g.subwaybuilder2)).toBe(true);
+    expect(mayQuoteInto(g.general, g.studio)).toBe(true);
+    // A channel that is its own group reads only itself and public.
+    expect(mayQuoteInto(g.studio, g.ungrouped)).toBe(false);
+    expect(mayQuoteInto(g.ungrouped, g.ungrouped)).toBe(true);
+    // EJ's DM (any DM) is not a walled destination.
+    expect(mayQuoteInto(g.studio, { id: 'dm1', isDMBased: () => true })).toBe(true);
+  });
+
+  it('search and channel reads from the team channel skip staff channels everyone there can view', () => {
+    const g = readable();
+    const fromTeam = audienceCanRead(g.guild, 'subwaybuilder-2');
+    expect(fromTeam(g.subwaybuilder2)).toBe(true);
+    expect(fromTeam(g.general)).toBe(true);
+    // #studio-private: the team has the permission, the category says staff.
+    expect(fromTeam(g.studioPrivate)).toBe(false);
+    const fromStaff = audienceCanRead(g.guild, 'studio');
+    expect(fromStaff(g.studioPrivate)).toBe(true);
+    expect(fromStaff(g.subwaybuilder2)).toBe(false);
+  });
+
+  it('the guild scratchpad is in the prompt for staff channels only', () => {
+    const g = guildOf(ROOM_302);
+    expect(seesUnplacedStoresAt(g.studio)).toBe(true);
+    expect(seesUnplacedStoresAt(g.subwaybuilder2)).toBe(false);
+    expect(seesUnplacedStoresAt(g.general)).toBe(false);
+    expect(seesUnplacedStoresAt(g.ungrouped)).toBe(false);
+    expect(seesUnplacedStoresAt(guildOf(SUBWAY_BUILDER).general)).toBe(true);
   });
 });
 
@@ -149,10 +213,12 @@ describe('leak path: a message link pasted in a public channel', () => {
     expect(await resolveDiscordMessageLinks([link], turnIn(g.general))).toEqual([]);
   });
 
-  it('still resolves in a private channel', async () => {
-    const resolved = await resolveDiscordMessageLinks([link], turnIn(g.ungrouped));
+  it('still resolves in a private channel of the same group, and not in another group', async () => {
+    const resolved = await resolveDiscordMessageLinks([link], turnIn(g.studioPrivate));
     expect(resolved).toHaveLength(1);
     expect(resolved[0].content).toContain('march 3');
+    expect(await resolveDiscordMessageLinks([link], turnIn(g.subwaybuilder2))).toEqual([]);
+    expect(await resolveDiscordMessageLinks([link], turnIn(g.ungrouped))).toEqual([]);
   });
 
   it('a link to a public channel resolves anywhere', async () => {
@@ -216,5 +282,8 @@ describe('leak path: the guild scratchpad in the prompt', () => {
       ({ guildId: ROOM_302, guild: g.guild, channel, author: { username: 'someone', displayName: 'someone' }, member: null }) as never;
     expect(buildReplyGuildContext(messageIn(g.general), config, null, undefined, 't1')).not.toContain('unhappy with the invoice');
     expect(buildReplyGuildContext(messageIn(g.studio), config, null, undefined, 't1')).toContain('unhappy with the invoice');
+    expect(buildReplyGuildContext(messageIn(g.subwaybuilder2), config, null, undefined, 't1')).not.toContain(
+      'unhappy with the invoice'
+    );
   });
 });

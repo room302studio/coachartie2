@@ -535,8 +535,8 @@ Rules:
           ensureOriginColumns('memories');
           db.run(
             `INSERT INTO memories (user_id, content, tags, context, timestamp, importance, guild_id, metadata,
-                                   origin_privacy, origin_guild_id, origin_channel_id)
-             VALUES (?, ?, ?, ?, datetime('now'), 8, ?, ?, ?, ?, ?)`,
+                                   origin_privacy, origin_guild_id, origin_channel_id, origin_group)
+             VALUES (?, ?, ?, ?, datetime('now'), 8, ?, ?, ?, ?, ?, ?)`,
             [
               userId,
               profileContent,
