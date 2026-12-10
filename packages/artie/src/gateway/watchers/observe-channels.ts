@@ -4,6 +4,8 @@ import { isBlockedUser } from '../../shared/blocklist.js';
 import { Client, TextChannel, Message, Collection } from 'discord.js';
 import * as engine from '../../engine/api.js';
 import { getGuildConfig, GUILD_CONFIGS, type GuildConfig } from '../../shared/config/guilds.js';
+import { originColumns, privateOrigin } from '../../shared/channel-privacy.js';
+import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
 import { NON_EVENT_PATTERNS } from '../4-reply/output-safety.js';
 
 /**
@@ -528,9 +530,13 @@ Rules:
           logger.info(`👤 Updated profile for @${user.username} in ${guildName}`);
         } else {
           // Create new profile
+          // Channel privacy: a profile is distilled from memories and messages of every
+          // channel, so it takes the most private label of its sources: private, this guild.
+          ensureOriginColumns('memories');
           db.run(
-            `INSERT INTO memories (user_id, content, tags, context, timestamp, importance, guild_id, metadata)
-             VALUES (?, ?, ?, ?, datetime('now'), 8, ?, ?)`,
+            `INSERT INTO memories (user_id, content, tags, context, timestamp, importance, guild_id, metadata,
+                                   origin_privacy, origin_guild_id, origin_channel_id)
+             VALUES (?, ?, ?, ?, datetime('now'), 8, ?, ?, ?, ?, ?)`,
             [
               userId,
               profileContent,
@@ -538,6 +544,7 @@ Rules:
               `Profile for @${user.username} in ${guildName}`,
               guildId,
               JSON.stringify({ username: user.username, displayName: user.displayName, profileVersion: 1 }),
+              ...originColumns(privateOrigin(guildId)),
             ]
           );
           logger.info(`👤 Created profile for @${user.username} in ${guildName}`);

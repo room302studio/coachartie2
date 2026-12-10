@@ -28,6 +28,40 @@ import {
 import { pingApprovalNeeded, postApprovalCardHere, APPROVAL_CARD_NOTE } from './approval-ping.js';
 import { CallerError } from '../../shared/errors.js';
 import { trackRegistryCall, setLedgerNameCheck, type RegistryCallRecord } from './ledger.js';
+import { destinationFor, isPublicDestination, PUBLIC_CHANNEL_REFUSAL } from '../privacy.js';
+
+/**
+ * Capabilities over stores that don't record where a row was learned (goals, tasks and todos,
+ * linked-account profiles, the agents' shared notes), and the reminder list. With no origin
+ * there is nothing to filter on, so in a public channel of a guild that enforces channel
+ * privacy they are refused whole: someone's goal or todo set in a private channel would
+ * otherwise be read back in public. '*' = every action. Giving a store origin columns
+ * (shared/channel-privacy.ts) is how it comes off this list.
+ */
+const PRIVATE_SIDE_STORES: Record<string, '*' | string[]> = {
+  goals: '*',
+  tasks: '*',
+  'user-profile': '*',
+  system_memory: '*',
+  scheduler: ['list'],
+  // EJ-only tools that read across every channel, the VPS or the disk. "Even when the same
+  // person asks" covers EJ too: asked in a public channel, the answer would be posted there.
+  // approve/deny by number still work in public (the ping in the feed channel asks for that).
+  'community-analytics': '*',
+  kanban: '*',
+  vps_claude: '*',
+  filesystem: '*',
+  approvals: ['list'],
+  autonomous: ['summaries'],
+};
+
+function keptOnPrivateSide(name: string, action: string): boolean {
+  if (!Object.hasOwn(PRIVATE_SIDE_STORES, name)) {
+    return false;
+  }
+  const actions = PRIVATE_SIDE_STORES[name];
+  return actions === '*' || actions.includes(action);
+}
 
 /**
  * Context passed to capability handlers
@@ -546,6 +580,14 @@ export class CapabilityRegistry {
       logger.warn(`🔒 Owner-only call refused: ${name}:${action} from ${context?.userId || 'no-context'}`);
       rec.outcome = 'refused_owner';
       return OWNER_ONLY_REFUSAL;
+    }
+
+    // Channel privacy: stores whose rows carry no origin are private as a whole, so a turn in
+    // a public channel can't use them (PRIVATE_SIDE_STORES below). The tool list stays the
+    // same everywhere; the call is refused here.
+    if (context && keptOnPrivateSide(name, action) && isPublicDestination(destinationFor(context))) {
+      logger.info(`🔒 Private-side store refused in a public channel: ${name}:${action}`);
+      return PUBLIC_CHANNEL_REFUSAL;
     }
 
     // The capability's own defaults and param aliases, before the gate stores the call.

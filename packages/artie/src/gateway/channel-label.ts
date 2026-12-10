@@ -151,6 +151,19 @@ export function mayQuoteInto(
   return Boolean(label && !label.dm && label.label === 'public');
 }
 
+/**
+ * mayQuoteInto for a destination channel nobody can look up (not cached): in a guild that
+ * enforces channel privacy it counts as public, so only a source labeled public may go there.
+ */
+export function unknownPlaceMayTake(source: LabelableChannel | null | undefined): boolean {
+  const guildId = source?.guild?.id ?? source?.guildId ?? null;
+  if (!guildId || !enforcingGuildIds().includes(String(guildId))) {
+    return true;
+  }
+  const label = labelOf(source);
+  return Boolean(label && !label.dm && label.label === 'public');
+}
+
 interface GuildLike {
   id: string;
   channels: { cache: { values(): Iterable<LabelableChannel> } };

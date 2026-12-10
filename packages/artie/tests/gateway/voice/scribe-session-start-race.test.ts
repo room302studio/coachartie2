@@ -94,4 +94,57 @@ describe('startVoiceScribeSession', () => {
     expect(scribeCanStartMock).not.toHaveBeenCalled();
     expect(scribeStartMock).toHaveBeenCalledWith(expect.objectContaining({ summaryOnly: true }));
   });
+
+  // Channel privacy (2026-12-10): the summary is what the call said, posted in the text channel.
+  it("won't take notes on a private Room 302 call when they would land in a public channel", async () => {
+    const ROOM_302 = '932719842522443928';
+    scribeStartMock.mockClear();
+    const guild: any = { id: ROOM_302, voiceAdapterCreator: vi.fn(), roles: { everyone: {} } };
+    const group = (name: string) => ({ id: name, name, type: 4, guild });
+    const inGroup = (id: string, parent: unknown, everyoneCanView: boolean) => ({
+      id,
+      name: id,
+      guild,
+      parent,
+      members: new Map(),
+      isThread: () => false,
+      isDMBased: () => false,
+      permissionsFor: () => ({ has: () => everyoneCanView }),
+    });
+    const publicText = inGroup('general', group('🌐 Public'), true);
+    const privateText = inGroup('studio', group('🔒 Studio'), false);
+    const privateVoice = inGroup('studio-voice', group('🔒 Studio'), false);
+    guild.channels = { cache: new Map<string, unknown>([['general', publicText], ['studio', privateText]]) };
+
+    const refused = await startVoiceScribeSession({
+      client: {} as never,
+      channel: privateVoice as never,
+      textChannelId: 'general',
+      startedBy: 'owner',
+      summaryOnly: true,
+    });
+    expect(refused.ok).toBe(false);
+    expect(refused.reason).toContain('private channel');
+    // A text channel nobody can look up counts as public too.
+    const unknown = await startVoiceScribeSession({
+      client: {} as never,
+      channel: privateVoice as never,
+      textChannelId: 'not-cached',
+      startedBy: 'owner',
+      summaryOnly: true,
+    });
+    expect(unknown.ok).toBe(false);
+    expect(scribeStartMock).not.toHaveBeenCalled();
+
+    scribeStartMock.mockResolvedValue({ sessionId: 'session-private' });
+    const allowed = await startVoiceScribeSession({
+      client: {} as never,
+      channel: privateVoice as never,
+      textChannelId: 'studio',
+      startedBy: 'owner',
+      summaryOnly: true,
+    });
+    expect(allowed).toMatchObject({ ok: true });
+    await stopVoiceScribeSession(ROOM_302, 'test-cleanup');
+  });
 });

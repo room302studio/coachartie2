@@ -15,6 +15,7 @@
 
 import { logger } from '../../shared/logger.js';
 import { getSyncDb } from '../../shared/db/client.js';
+import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
 import { dream, type DreamResult } from './dream.js';
 
 interface MemoryRecord {
@@ -423,10 +424,12 @@ class MemoryGardener {
       if (notableInteractions.length === 0 && lessonsLearned.length === 0) {
         return digest;
       }
+      // Channel privacy: derived from memories of every channel, so labeled private outright.
+      ensureOriginColumns('memories');
       db.run(
         `
-        INSERT INTO memories (user_id, content, tags, context, timestamp, importance, metadata, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+        INSERT INTO memories (user_id, content, tags, context, timestamp, importance, metadata, created_at, updated_at, origin_privacy)
+        VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'), 'private')
       `,
         [
           'artie-system',

@@ -465,6 +465,33 @@ describe('leak path: the voice bulletin (tts vibe)', () => {
   });
 });
 
+describe('leak path: stores with no origin (goals, tasks, profiles, reminder list, EJ-only readers)', () => {
+  it('are refused whole in a public channel, before the handler runs, and work as before elsewhere', async () => {
+    const { capabilityRegistry } = await import('../../../src/engine/capabilities/registry.js');
+    const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
+    const ran = vi.fn(async () => 'the goal is to sell the company');
+    for (const name of ['goals', 'tasks', 'user-profile', 'kanban']) {
+      capabilityRegistry.register({
+        name,
+        emoji: '🔧',
+        description: 'stand-in',
+        supportedActions: ['list'],
+        actions: { list: { effect: 'read' } },
+        handler: ran,
+      } as never);
+    }
+    for (const name of ['goals', 'tasks', 'user-profile', 'kanban']) {
+      expect(await capabilityRegistry.execute(name, 'list', {}, undefined, turn(ALICE, PUBLIC))).toBe(privacy.PUBLIC_CHANNEL_REFUSAL);
+      // EJ too: asked in public, the answer would be posted in public.
+      expect(await capabilityRegistry.execute(name, 'list', {}, undefined, turn(OWNER_USER_ID, PUBLIC))).toBe(privacy.PUBLIC_CHANNEL_REFUSAL);
+    }
+    expect(ran).not.toHaveBeenCalled();
+    expect(await capabilityRegistry.execute('goals', 'list', {}, undefined, turn(ALICE, PRIVATE))).toContain('sell the company');
+    expect(await capabilityRegistry.execute('goals', 'list', {}, undefined, turn(ALICE, 'dm-alice', null))).toContain('sell the company');
+    expect(await capabilityRegistry.execute('goals', 'list', {}, undefined, turn(ALICE, 'sb-general', SUBWAY_BUILDER))).toContain('sell the company');
+  });
+});
+
 describe('leak path: learned guild rules', () => {
   it('rules distilled from every channel of the guild stay out of a public prompt', async () => {
     db.run(`DELETE FROM learned_rules`);

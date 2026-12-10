@@ -24,7 +24,7 @@ import {
 } from '../../src/gateway/channel-label.js';
 import { resolveDiscordMessageLinks } from '../../src/gateway/1-receive/expand-links.js';
 import { audienceCanRead } from '../../src/gateway/routes/message-search.js';
-import { getEnhancedGuildContext } from '../../src/gateway/1-receive/guild-context.js';
+import { buildReplyGuildContext, getEnhancedGuildContext } from '../../src/gateway/1-receive/guild-context.js';
 
 const ROOM_302 = '932719842522443928';
 const SUBWAY_BUILDER = '1420846272545296470';
@@ -208,5 +208,13 @@ describe('leak path: the guild scratchpad in the prompt', () => {
   it('is there on the private side', () => {
     expect(getEnhancedGuildContext(config, false)).toContain('unhappy with the invoice');
     expect(getEnhancedGuildContext(config)).toContain('unhappy with the invoice');
+  });
+
+  it('the reply path decides by the channel the message is in', () => {
+    const g = guildOf(ROOM_302);
+    const messageIn = (channel: Fake) =>
+      ({ guildId: ROOM_302, guild: g.guild, channel, author: { username: 'someone', displayName: 'someone' }, member: null }) as never;
+    expect(buildReplyGuildContext(messageIn(g.general), config, null, undefined, 't1')).not.toContain('unhappy with the invoice');
+    expect(buildReplyGuildContext(messageIn(g.studio), config, null, undefined, 't1')).toContain('unhappy with the invoice');
   });
 });

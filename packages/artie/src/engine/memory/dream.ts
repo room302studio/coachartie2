@@ -15,6 +15,7 @@
 
 import { logger } from '../../shared/logger.js';
 import { getSyncDb } from '../../shared/db/client.js';
+import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
 import { isGenerationMuted } from '../../shared/kill-switch.js';
 import { isOwner } from '../../shared/config/owner.js';
 import { parseModelJson } from '../../shared/model-json.js';
@@ -635,9 +636,12 @@ function journalDetails(details: JournalDetails, viewerId: string | undefined, i
 
 export function writeDreamJournal(content: string, result: DreamResult, details: JournalDetails = {}): void {
   try {
+    // Channel privacy: the journal is derived from memories of every channel, so it is
+    // labeled private outright (an unlabeled row would pass in guilds that only label).
+    ensureOriginColumns('memories');
     getSyncDb().run(
-      `INSERT INTO memories (user_id, content, tags, context, timestamp, importance, metadata)
-       VALUES ('artie-system', ?, ?, 'Nightly memory dream', ?, 6, ?)`,
+      `INSERT INTO memories (user_id, content, tags, context, timestamp, importance, metadata, origin_privacy)
+       VALUES ('artie-system', ?, ?, 'Nightly memory dream', ?, 6, ?, 'private')`,
       [
         content,
         JSON.stringify([DREAM_JOURNAL_TAG, 'event']),
