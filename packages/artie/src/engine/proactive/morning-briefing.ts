@@ -2066,10 +2066,32 @@ async function handleMorningBriefing(
   }
 }
 
+const SETUP_PARAMS = {
+  time: { type: 'string', description: 'When to send it, e.g. "8am" (default 8am)' },
+  timezone: { type: 'string', description: 'IANA timezone (default America/New_York)' },
+  channel: { type: 'string', description: 'Where to deliver it', enum: ['discord', 'sms', 'both'] },
+} as const;
+
 export const morningBriefingCapability: RegisteredCapability = {
   name: 'morning-briefing',
   emoji: '☀️',
   supportedActions: ['setup', 'configure', 'set', 'show', 'preview', 'now', 'status', 'config', 'enable', 'disable', 'pause'],
+  // Owner-only everywhere (EJ's review, 2026-12-10): the briefing is EJ's own feeds, health
+  // numbers and task board, and it was open to anyone who asked. The scheduled run calls the
+  // handler directly (engine/jobs/scheduler.ts) and is not affected.
+  actions: {
+    setup: { effect: 'own', who: 'owner', params: SETUP_PARAMS },
+    configure: { effect: 'own', who: 'owner', params: SETUP_PARAMS },
+    set: { effect: 'own', who: 'owner', params: SETUP_PARAMS },
+    show: { effect: 'read', who: 'owner' },
+    preview: { effect: 'read', who: 'owner' },
+    now: { effect: 'read', who: 'owner' },
+    status: { effect: 'read', who: 'owner' },
+    config: { effect: 'read', who: 'owner' },
+    enable: { effect: 'own', who: 'owner' },
+    disable: { effect: 'own', who: 'owner' },
+    pause: { effect: 'own', who: 'owner' },
+  },
   description: `Daily intelligence briefing with real OSINT data. Actions:
 - setup/configure: Set up daily briefing (time, timezone, delivery channel)
 - show/preview/now: Generate and show briefing immediately

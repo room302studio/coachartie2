@@ -22,7 +22,13 @@
 import type { Client } from 'discord.js';
 import { type ApiResult, wire } from '../shared/api-result.js';
 import type { TrustedGuildId, TrustedUserId, TrustedChannelId } from '../shared/trusted-ids.js';
-import { labelOf, privateChannelIdsNow, type ChannelLabel, type LabelableChannel } from './channel-label.js';
+import {
+  labelOf,
+  privateChannelIdsNow,
+  warnAboutMissingGroupCategories,
+  type ChannelLabel,
+  type LabelableChannel,
+} from './channel-label.js';
 
 export type { ApiResult } from '../shared/api-result.js';
 export { isOk, statusText } from '../shared/api-result.js';
@@ -40,6 +46,10 @@ let liveClient: Client | null = null;
 export function registerGatewayClient(client: Client | null): void {
   liveClient = client;
   privateNowMemo = null;
+  if (client?.guilds?.cache) {
+    // Startup check: a configured group category the guild doesn't have is said out loud.
+    warnAboutMissingGroupCategories(client.guilds.cache.values());
+  }
 }
 
 function client(): Client {
@@ -210,6 +220,25 @@ export function listGuildScopes(guildId: string): Array<{ id: string; name: stri
 const proxy = () => import('./routes/discord-actions.js');
 const moderation = () => import('./routes/moderation.js');
 const mentionProxy = () => import('./routes/mention-proxy-api.js');
+
+/**
+ * The id of this person's real DM channel with Artie, or null when it can't be had (gateway
+ * down, unknown user, DMs closed). For engine jobs that deliver to someone's DM (a reminder,
+ * the briefing): with the real channel in the job's context, channel privacy judges the job
+ * as that DM, instead of failing closed on "an owner id with no channel".
+ */
+export async function dmChannelIdFor(userId: string | null | undefined): Promise<string | null> {
+  if (!liveClient || !userId) {
+    return null;
+  }
+  try {
+    const user = await liveClient.users.fetch(String(userId));
+    const dm = user.dmChannel ?? (await user.createDM());
+    return dm?.id ?? null;
+  } catch {
+    return null;
+  }
+}
 
 // --- DMs and channel posts (was POST :47321/api/dm, /api/channels/:id/messages) ---
 

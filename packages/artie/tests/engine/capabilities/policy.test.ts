@@ -116,10 +116,10 @@ const GATE_FLOOR: Record<string, Record<string, string>> = {
  */
 const KNOWN_UNDECLARED = new Set([
   'autonomous', 'bot-config', 'calculator',
-  'context', 'credit_status', 'diagnose',
+  'credit_status',
   'discord-issue-parser',
   'embedded_mcp', 'flashcard', 'goals', 'image_gen',
-  'morning-briefing', 'n8n_browser', 'pairing',
+  'n8n_browser', 'pairing',
   'quiz-game', 'sb_changelog', 'scrapbook', 'send-metro-file', 'sequence',
   'skills', 'system-info', 'system_monitor', 'tasks', 'trend-watcher', 'tts', 'user-profile',
   'vision', 'web', 'wolfram',

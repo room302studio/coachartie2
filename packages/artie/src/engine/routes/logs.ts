@@ -1,11 +1,46 @@
 import { Router } from 'express';
 import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const router: Router = Router();
+
+/** How many lines a request asked for: a whole number, 1 to 5000, else `fallback`. */
+export function lineLimit(lines: unknown, fallback: number): number {
+  const n = Number(lines);
+  if (!Number.isInteger(n) || n < 1) {
+    return fallback;
+  }
+  return Math.min(n, 5000);
+}
+
+/**
+ * The last `limit` container log lines since `since` that pass every filter.
+ *
+ * No shell (EJ's review, 2026-12-10). These routes used to build `docker logs ... | grep
+ * "<request text>" | tail -<request text>` as one string for /bin/sh, so a job id, search
+ * query, `since` or `lines` in the URL ran as a command on the host. docker now gets an
+ * argument vector and the filtering is done here.
+ */
+export async function containerLogLines(
+  since: unknown,
+  limit: number,
+  keep: Array<(line: string) => boolean>,
+  run: typeof execFileAsync = execFileAsync
+): Promise<string[]> {
+  const { stdout, stderr } = await run('docker', ['logs', `--since=${String(since)}`, 'coachartie2-capabilities-1'], {
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const lines = `${stdout}\n${stderr}`.split('\n').filter((line) => line.trim().length > 0);
+  return lines.filter((line) => keep.every((test) => test(line))).slice(-limit);
+}
+
+const has = (needle: string) => {
+  const lower = needle.toLowerCase();
+  return (line: string) => line.toLowerCase().includes(lower);
+};
 
 // In-memory log storage for this session
 const jobLogs = new Map<string, Array<{ timestamp: string; level: string; message: string }>>();
@@ -100,18 +135,8 @@ router.get('/:jobId', async (req, res) => {
     // Also search Docker logs for this job ID
     let dockerLogs: any[] = [];
     try {
-      const { stdout } = await execAsync(
-        `docker logs coachartie2-capabilities-1 --since="1h" 2>&1 | grep -i "${jobId}" | tail -${lines}`,
-        { maxBuffer: 1024 * 1024 } // 1MB buffer
-      );
-
-      if (stdout) {
-        dockerLogs = stdout
-          .trim()
-          .split('\n')
-          .filter((line) => line.includes(jobId))
-          .map(parseLogLine);
-      }
+      const found = await containerLogLines('1h', lineLimit(lines, 100), [has(jobId)]);
+      dockerLogs = found.filter((line) => line.includes(jobId)).map(parseLogLine);
     } catch (dockerError) {
       logger.warn(`Could not retrieve Docker logs: ${dockerError}`);
     }
@@ -152,31 +177,20 @@ router.get('/', async (req, res) => {
   try {
     const { jobs, since = '1h', lines = 100, format = 'json', level } = req.query;
 
-    let grepPattern = '';
+    const keep: Array<(line: string) => boolean> = [];
     if (jobs) {
       // Multiple job IDs separated by commas
-      const jobIds = (jobs as string).split(',').map((id) => id.trim());
-      grepPattern = jobIds.map((id) => `-e "${id}"`).join(' ');
+      const jobIds = String(jobs).split(',').map((id) => id.trim()).filter(Boolean);
+      keep.push((line) => jobIds.some((id) => line.includes(id)));
       logger.info(`🔍 Retrieving logs for jobs: ${jobIds.join(', ')}`);
     } else {
       // General service logs
       logger.info(`🔍 Retrieving general service logs (${since}, ${lines} lines)`);
     }
-
-    // Build Docker logs command
-    let cmd = `docker logs coachartie2-capabilities-1 --since="${since}" 2>&1`;
-
-    if (grepPattern) {
-      cmd += ` | grep ${grepPattern}`;
-    }
-
     if (level) {
-      cmd += ` | grep -i "${level}:"`;
+      keep.push(has(`${String(level)}:`));
     }
-
-    cmd += ` | tail -${lines}`;
-
-    const { stdout } = await execAsync(cmd, { maxBuffer: 2 * 1024 * 1024 }); // 2MB buffer
+    const stdout = (await containerLogLines(since, lineLimit(lines, 100), keep)).join('\n');
 
     if (format === 'text') {
       res.setHeader('Content-Type', 'text/plain');
@@ -218,8 +232,7 @@ router.get('/search/:query', async (req, res) => {
 
     logger.info(`🔍 Searching logs for: "${query}"`);
 
-    const cmd = `docker logs coachartie2-capabilities-1 --since="${since}" 2>&1 | grep -i "${query}" | tail -${lines}`;
-    const { stdout } = await execAsync(cmd, { maxBuffer: 1024 * 1024 });
+    const stdout = (await containerLogLines(since, lineLimit(lines, 50), [has(query)])).join('\n');
 
     if (format === 'text') {
       res.setHeader('Content-Type', 'text/plain');

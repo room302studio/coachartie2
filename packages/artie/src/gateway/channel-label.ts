@@ -13,6 +13,7 @@
 import { logger } from '../shared/logger.js';
 import {
   classifyChannel,
+  configuredGroupCategories,
   configuredLabel,
   enforcingGuildIds,
   unplacedGroupFor,
@@ -225,6 +226,41 @@ export function unknownPlaceMayTake(source: LabelableChannel | null | undefined)
 interface GuildLike {
   id: string;
   channels: { cache: { values(): Iterable<LabelableChannel> } };
+}
+
+/**
+ * The configured group categories (shared/config/guilds.ts privacy.groups, by ID) that the
+ * guild doesn't have, or that aren't categories. Logged once at startup: a wrong or deleted
+ * ID means the channels meant for that group fall back to "their own group" and see none of
+ * its notes, which nobody would otherwise notice. A guild Artie isn't in is skipped.
+ */
+export function missingGroupCategories(
+  guilds: Iterable<{ id: string; channels: { cache: { get(id: string): { type?: number } | undefined } } }>
+): Array<{ guildId: string; group: string; categoryId: string }> {
+  const missing: Array<{ guildId: string; group: string; categoryId: string }> = [];
+  for (const guild of guilds) {
+    const guildId = String(guild.id);
+    for (const { group, categoryId } of configuredGroupCategories(guildId)) {
+      const found = guild.channels.cache.get(categoryId);
+      if (!found || found.type !== CATEGORY) {
+        missing.push({ guildId, group, categoryId });
+      }
+    }
+  }
+  return missing;
+}
+
+/** Log missingGroupCategories. Never throws (it runs at ClientReady). */
+export function warnAboutMissingGroupCategories(guilds: Iterable<any>): void {
+  try {
+    for (const { guildId, group, categoryId } of missingGroupCategories(guilds)) {
+      logger.warn(
+        `🔒 Channel privacy: guild ${guildId} has no category ${categoryId}, which shared/config/guilds.ts puts in the "${group}" group. Channels meant for it are not in that group until the ID is fixed.`
+      );
+    }
+  } catch (error) {
+    logger.warn('🔒 Channel privacy: could not check the configured group categories:', error);
+  }
 }
 
 /**

@@ -43,7 +43,12 @@ const { scribeLastSummary, scribeStart } = await import('../../../src/gateway/ro
 
 function world() {
   const guild: any = { id: ROOM302, roles: { everyone: { id: 'everyone' } }, voiceStates: { cache: new Map() } };
-  const category = (name: string) => ({ id: name, name, type: 4, guild });
+  // The groups are configured by category ID (shared/config/guilds.ts).
+  const CATEGORY_IDS: Record<string, string> = {
+    '🔒 Studio · staff': '1148305995735511050',
+    '🔒 Subway Builder 2 · team': '1565388235742519396',
+  };
+  const category = (name: string) => ({ id: CATEGORY_IDS[name] ?? name, name, type: 4, guild });
   const channel = (id: string, name: string, parent: unknown, voiceBased: boolean) => ({
     id, name, guild, parent,
     isThread: () => false,

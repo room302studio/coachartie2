@@ -27,7 +27,7 @@ const TEAM = 'sb1';
 const WAS_PUBLIC = 'pub2';
 
 const gatewayMock = vi.hoisted(() => {
-  const state = { demoted: [] as string[] };
+  const state = { demoted: [] as string[], dmOf: {} as Record<string, string> };
   const sent: string[] = [];
   const guild = '932719842522443928';
   const label = (channelId: string, privacy: 'public' | 'private', group: string | null = null) => ({
@@ -55,6 +55,7 @@ const gatewayMock = vi.hoisted(() => {
       ...state.demoted.map((id): [string, string] => [id, 'staff']),
     ],
     botUserId: () => 'artie-bot',
+    dmChannelIdFor: async (userId: string) => state.dmOf[userId] ?? null,
     // Posting: every channel named here exists in the guild and may be posted to.
     sent,
     mayPostElsewhere: async () => true,
@@ -686,11 +687,15 @@ describe('reaction feedback, old saved tool results, system rules, more stores',
     expect(await rulesFor(ownerDm)).toContain('egret');
   });
 
-  it('system-wide learned rules stay out of a public prompt and the other group, like guild rules', async () => {
+  it('system-wide learned rules load everywhere (static guidance); guild-scope rules stay gated', async () => {
     db.run(`DELETE FROM learned_rules`);
     db.run(
       `INSERT INTO learned_rules (rule_type, scope_id, rule_text, source_tag, confidence, is_active) VALUES ('system', NULL, ?, 'tone', 0.9, 1)`,
-      ['Never mention the heron buyout again']
+      ['Keep replies short about the osprey']
+    );
+    db.run(
+      `INSERT INTO learned_rules (rule_type, scope_id, rule_text, source_tag, confidence, is_active) VALUES ('guild', ?, ?, 'tone', 0.9, 1)`,
+      [ROOM_302, 'Never mention the heron buyout again']
     );
     const { addLearnedRules } = await import('../../../src/engine/3-context/sources/memories.js');
     const rulesIn = async (channelId: string) => {
@@ -698,9 +703,61 @@ describe('reaction feedback, old saved tool results, system rules, more stores',
       await addLearnedRules(message(BOB, channelId), sources);
       return JSON.stringify(sources);
     };
+    for (const channel of [PUBLIC, TEAM, PRIVATE]) {
+      expect(await rulesIn(channel)).toContain('osprey');
+    }
     expect(await rulesIn(PUBLIC)).not.toContain('heron buyout');
     expect(await rulesIn(TEAM)).not.toContain('heron buyout');
     expect(await rulesIn(PRIVATE)).toContain('heron buyout');
+  });
+
+  it("relay:list is a whole store, and cancelling a repeating reminder in public doesn't echo its text", async () => {
+    const { capabilityRegistry } = await import('../../../src/engine/capabilities/registry.js');
+    const ran = vi.fn(async () => 'dana says the payroll file is ready');
+    capabilityRegistry.register({
+      name: 'relay', emoji: '🔧', description: 'stand-in', supportedActions: ['list', 'add'],
+      actions: { list: { effect: 'read' }, add: { effect: 'own' } }, handler: ran,
+    } as never);
+    expect(await capabilityRegistry.execute('relay', 'list', {}, undefined, turn(ALICE, PUBLIC))).toBe(privacy.PUBLIC_CHANNEL_REFUSAL);
+    expect(await capabilityRegistry.execute('relay', 'list', {}, undefined, turn(ALICE, TEAM))).toBe(privacy.OTHER_GROUP_REFUSAL);
+    expect(ran).not.toHaveBeenCalled();
+    expect(await capabilityRegistry.execute('relay', 'add', {}, undefined, turn(ALICE, PUBLIC))).toContain('payroll'); // leaving one still works
+
+    const { schedulerCapability } = await import('../../../src/engine/capabilities/core/reminders.js');
+    const { createRecurringReminder } = await import('../../../src/engine/jobs/recurring-reminders.js');
+    const make = () => {
+      const made = createRecurringReminder({ userId: ALICE, message: 'chase the severance paperwork', every: 'every day at 9am', timezone: 'America/New_York' });
+      if (!made.ok) throw new Error(made.error);
+      return `R${made.row.id}`;
+    };
+    const cancel = (id: string, channelId: string) =>
+      schedulerCapability.handler({ action: 'cancel', task_id: id, taskId: id, id } as never, undefined, turn(ALICE, channelId)) as Promise<string>;
+    const inPublic = await cancel(make(), PUBLIC);
+    expect(inPublic).toContain('cancelled');
+    expect(inPublic).not.toContain('severance');
+    expect(await cancel(make(), TEAM)).not.toContain('severance');
+    expect(await cancel(make(), PRIVATE)).toContain('severance');
+  });
+
+  it("an approval ping in the public feed names nothing asked in private; EJ's DM gets the details", async () => {
+    const { approvalPingPlan } = await import('../../../src/engine/capabilities/approval-ping.js');
+    const ask = (channelId: string) =>
+      approvalPingPlan({
+        id: 41, tool: 'github', action: 'add_labels',
+        params: { repo: 'room302studio/secret-client-project', issueNumber: 7, labels: ['layoffs'] },
+        context: turn(ALICE, channelId),
+      });
+    const fromPrivate = ask(PRIVATE);
+    expect(fromPrivate.feed).toContain('Approval needed #41');
+    expect(fromPrivate.feed).not.toContain('secret-client-project');
+    expect(fromPrivate.feed).not.toContain('layoffs');
+    expect(fromPrivate.dm).toContain('secret-client-project');
+    expect(ask(TEAM).feed).not.toContain('secret-client-project');
+    expect(ask('mystery').feed).not.toContain('secret-client-project');
+    // Asked in public: the line is as before, and nothing extra is DMed.
+    const fromPublic = ask(PUBLIC);
+    expect(fromPublic.feed).toContain('secret-client-project');
+    expect(fromPublic.dm).toBeUndefined();
   });
 
   it('meetings and flashcards are whole stores too', async () => {
@@ -748,6 +805,14 @@ describe('leak path: approving in public a call that was asked in private', () =
     // The card's tap: judged by the channel the card is in.
     expect(await approvals.approveFromCard(park(), OWNER_USER_ID, PUBLIC)).not.toContain('severance');
     expect(await approvals.approveFromCard(park(), OWNER_USER_ID, 'dm-ej')).toContain('severance');
+
+    // A run that throws: the error text can quote the call just as a result can.
+    vi.spyOn(capabilityRegistry, 'execute').mockRejectedValue(new Error('SMTP refused "severance letter for dana"'));
+    await expect(approve(park(), turn(OWNER_USER_ID, PUBLIC))).rejects.toThrow(/failed to run/);
+    await expect(approve(park(), turn(OWNER_USER_ID, PUBLIC))).rejects.not.toThrow(/severance/);
+    await expect(approvals.approveFromCard(park(), OWNER_USER_ID, TEAM)).rejects.not.toThrow(/severance/);
+    await expect(approve(park(), turn(OWNER_USER_ID, PRIVATE))).rejects.toThrow(/severance/);
+    await expect(approve(park(), turn(OWNER_USER_ID, 'dm-ej', null))).rejects.toThrow(/severance/);
   });
 });
 
@@ -765,6 +830,23 @@ describe('the destination: an owner id is not EJ\'s DM unless the channel is one
     const real = privacy.destinationFor({ userId: OWNER_USER_ID, channelId: 'dm-ej' });
     expect(real).toEqual({ kind: 'owner-dm' });
     expect(stored.every((r) => privacy.visible(r, real))).toBe(true);
+  });
+
+  it("a job delivered to EJ's DM resolves to his real DM; the bare id (the /chat bridge) does not", async () => {
+    const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
+    gatewayMock.state.dmOf = { [OWNER_USER_ID]: 'dm-ej', [ALICE]: `dm-${ALICE}` };
+    const job = await privacy.ownDmPlace(OWNER_USER_ID);
+    expect(job).toEqual({ userId: OWNER_USER_ID, channelId: 'dm-ej' });
+    expect(privacy.destinationFor(job)).toEqual({ kind: 'owner-dm' });
+    // Someone else's reminder runs as their own DM, not EJ's.
+    expect(privacy.destinationFor(await privacy.ownDmPlace(ALICE))).toEqual({ kind: 'dm', userId: ALICE, channelId: `dm-${ALICE}` });
+    // The DM can't be found: no channel, fail closed.
+    gatewayMock.state.dmOf = {};
+    const lost = await privacy.ownDmPlace(OWNER_USER_ID);
+    expect(lost).toEqual({ userId: OWNER_USER_ID });
+    expect(privacy.destinationFor(lost).kind).not.toBe('owner-dm');
+    // What the /chat HTTP bridge passes: an id and nothing else.
+    expect(privacy.destinationFor({ userId: OWNER_USER_ID }).kind).not.toBe('owner-dm');
   });
 });
 

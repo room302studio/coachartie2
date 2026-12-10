@@ -250,6 +250,19 @@ interface StartVoiceResult {
   refusedByPrivacy?: boolean;
 }
 
+/** Discord's "Unknown Channel" (10003): the channel is gone, a definite answer. */
+function isUnknownChannelError(error: unknown): boolean {
+  return Number((error as { code?: unknown } | null)?.code) === 10003;
+}
+
+/** The notes channel could not be looked up right now. Retryable; not a privacy refusal. */
+export class ScribeTargetUnreachableError extends Error {
+  constructor(channelId: string, cause: unknown) {
+    super(`could not look up the notes channel ${channelId} right now: ${getErrorMessage(cause)}`);
+    this.name = 'ScribeTargetUnreachableError';
+  }
+}
+
 export const SCRIBE_PRIVACY_REFUSAL =
   "That call is in a private channel and the notes would land outside it (a public channel, or another private group's). Start it from a channel in the same group, or from EJ's DM.";
 
@@ -269,7 +282,17 @@ export async function scribeNotesRefusal(
 ): Promise<string | null> {
   let home: unknown = client.channels?.cache?.get(textChannelId);
   if (!home && client.channels?.fetch) {
-    home = await client.channels.fetch(textChannelId).catch(() => null);
+    try {
+      home = await client.channels.fetch(textChannelId);
+    } catch (error) {
+      // Discord saying the channel doesn't exist is an answer (nobody can find it: public).
+      // Anything else (a network blip, a 5xx, a timeout) is not: EJ's DM that couldn't be
+      // fetched once used to read as "not his DM" and the whole meeting went unrecorded.
+      if (!isUnknownChannelError(error)) {
+        throw new ScribeTargetUnreachableError(textChannelId, error);
+      }
+      home = null;
+    }
   }
   const target = home as (LabelableChannel & { recipientId?: string | null }) | null | undefined;
   if (target?.isDMBased?.()) {
@@ -327,7 +350,16 @@ async function joinAndStart(input: {
   const guildId = channel.guild.id;
 
   // Channel privacy, checked again here for every caller (they check before announcing).
-  const refusal = await scribeNotesRefusal(client, channel, textChannelId);
+  let refusal: string | null;
+  try {
+    refusal = await scribeNotesRefusal(client, channel, textChannelId);
+  } catch (error) {
+    if (error instanceof ScribeTargetUnreachableError) {
+      // Not started, and not a privacy refusal: the caller may try again.
+      return { ok: false, reason: error.message };
+    }
+    throw error;
+  }
   if (refusal) {
     return { ok: false, reason: refusal, refusedByPrivacy: true };
   }

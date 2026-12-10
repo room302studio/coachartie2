@@ -22,9 +22,11 @@ interface DiagnoseParams {
 }
 
 // Safe exec: on failure, whatever the command printed (diagnosis wants the error output)
-async function safeExec(command: string): Promise<string> {
+// `script` is a constant; a caller's value goes in `args` and is read as "$1"
+// (capabilities/sandbox-exec.ts), never pasted into the script.
+async function safeExec(script: string, ...args: string[]): Promise<string> {
   try {
-    const { stdout } = await execInSandbox(command, { timeoutMs: 15_000, maxBufferBytes: 2 * 1024 * 1024 });
+    const { stdout } = await execInSandbox(script, args, { timeoutMs: 15_000, maxBufferBytes: 2 * 1024 * 1024 });
     return stdout.trim();
   } catch (error: any) {
     return error.stdout?.trim() || error.stderr?.trim() || '';
@@ -149,10 +151,45 @@ export function analyzeError(errorText: string): {
   return { causes, suggestions, stackInfo };
 }
 
+/** `lines` as a whole number of lines, 1 to 500 (default 30). Anything else is the default. */
+export function lineCountOf(lines: unknown): string {
+  const n = Number(lines);
+  if (!Number.isInteger(n) || n < 1) {
+    return '30';
+  }
+  return String(Math.min(n, 500));
+}
+
 export const diagnoseCapability: RegisteredCapability = {
   name: 'diagnose',
   emoji: '🔬',
   supportedActions: ['error', 'logs', 'process', 'network', 'disk', 'ping'],
+  // Owner-only for everything that runs a command in the sandbox (EJ's review, 2026-12-10):
+  // these were open to anyone, with `file` and `service` pasted into a shell command.
+  // `error` (text analysis) and `ping` (the old hello-world) run nothing and stay open.
+  actions: {
+    error: {
+      effect: 'read',
+      params: { error: { type: 'string', description: 'The error message to analyze' } },
+      content: 'the error message to analyze',
+    },
+    ping: { effect: 'read' },
+    logs: {
+      effect: 'read',
+      who: 'owner',
+      params: {
+        file: { type: 'string', description: 'A log file to read (default: recent errors in /workspace)' },
+        lines: { type: 'integer', description: 'How many lines (default 30, max 500)' },
+      },
+    },
+    process: {
+      effect: 'read',
+      who: 'owner',
+      params: { service: { type: 'string', description: 'A process name to look for (default: top consumers)' } },
+    },
+    network: { effect: 'read', who: 'owner' },
+    disk: { effect: 'read', who: 'owner' },
+  },
   description: `Understand what went wrong. When errors happen, diagnose helps investigate.
 
 Actions:
@@ -188,6 +225,7 @@ When something fails, start here. Understand before fixing.`,
 
     // Use error from params or from capability content
     const errorText = error || _content || '';
+    const lineCount = lineCountOf(lines);
 
     logger.info(`Diagnose: ${action}`);
 
@@ -238,7 +276,7 @@ Usage: action="error" error="your error message here"`;
 
           // Check common log locations
           if (file) {
-            const content = await safeExec(`tail -${lines} "${file}" 2>/dev/null`);
+            const content = await safeExec('tail -n "$1" -- "$2" 2>/dev/null', lineCount, String(file));
             if (content) {
               logLines.push(`=== ${file} ===`, content);
             } else {
@@ -246,9 +284,7 @@ Usage: action="error" error="your error message here"`;
             }
           } else {
             // Check npm/node logs
-            const npmDebug = await safeExec(
-              `cat /workspace/npm-debug.log 2>/dev/null | tail -${lines}`
-            );
+            const npmDebug = await safeExec('tail -n "$1" /workspace/npm-debug.log 2>/dev/null', lineCount);
             if (npmDebug) {
               logLines.push('=== npm-debug.log ===', npmDebug);
             }
@@ -260,7 +296,7 @@ Usage: action="error" error="your error message here"`;
             if (recentErrors) {
               logLines.push('', 'Log files with recent errors:');
               for (const logFile of recentErrors.split('\n').filter(Boolean)) {
-                const errors = await safeExec(`grep -i "error\\|exception" "${logFile}" | tail -5`);
+                const errors = await safeExec('grep -i "error\\|exception" -- "$1" | tail -5', logFile);
                 if (errors) {
                   logLines.push(`\n=== ${logFile.replace('/workspace/', '')} ===`, errors);
                 }
@@ -286,16 +322,17 @@ Usage: action="error" error="your error message here"`;
 
           if (service) {
             // Check specific service
-            const procs = await safeExec(`pgrep -a "${service}" 2>/dev/null`);
+            const procs = await safeExec('pgrep -a -- "$1" 2>/dev/null', String(service));
             if (procs) {
               lines.push(`${service} processes:`, procs);
 
               // Get more details
-              const pids = await safeExec(`pgrep "${service}" 2>/dev/null`);
+              const pids = await safeExec('pgrep -- "$1" 2>/dev/null', String(service));
               if (pids) {
-                for (const pid of pids.split('\n').slice(0, 3)) {
+                for (const pid of pids.split('\n').filter((p) => /^\d+$/.test(p)).slice(0, 3)) {
                   const status = await safeExec(
-                    `cat /proc/${pid}/status 2>/dev/null | grep -E "State|VmRSS|Threads"`
+                    'grep -E "State|VmRSS|Threads" "/proc/$1/status" 2>/dev/null',
+                    pid
                   );
                   if (status) {
                     lines.push(`\nPID ${pid}:`, status);

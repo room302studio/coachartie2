@@ -11,7 +11,9 @@ const ROOM_302 = '932719842522443928';
 
 function world() {
   const guild: any = { id: ROOM_302, roles: { everyone: { id: 'everyone' } } };
-  const category = (name: string) => ({ id: name, name, type: 4, guild });
+  // The groups are configured by category ID (shared/config/guilds.ts).
+  const CATEGORY_IDS: Record<string, string> = { '🔒 Studio · staff': '1148305995735511050' };
+  const category = (name: string) => ({ id: CATEGORY_IDS[name] ?? name, name, type: 4, guild });
   const text = (id: string, parent: unknown, everyoneCanView: boolean) => ({
     id, name: id, type: 0, guild, parent,
     isThread: () => false,

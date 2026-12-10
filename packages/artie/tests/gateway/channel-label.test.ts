@@ -19,6 +19,7 @@ import {
   isPublicPlace,
   labelOf,
   mayQuoteInto,
+  missingGroupCategories,
   privateChannelIdsNow,
   seesUnplacedStoresAt,
   type LabelableChannel,
@@ -41,7 +42,11 @@ interface Fake extends LabelableChannel {
 function guildOf(guildId: string) {
   const guild: any = { id: guildId, roles: { everyone: EVERYONE, cache: new Map([[EVERYONE.id, EVERYONE]]) }, members: { cache: new Map() } };
   const channels = new Map<string, Fake>();
-  const category = (id: string, name: string): Fake => ({ id, name, type: 4, guild });
+  const category = (id: string, name: string): Fake => {
+    const made: Fake = { id, name, type: 4, guild };
+    channels.set(id, made); // a category is in the guild's channel cache too
+    return made;
+  };
   const text = (id: string, parent: Fake | null, everyoneCanView: boolean, said: string): Fake => {
     const channel: Fake = {
       id,
@@ -62,8 +67,9 @@ function guildOf(guildId: string) {
     return channel;
   };
   const publicGroup = category('cat-public', '🌐 Public');
-  const privateGroup = category('cat-private', '🔒 Studio · staff');
-  const teamGroup = category('cat-team', '🔒 Subway Builder 2 · team');
+  // The groups are configured by category ID (shared/config/guilds.ts).
+  const privateGroup = category('1148305995735511050', '🔒 Studio · staff');
+  const teamGroup = category('1565388235742519396', '🔒 Subway Builder 2 · team');
   const general = text('general', publicGroup, true, 'hello from general');
   const studio = text('studio', privateGroup, false, 'the launch date is march 3');
   // In the staff category, though the whole Subway Builder team can view it.
@@ -130,6 +136,17 @@ describe('labelOf', () => {
     expect(now.get('private-thread-in-general')).toBe('channel:private-thread-in-general');
     expect(now.has('general')).toBe(false);
     expect(now.size).toBe(6); // none of the other guild's
+  });
+
+  it('a configured group category the guild does not have is reported (logged at startup)', () => {
+    // The fixture guild has Studio · staff and Subway Builder 2 · team, not the other two.
+    const missing = missingGroupCategories([g.guild]);
+    expect(missing).toEqual([
+      { guildId: ROOM_302, group: 'staff', categoryId: '1528500949126086732' },
+      { guildId: ROOM_302, group: 'subway-builder', categoryId: '1475894270551392299' },
+    ]);
+    // A guild with no configured groups has nothing to report.
+    expect(missingGroupCategories([guildOf(SUBWAY_BUILDER).guild])).toEqual([]);
   });
 
   it('a channel carries the group of its sidebar category', () => {

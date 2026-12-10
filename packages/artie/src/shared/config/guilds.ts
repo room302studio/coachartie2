@@ -109,9 +109,11 @@ export interface GuildConfig {
     mode: 'enforce' | 'label-only';
     channelLabels?: Record<string, 'public' | 'private'>;
     /**
-     * The walled private groups: group name -> the exact names of the sidebar categories in
-     * it. A private channel sees only its own group's content (plus public). A private
-     * category not listed here is its own group; so is an ungrouped private channel.
+     * The walled private groups: group name -> the IDs of the sidebar categories in it. A
+     * private channel sees only its own group's content (plus public). A private category
+     * not listed here is its own group; so is an ungrouped private channel. (Whether a
+     * channel is public is still decided by the 🌐 marker in its category's name plus what
+     * @everyone can view.)
      */
     groups?: Record<string, string[]>;
     /**
@@ -142,9 +144,18 @@ export const GUILD_CONFIGS: Record<string, GuildConfig> = {
     // whole Subway Builder team can see it: it is still staff).
     privacy: {
       mode: 'enforce',
+      // By category ID, not name (EJ, 2026-12-10): renaming a category must not move its
+      // channels out of their group. A configured ID the guild doesn't have is logged at
+      // startup (gateway/channel-label.ts missingGroupCategories).
       groups: {
-        staff: ['🔒 Studio · staff', '🔒 Archive · staff'],
-        'subway-builder': ['🔒 Subway Builder · team', '🔒 Subway Builder 2 · team'],
+        staff: [
+          '1148305995735511050', // 🔒 Studio · staff
+          '1528500949126086732', // 🔒 Archive · staff
+        ],
+        'subway-builder': [
+          '1475894270551392299', // 🔒 Subway Builder · team
+          '1565388235742519396', // 🔒 Subway Builder 2 · team
+        ],
       },
       unplacedGroup: 'staff',
     },

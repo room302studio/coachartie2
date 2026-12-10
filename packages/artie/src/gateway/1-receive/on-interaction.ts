@@ -77,6 +77,26 @@ function describeInteraction(interaction: Interaction): string {
   return `interaction type ${interaction.type}`;
 }
 
+/**
+ * Where a click happened, for the turn it starts. Channel privacy: a button or select click
+ * that isn't one of Artie's own (`artie:`) used to start a turn with no guild or channel, so
+ * the turn was judged as a DM (the clicker's own private notes in view, EJ's everything)
+ * while its reply was posted in the channel the button is in.
+ */
+export function interactionPlace(interaction: {
+  guildId?: string | null;
+  channelId?: string | null;
+}): { guildId?: string; channelId?: string } {
+  const place: { guildId?: string; channelId?: string } = {};
+  if (interaction.guildId) {
+    place.guildId = interaction.guildId;
+  }
+  if (interaction.channelId) {
+    place.channelId = interaction.channelId;
+  }
+  return place;
+}
+
 export function setupInteractionHandler(client: Client) {
   client.on(Events.InteractionCreate, async (interaction: Interaction) => {
     // DM gate: outside a guild, only EJ and people he has verified (pairing allowlist) may use
@@ -295,6 +315,7 @@ async function handleButtonInteraction(interaction: ButtonInteraction) {
     username: interaction.user.username,
     source: 'button',
     metadata: { customId: interaction.customId },
+    context: interactionPlace(interaction),
 
     respond: async (content: string) => {
       await interaction.editReply(`🔘 **${buttonText}**\n\n${content}`);
@@ -333,6 +354,7 @@ async function handleSelectMenuInteraction(interaction: SelectMenuInteraction) {
       selectedValue,
       selectedLabel,
     },
+    context: interactionPlace(interaction),
 
     respond: async (content: string) => {
       await interaction.editReply(`📋 **${selectedLabel}**\n\n${content}`);

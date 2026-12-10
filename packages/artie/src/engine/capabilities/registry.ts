@@ -61,6 +61,8 @@ const PRIVATE_SIDE_STORES: Record<string, '*' | string[]> = {
   // The briefing reads the task board, relays and EJ's own feeds. The scheduled run calls
   // the handler directly and DMs it, so it is not affected.
   'morning-briefing': ['show', 'preview', 'now'],
+  // Messages people left for EJ, from any channel or DM, with no origin.
+  relay: ['list'],
 };
 
 function keptOnPrivateSide(name: string, action: string): boolean {
@@ -693,7 +695,7 @@ export class CapabilityRegistry {
           `This ${name}:${action} call was not queued: this turn had read outside content, and the approval card that would show EJ the whole call could not be posted. Tell EJ it did not go through; he can ask again.`
         );
       }
-      pingApprovalNeeded({ id, tool: name, action, params });
+      pingApprovalNeeded({ id, tool: name, action, params, context });
       return `⏸️ This ${name}:${action} call needs EJ's approval first (pending #${id}). EJ can review it with the approvals tool.`;
     }
 

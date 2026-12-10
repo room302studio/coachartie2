@@ -86,23 +86,35 @@ describe('classifyChannel', () => {
   });
 });
 
+const STUDIO_STAFF_CATEGORY = '1148305995735511050';
+const SB2_TEAM_CATEGORY = '1565388235742519396';
+
 describe('private groups, by sidebar category', () => {
   it("Room 302's four private categories map to two groups", () => {
-    expect(configuredGroup(ROOM_302, '🔒 Studio · staff')).toBe('staff');
-    expect(configuredGroup(ROOM_302, '🔒 Archive · staff')).toBe('staff');
-    expect(configuredGroup(ROOM_302, '🔒 Subway Builder · team')).toBe('subway-builder');
-    expect(configuredGroup(ROOM_302, '🔒 Subway Builder 2 · team')).toBe('subway-builder');
-    expect(configuredGroup(ROOM_302, '🔒 Something new')).toBeUndefined();
+    expect(configuredGroup(ROOM_302, STUDIO_STAFF_CATEGORY)).toBe('staff');
+    expect(configuredGroup(ROOM_302, '1528500949126086732')).toBe('staff'); // Archive · staff
+    expect(configuredGroup(ROOM_302, '1475894270551392299')).toBe('subway-builder'); // Subway Builder · team
+    expect(configuredGroup(ROOM_302, SB2_TEAM_CATEGORY)).toBe('subway-builder');
+    expect(configuredGroup(ROOM_302, '999')).toBeUndefined();
+    // By ID, not name: a category that only carries the name is not in the group.
+    expect(configuredGroup(ROOM_302, '🔒 Studio · staff')).toBeUndefined();
     expect(unplacedGroupFor(ROOM_302)).toBe('staff');
     expect(unplacedGroupFor(SUBWAY_BUILDER)).toBeNull();
   });
 
   it('the category decides, not who can view the channel', () => {
     // #studio-private: in the staff category, viewable by the whole Subway Builder team.
-    const studioPrivate = facts({ categoryName: '🔒 Studio · staff', categoryId: 'cat-staff', everyoneCanView: false });
+    const studioPrivate = facts({ categoryName: '🔒 Studio · staff', categoryId: STUDIO_STAFF_CATEGORY, everyoneCanView: false });
     expect(classifyChannel(studioPrivate)).toEqual({ label: 'private', group: 'staff' });
-    const sb2 = facts({ categoryName: '🔒 Subway Builder 2 · team', categoryId: 'cat-sb2' });
+    const sb2 = facts({ categoryName: '🔒 Subway Builder 2 · team', categoryId: SB2_TEAM_CATEGORY });
     expect(classifyChannel(sb2).group).toBe('subway-builder');
+  });
+
+  it('the category ID decides the group: a rename keeps it, a copied name does not get it', () => {
+    const renamed = facts({ categoryName: '🔒 The Studio', categoryId: STUDIO_STAFF_CATEGORY });
+    expect(classifyChannel(renamed).group).toBe('staff');
+    const lookalike = facts({ categoryName: '🔒 Studio · staff', categoryId: 'cat-someone-made' });
+    expect(classifyChannel(lookalike).group).toBe('category:cat-someone-made');
   });
 
   it('a private channel in any other category, or in none, is its own group', () => {
@@ -111,7 +123,7 @@ describe('private groups, by sidebar category', () => {
   });
 
   it("a private thread keeps its private parent's group; under a public parent it is its own", () => {
-    const inStaff = facts({ categoryName: '🔒 Studio · staff', channelId: 't1', isPrivateThread: true });
+    const inStaff = facts({ categoryName: '🔒 Studio · staff', categoryId: STUDIO_STAFF_CATEGORY, channelId: 't1', isPrivateThread: true });
     expect(classifyChannel(inStaff).group).toBe('staff');
     const underPublic = facts({ categoryName: '🌐 Public', everyoneCanView: true, channelId: 't2', isPrivateThread: true });
     expect(classifyChannel(underPublic).group).toBe('channel:t2');
@@ -234,6 +246,17 @@ describe('mayShow', () => {
     expect(mayShow(dmRow, STAFF_CHANNEL, NOW)).toBe(false);
     expect(mayShow(dmRow, SB_CHANNEL, NOW)).toBe(false);
     expect(mayShow(dmRow, EJS_DM, NOW)).toBe(true);
+  });
+
+  it("a person's own DM keeps what they said in a guild that doesn't enforce channel privacy", () => {
+    const u1Dm: Destination = { kind: 'dm', userId: 'u1', channelId: 'dm-u1' };
+    const u2Dm: Destination = { kind: 'dm', userId: 'u2', channelId: 'dm-u2' };
+    const saidInSb: StoredOrigin = { label: 'private', guildId: SUBWAY_BUILDER, channelId: 'sbg1', userId: 'u1' };
+    expect(mayShow(saidInSb, u1Dm, NOW)).toBe(true); // "remember I'm on Linux", said in Subway Builder
+    expect(mayShow(saidInSb, u2Dm, NOW)).toBe(false); // someone else's DM: no
+    // Their own note from a Room 302 private channel still stays in Room 302.
+    const saidInStaff: StoredOrigin = { label: 'private', guildId: ROOM_302, channelId: 'staff1', group: 'staff', userId: 'u1' };
+    expect(mayShow(saidInStaff, u1Dm, NOW)).toBe(false);
   });
 
   it('a private destination with no group sees only public rows', () => {

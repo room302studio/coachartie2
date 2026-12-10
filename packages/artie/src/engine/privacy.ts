@@ -126,6 +126,32 @@ export function destinationFor(place: Place | null | undefined): Destination {
   return { kind: 'guild', guildId, channelId, label, mode: privacyModeFor(guildId), group };
 }
 
+/**
+ * The place of an engine job that is delivered to `userId`'s DM (a reminder, the briefing, a
+ * digest): that person's real DM channel, looked up through the gateway. A job has no
+ * channel of its own, and a bare owner id is never taken as EJ's DM (destinationFor fails
+ * closed), so the job names the DM it delivers to. When the DM can't be found the place has
+ * no channel and stays fail-closed. Never call this for a request from outside the engine
+ * (the /chat HTTP bridge passes whatever ids its caller sent).
+ */
+export async function ownDmPlace(userId: string | null | undefined): Promise<{ userId?: string; channelId?: string }> {
+  const place: { userId?: string; channelId?: string } = {};
+  if (!userId) {
+    return place;
+  }
+  place.userId = String(userId);
+  let channelId: string | null = null;
+  try {
+    channelId = await gateway.dmChannelIdFor(place.userId);
+  } catch {
+    channelId = null;
+  }
+  if (channelId) {
+    place.channelId = channelId;
+  }
+  return place;
+}
+
 /** What a tool says when a private conversation tries to post outside its own group. */
 export const CROSS_POST_REFUSAL =
   "This conversation is private and that channel is outside it (public, or another private group's), so I won't post there from here: what I'd write could carry something from this side. EJ can ask me to post it himself, or ask me in that channel.";

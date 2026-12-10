@@ -159,6 +159,14 @@ async function approvePending(
   } catch (error) {
     markPendingActionOutcome(id, 'failed');
     void notifyRequester(pending, 'failed');
+    // Channel privacy: an error's text can quote the call (a title, a body, a path) just as
+    // a result can, so where the result may not be carried the failure is an outcome line too.
+    if (!mayCarry(originalContext, via.where)) {
+      logger.warn(`Approval #${id} failed to run (${pending.tool}:${pending.action}):`, error);
+      throw new Error(
+        `Approved #${id}, but ${pending.tool}:${pending.action} failed to run. The details stay in the conversation that asked for it.`
+      );
+    }
     throw error;
   }
   markPendingActionOutcome(id, 'executed');

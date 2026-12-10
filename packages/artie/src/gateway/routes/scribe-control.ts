@@ -242,7 +242,13 @@ export async function scribeStart(
   }
   // Channel privacy before the notice: a start that will be refused must not tell the call
   // "taking notes" first.
-  const refusal = await scribeNotesRefusal(client, voice, fromChannelId);
+  let refusal: string | null;
+  try {
+    refusal = await scribeNotesRefusal(client, voice, fromChannelId);
+  } catch (error) {
+    // The notes channel couldn't be looked up just now: say so, nothing announced, try again.
+    return { status: 503, body: { success: false, error: `I didn't start: ${getErrorMessage(error)}. Try again.` } };
+  }
   if (refusal) {
     return { status: 403, body: { success: false, error: refusal } };
   }

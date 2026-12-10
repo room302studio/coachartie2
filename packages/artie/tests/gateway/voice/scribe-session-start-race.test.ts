@@ -102,7 +102,12 @@ describe('startVoiceScribeSession', () => {
     const ROOM_302 = '932719842522443928';
     scribeStartMock.mockClear();
     const guild: any = { id: ROOM_302, voiceAdapterCreator: vi.fn(), roles: { everyone: {} } };
-    const group = (name: string) => ({ id: name, name, type: 4, guild });
+    // The groups are configured by category ID (shared/config/guilds.ts).
+    const CATEGORY_IDS: Record<string, string> = {
+      '🔒 Studio · staff': '1148305995735511050',
+      '🔒 Subway Builder 2 · team': '1565388235742519396',
+    };
+    const group = (name: string) => ({ id: CATEGORY_IDS[name] ?? name, name, type: 4, guild });
     const inGroup = (id: string, parent: unknown, everyoneCanView: boolean) => ({
       id,
       name: id,
@@ -182,5 +187,34 @@ describe('startVoiceScribeSession', () => {
     expect(await refusal(teamVoice, 'studio')).toBe(SCRIBE_PRIVACY_REFUSAL);
     expect(await refusal(teamVoice, 'uncached-staff-thread')).toBe(SCRIBE_PRIVACY_REFUSAL);
     expect(await refusal(teamVoice, 'subwaybuilder-2')).toBeNull();
+
+    // A lookup that fails (a network blip fetching EJ's DM) is not an answer: the start
+    // fails so it can be retried, and is NOT marked as a privacy refusal. It used to read as
+    // "not his DM" and the whole meeting went unrecorded.
+    client.channels.fetch.mockRejectedValueOnce(new Error('socket hang up'));
+    const blip = await startVoiceScribeSession({
+      client: client as never,
+      channel: privateVoice as never,
+      textChannelId: 'ej-dm',
+      startedBy: 'owner',
+      summaryOnly: true,
+    });
+    expect(blip.ok).toBe(false);
+    expect(blip.refusedByPrivacy).toBeUndefined();
+    expect(blip.reason).toContain('could not look up');
+    // Discord saying the channel is gone IS an answer: unknown, so public, so refused.
+    client.channels.fetch.mockRejectedValueOnce(Object.assign(new Error('Unknown Channel'), { code: 10003 }));
+    expect(await refusal(privateVoice, 'deleted-channel')).toBe(SCRIBE_PRIVACY_REFUSAL);
+    // And the next try, with the DM reachable again, starts.
+    scribeStartMock.mockResolvedValue({ sessionId: 'session-after-blip' });
+    const retried = await startVoiceScribeSession({
+      client: client as never,
+      channel: privateVoice as never,
+      textChannelId: 'ej-dm',
+      startedBy: 'owner',
+      summaryOnly: true,
+    });
+    expect(retried).toMatchObject({ ok: true });
+    await stopVoiceScribeSession(ROOM_302, 'test-cleanup');
   });
 });

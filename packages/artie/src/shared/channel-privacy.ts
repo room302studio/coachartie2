@@ -94,19 +94,34 @@ function configOf(guildId: string | null | undefined) {
   return Object.values(GUILD_CONFIGS).find((c) => c.id === guildId);
 }
 
-/** The named group a category maps to in the guild's config (exact category name), if any. */
-export function configuredGroup(guildId: string, categoryName: string | null | undefined): string | undefined {
+/**
+ * The named group a category maps to in the guild's config, if any. By category ID: a
+ * renamed category keeps its group, and a new category that copies a name gets none.
+ */
+export function configuredGroup(guildId: string, categoryId: string | null | undefined): string | undefined {
   const groups = configOf(guildId)?.privacy?.groups;
-  const name = (categoryName ?? '').trim();
-  if (!groups || !name) {
+  const id = String(categoryId ?? '').trim();
+  if (!groups || !id) {
     return undefined;
   }
   for (const [group, categories] of Object.entries(groups)) {
-    if (categories.some((c) => c.trim() === name)) {
+    if (categories.some((c) => c.trim() === id)) {
       return group;
     }
   }
   return undefined;
+}
+
+/** Every category ID the guild's config puts in a group, with its group. */
+export function configuredGroupCategories(guildId: string): Array<{ group: string; categoryId: string }> {
+  const groups = configOf(guildId)?.privacy?.groups ?? {};
+  const all: Array<{ group: string; categoryId: string }> = [];
+  for (const [group, categories] of Object.entries(groups)) {
+    for (const categoryId of categories) {
+      all.push({ group, categoryId: categoryId.trim() });
+    }
+  }
+  return all;
 }
 
 /**
@@ -118,9 +133,9 @@ export function unplacedGroupFor(guildId: string | null | undefined): string | n
   return configOf(guildId)?.privacy?.unplacedGroup ?? null;
 }
 
-/** The group of a private channel: its category's configured name, else the category, else itself. */
+/** The group of a private channel: its category's configured group, else the category, else itself. */
 function groupOfFacts(facts: ChannelFacts): string {
-  const named = configuredGroup(facts.guildId, facts.categoryName);
+  const named = configuredGroup(facts.guildId, facts.categoryId);
   if (named) {
     return named;
   }
@@ -486,10 +501,16 @@ export function mayShow(row: StoredOrigin, dest: Destination, privateNow: Privat
       // and nobody else's rows are keyed to them. Anything else unlabeled stays out.
       return theirs;
     }
-    // Private, from outside any guild, and theirs: what this person said in this DM.
+    // Private and theirs, from a DM or from a guild that doesn't enforce channel privacy
+    // ("remember I'm on Linux" said in Subway Builder still works in their DM, as it always
+    // did). Their own rows from an enforcing guild's private channels stay in that guild.
     const fromADm = !row.guildId;
+    if (theirs && (fromADm || !isEnforcing(String(row.guildId)))) {
+      return true;
+    }
+    // Not keyed to them, but said in this very DM.
     const thisDm = Boolean(row.channelId) && row.channelId === dest.channelId;
-    return fromADm && (theirs || thisDm);
+    return fromADm && thisDm;
   }
   if (dest.mode === 'enforce') {
     if (label === 'public') {
@@ -551,8 +572,9 @@ export function visibleSql(
   if (dest.kind === 'dm') {
     const sql =
       `(${stillPublic()} OR (${a}origin_privacy IS NULL AND ${a}${userColumn} = ${value(dest.userId)})` +
-      ` OR (${labeledPrivate()} AND ${originGuild} = ''` +
-      ` AND (${a}${userColumn} = ${value(dest.userId)} OR ${originChannel} = ${value(dest.channelId || NOTHING)})))`;
+      ` OR (${labeledPrivate()}` +
+      ` AND ((${a}${userColumn} = ${value(dest.userId)} AND ${originGuild} NOT IN ${list(enforcingGuildIds())})` +
+      ` OR (${originGuild} = '' AND ${originChannel} = ${value(dest.channelId || NOTHING)}))))`;
     return { sql, params };
   }
   if (dest.mode === 'enforce') {
