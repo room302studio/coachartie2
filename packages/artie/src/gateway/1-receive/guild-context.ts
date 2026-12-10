@@ -11,6 +11,7 @@ import { logger } from '../../shared/logger.js';
 import { getGuildDocsRoot } from '../../shared/paths.js';
 import { isStaffRole } from '../../shared/staff-role.js';
 import type { ChannelPersona, GuildConfig } from '../../shared/config/guilds.js';
+import { seesUnplacedStoresAt, type LabelableChannel } from '../channel-label.js';
 import {
   getShortRulesBlock,
   getStaffRespectBlock,
@@ -64,7 +65,12 @@ export function dropStaleScratchpadNotes(
 // was pure instrument error — the harness was reading a February fallback file instead of the
 // live 8.5KB persona this assembles.
 export function getEnhancedGuildContext(
-  guildConfig: GuildConfig | null | undefined
+  guildConfig: GuildConfig | null | undefined,
+  // Channel privacy: the scratchpad is one file of notes from every channel of the guild,
+  // with nothing saying where each line came from, so it is private as a whole. A reply in
+  // a public place, or in a private group other than the one that holds it
+  // (channel-label.ts seesUnplacedStoresAt), is built without it.
+  forPublicPlace = false
 ): string | undefined {
   // Load context from file if contextPath is set, otherwise use inline context
   let baseContext: string | undefined;
@@ -92,7 +98,7 @@ export function getEnhancedGuildContext(
   let fullContext = baseContext;
 
   // Load scratchpad if configured (guildConfig is guaranteed to exist if we have baseContext from it)
-  if (guildConfig?.scratchpadPath) {
+  if (guildConfig?.scratchpadPath && !forPublicPlace) {
     try {
       const scratchpadFullPath = join(getGuildDocsRoot(), guildConfig.scratchpadPath);
       if (existsSync(scratchpadFullPath)) {
@@ -130,7 +136,9 @@ export function buildReplyGuildContext(
 ): string | undefined {
   // Process with unified intent processor
   // Always pass guild context if available (not just for proactive answers)
-  let guildContextToPass = proactiveAnswerContext || getEnhancedGuildContext(guildConfig);
+  let guildContextToPass =
+    proactiveAnswerContext ||
+    getEnhancedGuildContext(guildConfig, !seesUnplacedStoresAt(message.channel as LabelableChannel));
 
   // If there's a channel persona (Judge/Warden/Yard Artie), it REPLACES the
   // guild's on-topic mandate for this channel. Otherwise the Subway Builder

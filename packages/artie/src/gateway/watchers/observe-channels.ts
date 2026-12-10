@@ -4,6 +4,10 @@ import { isBlockedUser } from '../../shared/blocklist.js';
 import { Client, TextChannel, Message, Collection } from 'discord.js';
 import * as engine from '../../engine/api.js';
 import { getGuildConfig, GUILD_CONFIGS, type GuildConfig } from '../../shared/config/guilds.js';
+import { labelOf, type LabelableChannel } from '../channel-label.js';
+import { privateChannelsNow } from '../api.js';
+import { placeOfBatch, profileSources, saveProfile } from './profile-store.js';
+import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
 import { NON_EVENT_PATTERNS } from '../4-reply/output-safety.js';
 
 /**
@@ -435,26 +439,21 @@ Focus on patterns that would help understand this community's needs and interest
     if (users.size === 0) return;
 
     const db = getSyncDb();
+    ensureOriginColumns('memories');
+    // Where this batch was said: decides which memories may feed the profile and its label.
+    const batchChannel = messages.first()?.channel as LabelableChannel | undefined;
+    const place = placeOfBatch(guildId, batchChannel?.id ?? null, labelOf(batchChannel));
+    const privateNow = new Map(privateChannelsNow());
 
     for (const [userId, user] of users) {
       try {
-        // Get existing profile
-        const existingProfile = db.get(
-          `SELECT id, content FROM memories
-           WHERE user_id = ? AND guild_id = ? AND tags LIKE '%user-profile%'
-           ORDER BY updated_at DESC LIMIT 1`,
-          [userId, guildId]
-        ) as { id: number; content: string } | undefined;
-
-        // Get recent memories about this user (last 10)
-        // Search across all guilds — interaction memories often have no guild_id
-        const recentMemories = db.all(
-          `SELECT content FROM memories
-           WHERE (user_id = ? OR content LIKE ?)
-           AND tags NOT LIKE '%user-profile%'
-           ORDER BY created_at DESC LIMIT 10`,
-          [userId, `%${user.username}%`]
-        ) as Array<{ content: string }>;
+        // The existing profile and the last 10 memories about this person, both limited to
+        // this guild and to what may be shown in the channel this batch came from
+        // (profile-store.ts). It used to search every guild and DM, unfiltered, and then
+        // label the result as this guild's: Room 302 private notes reached Subway Builder.
+        const sources = profileSources(db, { userId, username: user.username }, guildId, place, privateNow);
+        const existingProfile = sources.existing;
+        const recentMemories = sources.memories;
 
         // Get recent messages from this user in the current batch
         const userMessages = messages
@@ -519,29 +518,17 @@ Rules:
 
         const profileContent = `@${user.username} in ${guildName}: ${result.summary}`;
 
-        if (existingProfile) {
-          // Update existing profile
-          db.run(
-            `UPDATE memories SET content = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-            [profileContent, existingProfile.id]
-          );
-          logger.info(`👤 Updated profile for @${user.username} in ${guildName}`);
-        } else {
-          // Create new profile
-          db.run(
-            `INSERT INTO memories (user_id, content, tags, context, timestamp, importance, guild_id, metadata)
-             VALUES (?, ?, ?, ?, datetime('now'), 8, ?, ?)`,
-            [
-              userId,
-              profileContent,
-              JSON.stringify(['user-profile', guildName.toLowerCase().replace(/\s+/g, '-')]),
-              `Profile for @${user.username} in ${guildName}`,
-              guildId,
-              JSON.stringify({ username: user.username, displayName: user.displayName, profileVersion: 1 }),
-            ]
-          );
-          logger.info(`👤 Created profile for @${user.username} in ${guildName}`);
-        }
+        // Updated in place only when the existing profile carries the label of these sources;
+        // otherwise a new row, labeled with the most private of them (profile-store.ts).
+        const saved = saveProfile(db, sources, {
+          userId,
+          guildId,
+          content: profileContent,
+          tags: ['user-profile', guildName.toLowerCase().replace(/\s+/g, '-')],
+          context: `Profile for @${user.username} in ${guildName}`,
+          metadata: { username: user.username, displayName: user.displayName, profileVersion: 1 },
+        });
+        logger.info(`👤 Profile ${saved} for @${user.username} in ${guildName}`);
       } catch (error) {
         logger.warn(`👤 Failed to update profile for @${user.username}:`, error);
         // Non-fatal — continue with other users

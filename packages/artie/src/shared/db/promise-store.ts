@@ -11,8 +11,27 @@
  * Table is created on first touch, like tool_call_ledger.
  */
 
-import { getRawDb } from './client.js';
+import { addOriginColumns, getRawDb } from './client.js';
 import { getPendingAction } from '../pending-actions.js';
+import {
+  mayShow,
+  originColumns,
+  originOfRow,
+  type PrivateChannels,
+  visibleSql,
+  type Destination,
+  type Origin,
+} from '../channel-privacy.js';
+
+/**
+ * Who is asking for promises: where the reply lands, and which channels are private right now
+ * (engine/privacy.ts audienceFor builds it). A promise made in a private channel never shows
+ * in a public one, even to the person it was made to.
+ */
+export interface PromiseAudience {
+  dest: Destination;
+  privateNow: PrivateChannels;
+}
 
 export const PROMISE_WINDOW_DAYS = 30;
 export const MAX_OPEN_PER_PERSON = 10;
@@ -30,6 +49,11 @@ export interface PromiseRow {
   resolved_at: number | null;
   /** The approval (pending_actions id) this promise waits on, if any. */
   waits_on: number | null;
+  /** Where it was made (shared/channel-privacy.ts). All null on rows from before 2026-12-10. */
+  origin_privacy?: string | null;
+  origin_guild_id?: string | null;
+  origin_channel_id?: string | null;
+  origin_group?: string | null;
 }
 
 /** A row plus the live status of the approval it waits on (null if none or unreadable). */
@@ -90,6 +114,8 @@ function db() {
       raw.exec(`ALTER TABLE artie_promises ADD COLUMN waits_on INTEGER`);
     }
     raw.exec(`CREATE INDEX IF NOT EXISTS idx_artie_promises_user ON artie_promises(user_id, status)`);
+    // Channel-privacy origin: additive, nullable, existing rows stay NULL (read as private).
+    addOriginColumns(raw, 'artie_promises');
     ensuredFor = raw;
   }
   return raw;
@@ -108,30 +134,55 @@ function windowStart(now: number): number {
  * Open promises to this person that may be shown here. `guildId` null means a DM with them:
  * all of their own. A guild id means only promises made in that guild, never DM ones.
  */
-export function listOpenPromises(userId: string, guildId: string | null, now: number = Date.now()): PromiseRow[] {
+export function listOpenPromises(
+  userId: string,
+  guildId: string | null,
+  audience: PromiseAudience,
+  now: number = Date.now()
+): PromiseRow[] {
   if (!userId) return [];
+  const raw = db();
+  const seen = visibleSql(audience.dest, { privateNow: audience.privateNow });
+  let rows: PromiseRow[];
   if (guildId) {
-    return db()
+    rows = raw
       .prepare(
         `SELECT * FROM artie_promises
          WHERE user_id = ? AND guild_id = ? AND status = 'open' AND created_at >= ?
+           AND ${seen.sql}
          ORDER BY created_at ASC`
       )
-      .all(userId, guildId, windowStart(now)) as PromiseRow[];
+      .all(userId, guildId, windowStart(now), ...seen.params) as PromiseRow[];
+  } else {
+    rows = raw
+      .prepare(
+        `SELECT * FROM artie_promises
+         WHERE user_id = ? AND status = 'open' AND created_at >= ?
+           AND ${seen.sql}
+         ORDER BY created_at ASC`
+      )
+      .all(userId, windowStart(now), ...seen.params) as PromiseRow[];
   }
-  return db()
-    .prepare(
-      `SELECT * FROM artie_promises
-       WHERE user_id = ? AND status = 'open' AND created_at >= ?
-       ORDER BY created_at ASC`
-    )
-    .all(userId, windowStart(now)) as PromiseRow[];
+  return rows.filter((row) => promiseShowable(row, audience));
+}
+
+/** May this promise's text be shown (listed, or echoed when closing it) to this audience? */
+export function promiseShowable(row: PromiseRow, audience: PromiseAudience): boolean {
+  return mayShow(originOfRow(row), audience.dest, audience.privateNow);
 }
 
 type AddResult = { ok: true; row: PromiseRow } | { ok: false; error: string };
 
 export function addPromise(
-  input: { userId: string; guildId: string | null; channelId: string | null; text: string; waitsOn?: number | null },
+  input: {
+    userId: string;
+    guildId: string | null;
+    channelId: string | null;
+    text: string;
+    waitsOn?: number | null;
+    /** Where it was made. Left out = private (fail closed). */
+    origin?: Origin | null;
+  },
   now: number = Date.now()
 ): AddResult {
   const text = String(input.text ?? '').replace(/\s+/g, ' ').trim();
@@ -156,10 +207,19 @@ export function addPromise(
   }
   const info = db()
     .prepare(
-      `INSERT INTO artie_promises (user_id, guild_id, channel_id, text, status, created_at, waits_on)
-       VALUES (?, ?, ?, ?, 'open', ?, ?)`
+      `INSERT INTO artie_promises (user_id, guild_id, channel_id, text, status, created_at, waits_on,
+                                   origin_privacy, origin_guild_id, origin_channel_id, origin_group)
+       VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)`
     )
-    .run(input.userId, input.guildId ?? null, input.channelId ?? null, text, now, input.waitsOn ?? null);
+    .run(
+      input.userId,
+      input.guildId ?? null,
+      input.channelId ?? null,
+      text,
+      now,
+      input.waitsOn ?? null,
+      ...originColumns(input.origin ?? { label: 'private', guildId: input.guildId, channelId: input.channelId })
+    );
   const row = db().prepare(`SELECT * FROM artie_promises WHERE id = ?`).get(info.lastInsertRowid) as PromiseRow;
   return { ok: true, row };
 }

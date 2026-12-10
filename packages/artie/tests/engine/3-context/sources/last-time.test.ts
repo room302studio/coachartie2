@@ -6,6 +6,8 @@ import { join } from 'path';
 process.env.DATABASE_PATH = join(mkdtempSync(join(tmpdir(), 'last-time-')), 'test.db');
 
 let lt: typeof import('../../../../src/engine/3-context/sources/last-time.js');
+// Not about channel privacy (tests/engine/privacy/ is): a destination that sees everything.
+const ALL = { kind: 'owner-dm' } as const;
 
 beforeAll(async () => {
   const { getSyncDb } = await import('../../../../src/shared/db/client.js');
@@ -109,7 +111,7 @@ describe('lastTimeLine', () => {
 
 describe('getLastTimeFacts', () => {
   it('skips the live turn and uses the previous exchange as the topic', () => {
-    const facts = lt.getLastTimeFacts('piper', { guildId: 'g1' });
+    const facts = lt.getLastTimeFacts('piper', { guildId: 'g1' }, ALL);
     expect(facts).not.toBeNull();
     expect(facts!.lastAt).toBe('2026-10-20T10:00:00Z');
     expect(facts!.topic).toContain('debug the subway save-file loader');
@@ -118,32 +120,32 @@ describe('getLastTimeFacts', () => {
   });
 
   it('shows the open loop in a DM, where nothing unscoped can leak to a public channel', () => {
-    const facts = lt.getLastTimeFacts('piper', { channelId: 'dm-piper' });
+    const facts = lt.getLastTimeFacts('piper', { channelId: 'dm-piper' }, ALL);
     expect(facts).not.toBeNull();
     expect(facts!.openLoop).toBe('file the signal-loop bug report');
   });
 
   it('falls back to a high-importance memory when the last message is too thin', () => {
-    const facts = lt.getLastTimeFacts('nova', { guildId: 'g1' });
+    const facts = lt.getLastTimeFacts('nova', { guildId: 'g1' }, ALL);
     expect(facts).not.toBeNull();
     expect(facts!.topic).toContain('Jacquard-loom');
     expect(facts!.openLoop).toBeNull();
   });
 
   it('returns null when there is no prior exchange (only the live turn exists)', () => {
-    expect(lt.getLastTimeFacts('ghost', { guildId: 'g1' })).toBeNull();
+    expect(lt.getLastTimeFacts('ghost', { guildId: 'g1' }, ALL)).toBeNull();
   });
 
   it('returns null with no guild or channel scope to anchor to', () => {
-    expect(lt.getLastTimeFacts('piper', {})).toBeNull();
+    expect(lt.getLastTimeFacts('piper', {}, ALL)).toBeNull();
   });
 
   it('ignores an all-day chatter with no reply — passive history is not an exchange', () => {
-    expect(lt.getLastTimeFacts('chatty', { guildId: 'g1' })).toBeNull();
+    expect(lt.getLastTimeFacts('chatty', { guildId: 'g1' }, ALL)).toBeNull();
   });
 
   it('normalizes a non-UTC-suffixed created_at (SQLite datetime() format) to a real ISO Z string', () => {
-    const facts = lt.getLastTimeFacts('zed', { guildId: 'g1' });
+    const facts = lt.getLastTimeFacts('zed', { guildId: 'g1' }, ALL);
     expect(facts).not.toBeNull();
     expect(facts!.lastAt).toBe('2026-10-24T10:00:00Z');
   });

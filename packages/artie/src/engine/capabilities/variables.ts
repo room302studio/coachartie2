@@ -3,6 +3,7 @@
 // the scoped keys any more; the global_variables table stays.
 import { getDb, asc } from '../../shared/db/client.js';
 import { globalVariables } from '../../shared/db/schema.js';
+import { destinationFor, seesUnplacedStores } from '../privacy.js';
 
 /**
  * Key prefix for a tool result saved with `output="name"`: scoped to the person and server that
@@ -11,6 +12,30 @@ import { globalVariables } from '../../shared/db/schema.js';
  */
 export function scopedOutputPrefix(userId: string, guildId?: string | null): string {
   return `out:${userId}:${guildId || 'dm'}:`;
+}
+
+/**
+ * This person's saved results from this server, under their plain names, for interpolation.
+ * Channel privacy: the rows are keyed by person and server, not channel, and carry no origin,
+ * so they are a whole store (engine/privacy.ts seesUnplacedStores): a result saved in a
+ * private channel is not interpolated into a tool call of a public turn, or of a turn in
+ * another private group. Nothing writes these rows any more; old ones remain.
+ */
+export async function scopedOutputsFor(
+  userId: string,
+  guildId: string | null | undefined,
+  channelId: string | null | undefined
+): Promise<Record<string, any>> {
+  if (!seesUnplacedStores(destinationFor({ userId, guildId, channelId }))) {
+    return {};
+  }
+  const all = await GlobalVariableStore.getInstance().list();
+  const prefix = scopedOutputPrefix(userId, guildId);
+  const mine: Record<string, any> = {};
+  for (const [key, value] of Object.entries(all)) {
+    if (key.startsWith(prefix)) mine[key.slice(prefix.length)] = value;
+  }
+  return mine;
 }
 
 export class GlobalVariableStore {

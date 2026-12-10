@@ -22,6 +22,13 @@
 import type { Client } from 'discord.js';
 import { type ApiResult, wire } from '../shared/api-result.js';
 import type { TrustedGuildId, TrustedUserId, TrustedChannelId } from '../shared/trusted-ids.js';
+import {
+  labelOf,
+  privateChannelIdsNow,
+  warnAboutMissingGroupCategories,
+  type ChannelLabel,
+  type LabelableChannel,
+} from './channel-label.js';
 
 export type { ApiResult } from '../shared/api-result.js';
 export { isOk, statusText } from '../shared/api-result.js';
@@ -38,6 +45,11 @@ let liveClient: Client | null = null;
 /** Called by the gateway at ClientReady with its client, and with null at shutdown. */
 export function registerGatewayClient(client: Client | null): void {
   liveClient = client;
+  privateNowMemo = null;
+  if (client?.guilds?.cache) {
+    // Startup check: a configured group category the guild doesn't have is said out loud.
+    warnAboutMissingGroupCategories(client.guilds.cache.values());
+  }
 }
 
 function client(): Client {
@@ -94,6 +106,77 @@ export function channelOrParentName(channelId: string): string | undefined {
   return ch.name || undefined;
 }
 
+/**
+ * A channel's privacy label right now (gateway/channel-label.ts), from the client's cache.
+ * undefined = unknown (gateway down, channel not cached): engine/privacy.ts fails closed on it.
+ * Not lazy like the route modules: this is a cache read on every turn, and channel-label.ts
+ * imports only shared code.
+ */
+export function channelPrivacy(channelId: string): ChannelLabel | undefined {
+  if (!liveClient || !channelId) {
+    return undefined;
+  }
+  return labelOf(liveClient.channels.cache.get(channelId) as LabelableChannel | undefined);
+}
+
+/**
+ * Have `channelId` ready for channelPrivacy before a turn runs: wait (bounded) for the
+ * gateway to be ready, then fetch the channel when it isn't cached, and a thread's parent
+ * when that isn't. Returns false when the channel still can't be placed, and throws
+ * GatewayUnavailableError when the gateway never came up (no turn on a guess). Without this a turn
+ * taken at boot, or in an uncached thread, was labeled by guesswork: written private
+ * permanently, and read as a public destination.
+ */
+export async function prepareChannel(
+  channelId: string | null | undefined,
+  waitMs = 60_000,
+  pollMs = 250
+): Promise<boolean> {
+  const deadline = Date.now() + waitMs;
+  while (!liveClient && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+  if (!liveClient) {
+    // Still no gateway: the turn is not taken (the caller fails the job, the queue retries).
+    throw new GatewayUnavailableError();
+  }
+  if (!channelId) {
+    return false;
+  }
+  const channels = liveClient.channels;
+  let channel: any = channels.cache.get(channelId);
+  if (!channel) {
+    channel = await channels.fetch(channelId).catch(() => null);
+    privateNowMemo = null; // a newly known channel may be a private one
+  }
+  if (channel?.isThread?.() && !channel.parent && channel.parentId) {
+    await channels.fetch(channel.parentId).catch(() => null);
+    privateNowMemo = null;
+  }
+  return labelOf(channel as LabelableChannel | undefined) !== undefined;
+}
+
+let privateNowMemo: { at: number; client: Client; ids: Array<[string, string]> } | null = null;
+const PRIVATE_NOW_TTL_MS = 5_000;
+
+/**
+ * The channels in the enforcing guilds that are private right now, each with its group
+ * ([channelId, group]; a few seconds stale at most). Empty when the gateway isn't up: then
+ * nothing is "known private", and rows keep the label and group they were written with.
+ */
+export function privateChannelsNow(): Array<[string, string]> {
+  if (!liveClient) {
+    return [];
+  }
+  const now = Date.now();
+  if (privateNowMemo && privateNowMemo.client === liveClient && now - privateNowMemo.at < PRIVATE_NOW_TTL_MS) {
+    return privateNowMemo.ids;
+  }
+  const ids = privateChannelIdsNow(liveClient.guilds.cache.values() as Iterable<any>);
+  privateNowMemo = { at: now, client: liveClient, ids };
+  return ids;
+}
+
 /** Artie's own Discord user id, or undefined when the gateway isn't up. */
 export function botUserId(): string | undefined {
   return liveClient?.user?.id;
@@ -137,6 +220,25 @@ export function listGuildScopes(guildId: string): Array<{ id: string; name: stri
 const proxy = () => import('./routes/discord-actions.js');
 const moderation = () => import('./routes/moderation.js');
 const mentionProxy = () => import('./routes/mention-proxy-api.js');
+
+/**
+ * The id of this person's real DM channel with Artie, or null when it can't be had (gateway
+ * down, unknown user, DMs closed). For engine jobs that deliver to someone's DM (a reminder,
+ * the briefing): with the real channel in the job's context, channel privacy judges the job
+ * as that DM, instead of failing closed on "an owner id with no channel".
+ */
+export async function dmChannelIdFor(userId: string | null | undefined): Promise<string | null> {
+  if (!liveClient || !userId) {
+    return null;
+  }
+  try {
+    const user = await liveClient.users.fetch(String(userId));
+    const dm = user.dmChannel ?? (await user.createDM());
+    return dm?.id ?? null;
+  } catch {
+    return null;
+  }
+}
 
 // --- DMs and channel posts (was POST :47321/api/dm, /api/channels/:id/messages) ---
 

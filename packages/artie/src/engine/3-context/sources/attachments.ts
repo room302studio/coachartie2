@@ -19,6 +19,7 @@ import type { ContextSource } from './types.js';
 import { DEBUG } from './types.js';
 import { toCallNotation } from '../xml-teaching.js';
 import { collapseWhitespace } from '../../../shared/text.js';
+import { destinationOfTurn, originOfTurn, SEES_EVERYTHING } from '../../privacy.js';
 import { isAudioAttachment, transcribeVoiceMemos, formatMemoContext } from '../../jobs/scribe/voice-memo.js';
 
 /** How to send the analyzed save back, in call notation. */
@@ -533,7 +534,9 @@ Be precise with numbers - if it says 1.5%, report 1.5% not 1.1%. If you can't re
       const metroMemories = await memoryService.recallByTags(
         message.userId,
         ['metro', 'save', 'analysis'],
-        3
+        3,
+        undefined,
+        destinationOfTurn(message)
       );
 
       // Filter to recent memories (< 2 hours)
@@ -622,7 +625,7 @@ ${recentMetroMemory.content}`;
           } else {
             storedFilename = `analyzed_${first.name || 'save.metro'}`;
           }
-          storeAnalyzedMetroFile(message.userId, storedFilename, result.buffer, summary);
+          storeAnalyzedMetroFile(message.userId, storedFilename, result.buffer, summary, originOfTurn(message));
           logger.info(
             `📦 Stored metro file for LLM to send: ${storedFilename} (repaired: ${repairsMade})`
           );
@@ -654,10 +657,13 @@ ${summary}`;
             const memoryTags = ['metro', 'save', 'analysis', first.name || 'save.metro'];
 
             // Check for recent duplicate (< 2 hours) before storing
+            // A dedupe check, not something shown: it must see every earlier copy.
             const existingMemories = await memoryService.recallByTags(
               message.userId,
               memoryTags,
-              1
+              1,
+              undefined,
+              SEES_EVERYTHING
             );
             const hasDuplicate = existingMemories.some((mem) => {
               const ageMs = Date.now() - new Date(mem.timestamp).getTime();
@@ -686,7 +692,11 @@ File URL: ${url}`;
                 'metro_analysis',
                 7, // Importance
                 undefined,
-                memoryTags
+                memoryTags,
+                undefined,
+                undefined,
+                undefined,
+                originOfTurn(message)
               );
               logger.info(`📝 Stored metro analysis in memory for user ${message.userId}`);
             }
@@ -722,10 +732,13 @@ ${summary}`;
             const memoryTags = ['metro', 'save', 'analysis', first.name || 'save.metro'];
 
             // Check for recent duplicate (< 2 hours) before storing
+            // A dedupe check, not something shown: it must see every earlier copy.
             const existingMemories = await memoryService.recallByTags(
               message.userId,
               memoryTags,
-              1
+              1,
+              undefined,
+              SEES_EVERYTHING
             );
             const hasDuplicate = existingMemories.some((mem) => {
               const ageMs = Date.now() - new Date(mem.timestamp).getTime();
@@ -749,7 +762,11 @@ File URL: ${url}`;
                 'metro_analysis',
                 7, // Importance
                 undefined,
-                memoryTags
+                memoryTags,
+                undefined,
+                undefined,
+                undefined,
+                originOfTurn(message)
               );
               logger.info(`📝 Stored metro analysis in memory for user ${message.userId}`);
             }
@@ -899,7 +916,7 @@ export async function addStoredFileContext(
   sources: ContextSource[]
 ): Promise<void> {
   try {
-    const analysis = readAnalysis(message.userId);
+    const analysis = readAnalysis(message.userId, destinationOfTurn(message));
 
     if (analysis) {
       const content = `PREVIOUS ANALYSIS (${analysis.age}min ago) - ${analysis.filename}:

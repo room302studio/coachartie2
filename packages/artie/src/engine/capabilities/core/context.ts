@@ -20,10 +20,11 @@ interface ContextParams {
   path?: string;
 }
 
-// Safe exec that returns empty string on error
-async function safeExec(command: string): Promise<string> {
+// Safe exec that returns empty string on error. `script` is a constant; a caller's value
+// goes in `args` and is read as "$1" (capabilities/sandbox-exec.ts), never pasted in.
+async function safeExec(script: string, ...args: string[]): Promise<string> {
   try {
-    const { stdout } = await execInSandbox(command, { timeoutMs: 10_000, maxBufferBytes: 1024 * 1024 });
+    const { stdout } = await execInSandbox(script, args, { timeoutMs: 10_000, maxBufferBytes: 1024 * 1024 });
     return stdout.trim();
   } catch {
     return '';
@@ -35,6 +36,11 @@ function contextLogSuffix(path: string): string {
     return ` (${path})`;
   }
   return '';
+}
+
+/** An absolute path with no NUL or newline: the only shape `path` is accepted in. */
+export function isPlainAbsolutePath(path: string): boolean {
+  return path.startsWith('/') && !/[\0\n\r]/.test(path);
 }
 
 function branchStatus(branch: string): string {
@@ -55,6 +61,19 @@ export const contextCapability: RegisteredCapability = {
   name: 'context',
   emoji: '🧭',
   supportedActions: ['where', 'what', 'recent', 'running', 'full'],
+  // Owner-only (EJ's review, 2026-12-10): every action runs commands in his sandbox and reads
+  // its files and processes. It was open to anyone, with `path` pasted into a shell command.
+  actions: {
+    where: { effect: 'read', who: 'owner' },
+    what: {
+      effect: 'read',
+      who: 'owner',
+      params: { path: { type: 'string', description: 'Absolute directory to list (default /workspace)' } },
+    },
+    recent: { effect: 'read', who: 'owner' },
+    running: { effect: 'read', who: 'owner' },
+    full: { effect: 'read', who: 'owner' },
+  },
   description: `Situational awareness. Know where you are and what's happening.
 
 Actions:
@@ -116,32 +135,33 @@ Start complex tasks with context. Know where you are.`,
 
         case 'what': {
           // What's in the directory
-          const targetPath = path || '/workspace';
+          const targetPath = String(path || '/workspace');
+          if (!isPlainAbsolutePath(targetPath)) {
+            return 'Context error: path must be an absolute path (it starts with "/").';
+          }
 
           // List with details
-          const listing = await safeExec(`ls -la ${targetPath} | head -30`);
+          const listing = await safeExec('ls -la -- "$1" | head -30', targetPath);
 
           // Count by type
-          const fileCount = await safeExec(`find ${targetPath} -maxdepth 1 -type f | wc -l`);
-          const dirCount = await safeExec(`find ${targetPath} -maxdepth 1 -type d | wc -l`);
+          const fileCount = await safeExec('find "$1" -maxdepth 1 -type f | wc -l', targetPath);
+          const dirCount = await safeExec('find "$1" -maxdepth 1 -type d | wc -l', targetPath);
 
           // Detect project type
           const projectIndicators: string[] = [];
-          if (await safeExec(`test -f ${targetPath}/package.json && echo yes`)) {
-            const pkgName = await safeExec(
-              `cat ${targetPath}/package.json | grep '"name"' | head -1`
-            );
+          if (await safeExec('test -f "$1/package.json" && echo yes', targetPath)) {
+            const pkgName = await safeExec(`grep '"name"' -- "$1/package.json" | head -1`, targetPath);
             projectIndicators.push(
               `Node.js project${packageNameSuffix(pkgName)}`
             );
           }
-          if (await safeExec(`test -f ${targetPath}/requirements.txt && echo yes`)) {
+          if (await safeExec('test -f "$1/requirements.txt" && echo yes', targetPath)) {
             projectIndicators.push('Python project');
           }
-          if (await safeExec(`test -f ${targetPath}/Cargo.toml && echo yes`)) {
+          if (await safeExec('test -f "$1/Cargo.toml" && echo yes', targetPath)) {
             projectIndicators.push('Rust project');
           }
-          if (await safeExec(`test -f ${targetPath}/go.mod && echo yes`)) {
+          if (await safeExec('test -f "$1/go.mod" && echo yes', targetPath)) {
             projectIndicators.push('Go project');
           }
 

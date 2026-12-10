@@ -15,6 +15,7 @@ import { getKillSwitchPath, isGenerationMuted } from '../../shared/kill-switch.j
 import type { ChannelPersona, GuildConfig } from '../../shared/config/guilds.js';
 import { telemetry } from '../telemetry.js';
 import { getEnhancedGuildContext } from '../1-receive/guild-context.js';
+import { seesUnplacedStoresAt, type LabelableChannel } from '../channel-label.js';
 import type { JsonOutputSpec } from '../../shared/structured-output.js';
 import { trimTrailingSlash } from '../../shared/text.js';
 import * as engine from '../../engine/api.js';
@@ -477,7 +478,10 @@ export async function checkProactiveAnswer(
 
         if (shouldAnswer) {
           responseConditions.isProactiveAnswer = true;
-          proactiveAnswerContext = getEnhancedGuildContext(guildConfig);
+          proactiveAnswerContext = getEnhancedGuildContext(
+            guildConfig,
+            !seesUnplacedStoresAt(message.channel as LabelableChannel)
+          );
           // Update cooldown
           proactiveCooldownCache.set(message.guildId || '', Date.now());
           logger.info(

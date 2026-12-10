@@ -28,6 +28,50 @@ import {
 import { pingApprovalNeeded, postApprovalCardHere, APPROVAL_CARD_NOTE } from './approval-ping.js';
 import { CallerError } from '../../shared/errors.js';
 import { trackRegistryCall, setLedgerNameCheck, type RegistryCallRecord } from './ledger.js';
+import { destinationFor, unplacedStoreRefusal } from '../privacy.js';
+
+/**
+ * Capabilities over stores that don't record where a row was learned (goals, tasks and todos,
+ * linked-account profiles, the agents' shared notes), and the reminder list. With no origin
+ * there is nothing to filter on, so in a public channel of a guild that enforces channel
+ * privacy they are refused whole: someone's goal or todo set in a private channel would
+ * otherwise be read back in public. '*' = every action. Giving a store origin columns
+ * (shared/channel-privacy.ts) is how it comes off this list.
+ */
+const PRIVATE_SIDE_STORES: Record<string, '*' | string[]> = {
+  goals: '*',
+  tasks: '*',
+  'user-profile': '*',
+  system_memory: '*',
+  scheduler: ['list'],
+  // EJ-only tools that read across every channel, the VPS or the disk. "Even when the same
+  // person asks" covers EJ too: asked in a public channel, the answer would be posted there.
+  // approve/deny by number still work in public (the ping in the feed channel asks for that).
+  'community-analytics': '*',
+  kanban: '*',
+  vps_claude: '*',
+  filesystem: '*',
+  approvals: ['list'],
+  autonomous: ['summaries'],
+  // Saved research reports: written from any channel, listed and read back with no origin.
+  deep_research: '*',
+  // Meetings (who meets whom, about what) and flashcard decks: rows with no origin.
+  'meeting-scheduler': '*',
+  flashcard: '*',
+  // The briefing reads the task board, relays and EJ's own feeds. The scheduled run calls
+  // the handler directly and DMs it, so it is not affected.
+  'morning-briefing': ['show', 'preview', 'now'],
+  // Messages people left for EJ, from any channel or DM, with no origin.
+  relay: ['list'],
+};
+
+function keptOnPrivateSide(name: string, action: string): boolean {
+  if (!Object.hasOwn(PRIVATE_SIDE_STORES, name)) {
+    return false;
+  }
+  const actions = PRIVATE_SIDE_STORES[name];
+  return actions === '*' || actions.includes(action);
+}
 
 /**
  * Context passed to capability handlers
@@ -548,6 +592,20 @@ export class CapabilityRegistry {
       return OWNER_ONLY_REFUSAL;
     }
 
+    // Channel privacy: stores whose rows carry no origin are private as a whole, so a turn in
+    // a public channel can't use them (PRIVATE_SIDE_STORES below). The tool list stays the
+    // same everywhere; the call is refused here.
+    // The same stores are walled between private groups: with nothing to say which group a
+    // row came from, they belong to the guild's unplaced group (staff, in Room 302) and are
+    // refused in any other private group's channels too.
+    if (context && keptOnPrivateSide(name, action)) {
+      const refusal = unplacedStoreRefusal(destinationFor(context));
+      if (refusal) {
+        logger.info(`🔒 Whole store refused outside its group: ${name}:${action}`);
+        return refusal;
+      }
+    }
+
     // The capability's own defaults and param aliases, before the gate stores the call.
     const prepare = this.capabilities.get(name)?.prepare;
     if (prepare && params && typeof params === 'object') {
@@ -637,7 +695,7 @@ export class CapabilityRegistry {
           `This ${name}:${action} call was not queued: this turn had read outside content, and the approval card that would show EJ the whole call could not be posted. Tell EJ it did not go through; he can ask again.`
         );
       }
-      pingApprovalNeeded({ id, tool: name, action, params });
+      pingApprovalNeeded({ id, tool: name, action, params, context });
       return `⏸️ This ${name}:${action} call needs EJ's approval first (pending #${id}). EJ can review it with the approvals tool.`;
     }
 

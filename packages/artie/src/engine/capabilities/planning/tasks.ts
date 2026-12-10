@@ -18,6 +18,7 @@ import { getErrorMessage } from '../../../shared/errors.js';
 
 import { logger } from '../../../shared/logger.js';
 import { initializeDb, getSyncDb } from '../../../shared/db/client.js';
+import { ensureOriginColumns } from '../../../shared/db/origin-columns.js';
 import type { RegisteredCapability, CapabilityContext } from '../registry.js';
 import { percentOf } from '../../../shared/numbers.js';
 
@@ -713,9 +714,12 @@ function saveQuest(quest: Quest): void {
       );
     } else {
       // Insert new
+      // Channel privacy: a quest doesn't record where it was started, so it is labeled
+      // private outright (its person still sees it in their own DM and in private channels).
+      ensureOriginColumns('memories');
       db.run(
-        `INSERT INTO memories (user_id, content, metadata, tags, timestamp, importance)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO memories (user_id, content, metadata, tags, timestamp, importance, origin_privacy)
+         VALUES (?, ?, ?, ?, ?, ?, 'private')`,
         [quest.userId, questSummary, metadata, tags, new Date().toISOString(), 7]
       );
     }

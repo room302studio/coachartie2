@@ -27,9 +27,11 @@ import { opus } from 'prism-media';
 import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { isBlockedUser } from '../../shared/blocklist.js';
+import { isOwner } from '../../shared/config/owner.js';
 import * as engine from '../../engine/api.js';
 import { pcmToWav, pcmDurationSeconds, stereoToMonoPcm16 } from './wav.js';
 import { postIssueCallouts, clearMeetingCallouts, startMeetingCallouts } from './scribe-issue-callouts.js';
+import { mayQuoteInto, unknownPlaceMayTake, type LabelableChannel } from '../channel-label.js';
 import {
   SILENCE_MS,
   isUtteranceLongEnough,
@@ -244,6 +246,73 @@ interface StartVoiceResult {
   ok: boolean;
   sessionId?: string;
   reason?: string;
+  /** Refused by channel privacy: the same start will be refused again, so don't retry it. */
+  refusedByPrivacy?: boolean;
+}
+
+/** Discord's "Unknown Channel" (10003): the channel is gone, a definite answer. */
+function isUnknownChannelError(error: unknown): boolean {
+  return Number((error as { code?: unknown } | null)?.code) === 10003;
+}
+
+/** The notes channel could not be looked up right now. Retryable; not a privacy refusal. */
+export class ScribeTargetUnreachableError extends Error {
+  constructor(channelId: string, cause: unknown) {
+    super(`could not look up the notes channel ${channelId} right now: ${getErrorMessage(cause)}`);
+    this.name = 'ScribeTargetUnreachableError';
+  }
+}
+
+export const SCRIBE_PRIVACY_REFUSAL =
+  "That call is in a private channel and the notes would land outside it (a public channel, or another private group's). Start it from a channel in the same group, or from EJ's DM.";
+
+/**
+ * Channel privacy: the summary is what the call said, posted where `textChannelId` is. May
+ * the notes of a call in `voice` land there? Returns the refusal, or null to go ahead.
+ *  - EJ's own DM takes any call (it sees everything).
+ *  - A guild channel takes a call from a public channel or from its own group.
+ *  - The target is looked up through the client, fetched when it isn't cached (a DM, a
+ *    thread or a text channel can all be uncached); one nobody can find counts as public.
+ * Callers that announce "taking notes" check this BEFORE the announcement.
+ */
+export async function scribeNotesRefusal(
+  client: Client,
+  voice: VoiceBasedChannel,
+  textChannelId: string
+): Promise<string | null> {
+  let home: unknown = client.channels?.cache?.get(textChannelId);
+  if (!home && client.channels?.fetch) {
+    try {
+      home = await client.channels.fetch(textChannelId);
+    } catch (error) {
+      // Discord saying the channel doesn't exist is an answer (nobody can find it: public).
+      // Anything else (a network blip, a 5xx, a timeout) is not: EJ's DM that couldn't be
+      // fetched once used to read as "not his DM" and the whole meeting went unrecorded.
+      if (!isUnknownChannelError(error)) {
+        throw new ScribeTargetUnreachableError(textChannelId, error);
+      }
+      home = null;
+    }
+  }
+  const target = home as (LabelableChannel & { recipientId?: string | null }) | null | undefined;
+  if (target?.isDMBased?.()) {
+    if (target.recipientId && isOwner(String(target.recipientId))) {
+      return null;
+    }
+    // Someone else's DM: only what a public channel may take.
+    if (unknownPlaceMayTake(voice as LabelableChannel)) {
+      return null;
+    }
+    return SCRIBE_PRIVACY_REFUSAL;
+  }
+  let allowed = unknownPlaceMayTake(voice as LabelableChannel);
+  if (target) {
+    allowed = mayQuoteInto(voice as LabelableChannel, target);
+  }
+  if (allowed) {
+    return null;
+  }
+  return SCRIBE_PRIVACY_REFUSAL;
 }
 
 export async function startVoiceScribeSession(input: {
@@ -279,6 +348,21 @@ async function joinAndStart(input: {
 }): Promise<StartVoiceResult> {
   const { client, channel, textChannelId, startedBy, summaryOnly } = input;
   const guildId = channel.guild.id;
+
+  // Channel privacy, checked again here for every caller (they check before announcing).
+  let refusal: string | null;
+  try {
+    refusal = await scribeNotesRefusal(client, channel, textChannelId);
+  } catch (error) {
+    if (error instanceof ScribeTargetUnreachableError) {
+      // Not started, and not a privacy refusal: the caller may try again.
+      return { ok: false, reason: error.message };
+    }
+    throw error;
+  }
+  if (refusal) {
+    return { ok: false, reason: refusal, refusedByPrivacy: true };
+  }
 
   // A scheduled auto-scribe meeting (summaryOnly) is EJ's standing ask and costs cents
   // (per-utterance STT + one summary), so the critical-runway gate only applies to ad-hoc /scribe.

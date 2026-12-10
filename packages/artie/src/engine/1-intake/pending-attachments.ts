@@ -9,12 +9,47 @@ import { logger } from '../../shared/logger.js';
 import { sanitizeIdentifier } from '../../shared/text.js';
 import * as fs from 'fs';
 import * as path from 'path';
+import { originColumns, visible, type Destination, type Origin } from '../privacy.js';
 
-const ANALYSIS_DIR = '/tmp/artie-analysis';
+// ARTIE_ANALYSIS_DIR is for tests, so they don't write into the real /tmp store.
+const ANALYSIS_DIR = process.env.ARTIE_ANALYSIS_DIR || '/tmp/artie-analysis';
 
 // Ensure directory exists
 if (!fs.existsSync(ANALYSIS_DIR)) {
   fs.mkdirSync(ANALYSIS_DIR, { recursive: true });
+}
+
+/**
+ * Channel privacy (engine/privacy.ts): an analysis is stored with where the file was uploaded
+ * (an ORIGIN line in the .txt), and every read says where the reply lands. A file uploaded in
+ * a private channel used to ride into that person's next public-channel prompt for an hour.
+ * A stored file with no ORIGIN line (written before 2026-12-10) is unlabeled: private.
+ */
+const ORIGIN_PREFIX = 'ORIGIN:';
+
+function originLine(origin: Origin | null): string {
+  return `${ORIGIN_PREFIX} ${JSON.stringify(originColumns(origin))}`;
+}
+
+function originOfFile(lines: string[], userId: string): Parameters<typeof visible>[0] {
+  const row: Parameters<typeof visible>[0] = { user_id: userId, origin_privacy: null };
+  const line = lines.find((l) => l.startsWith(ORIGIN_PREFIX));
+  if (!line) {
+    return row;
+  }
+  try {
+    const parsed = JSON.parse(line.slice(ORIGIN_PREFIX.length));
+    if (Array.isArray(parsed)) {
+      // Anything unreadable stays private (originOfRow reads only an exact 'public' as public).
+      row.origin_privacy = String(parsed[0] ?? 'private');
+      row.origin_guild_id = parsed[1] ?? null;
+      row.origin_channel_id = parsed[2] ?? null;
+      row.origin_group = parsed[3] ?? null;
+    }
+  } catch {
+    row.origin_privacy = 'private';
+  }
+  return row;
 }
 
 export interface PendingAttachment {
@@ -98,11 +133,13 @@ function saveAnalysis(
   userId: string,
   filename: string,
   summary: string,
-  buffer?: Buffer
+  buffer: Buffer | undefined,
+  origin: Origin | null
 ): void {
   const filePath = getAnalysisPath(userId);
   const content = `FILENAME: ${filename}
 TIMESTAMP: ${new Date().toISOString()}
+${originLine(origin)}
 ---
 ${summary}`;
 
@@ -121,7 +158,8 @@ ${summary}`;
  * Read the analysis for a user (returns null if none/expired)
  */
 export function readAnalysis(
-  userId: string
+  userId: string,
+  dest: Destination
 ): { filename: string; summary: string; age: number } | null {
   const filePath = getAnalysisPath(userId);
 
@@ -144,6 +182,11 @@ export function readAnalysis(
 
     const content = fs.readFileSync(filePath, 'utf-8');
     const lines = content.split('\n');
+    // Only the header (above the --- line) can carry the origin; the summary is file content.
+    const header = content.split('---\n')[0].split('\n');
+    if (!visible(originOfFile(header, userId), dest)) {
+      return null;
+    }
     const filenameLine = lines.find((l) => l.startsWith('FILENAME:'));
     let filename: string;
     if (filenameLine) {
@@ -201,15 +244,17 @@ export function storeAnalyzedMetroFile(
   userId: string,
   filename: string,
   buffer: Buffer,
-  summary: string
+  summary: string,
+  origin: Origin | null
 ): void {
-  saveAnalysis(userId, filename, summary, buffer);
+  saveAnalysis(userId, filename, summary, buffer, origin);
 }
 
 export function getStoredMetroFile(
-  userId: string
+  userId: string,
+  dest: Destination
 ): { buffer: Buffer; filename: string; summary: string } | null {
-  const analysis = readAnalysis(userId);
+  const analysis = readAnalysis(userId, dest);
   if (!analysis) return null;
   return {
     buffer: getAnalysisBuffer(userId) || Buffer.from(''),

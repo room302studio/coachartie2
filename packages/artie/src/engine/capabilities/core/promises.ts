@@ -6,12 +6,14 @@ import {
   addPromise,
   getPromise,
   listOpenPromises,
+  promiseShowable,
   resolvePromise,
   waitNote,
   withApprovalStatus,
   type PromiseView,
 } from '../../../shared/db/promise-store.js';
 import { getPendingAction } from '../../../shared/pending-actions.js';
+import { audienceFor, destinationFor, originFor } from '../../privacy.js';
 
 // =====================================================
 // PROMISES: what Artie told someone he'd do (Artie's request, 2026-11-17).
@@ -80,6 +82,9 @@ export const promisesCapability: RegisteredCapability = {
     }
     const guildId = context?.guildId ?? null;
     const now = Date.now();
+    // Channel privacy: a promise made in a private channel is neither listed nor echoed in a
+    // public one, even to the person it was made to (engine/privacy.ts).
+    const audience = audienceFor(destinationFor(context));
 
     switch (action) {
       case 'add': {
@@ -103,6 +108,7 @@ export const promisesCapability: RegisteredCapability = {
             channelId: context?.channelId ?? null,
             text: String(params.text ?? ''),
             waitsOn,
+            origin: originFor(context),
           },
           now
         );
@@ -112,7 +118,7 @@ export const promisesCapability: RegisteredCapability = {
       }
 
       case 'list': {
-        const open = withApprovalStatus(listOpenPromises(callerId, guildId, now));
+        const open = withApprovalStatus(listOpenPromises(callerId, guildId, audience, now));
         if (open.length === 0) return '📋 No open promises to this person here.';
         return `📋 Open promises (${open.length}):\n${open.map((p) => `• ${formatPromise(p, now)}`).join('\n')}`;
       }
@@ -130,7 +136,7 @@ export const promisesCapability: RegisteredCapability = {
         if (row && row.status === 'open') {
           const whose = row.user_id === callerId || isOwner(callerId);
           const sameScope = (guildId === null && row.user_id === callerId) || (guildId !== null && row.guild_id === guildId);
-          visible = whose && sameScope;
+          visible = whose && sameScope && promiseShowable(row, audience);
         }
         if (!row || !visible) return `❌ I don't see an open promise P${id} of yours here.`;
         let status: 'done' | 'dropped' = 'done';

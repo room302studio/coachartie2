@@ -31,6 +31,9 @@ export interface MemoryEntourageInterface {
       guildId?: string; // Discord guild scope - include guild-level memories
       participants?: string[]; // Name tokens of people in the conversation — memories
       // mentioning them are pulled in and ranked up (person-aware recall)
+      // Where the reply lands (engine/privacy.ts destinationFor). Left out, recall works it
+      // out from guildId and the asker with no channel, which is the strict reading.
+      dest?: import('../../shared/channel-privacy.js').Destination;
     }
   ): Promise<MemoryEntourageResult>;
 }

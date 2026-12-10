@@ -7,6 +7,7 @@
 import { Message, EmbedBuilder } from 'discord.js';
 import { logger } from '../../shared/logger.js';
 import type { getGitHubIntegrationSafe } from '../watchers/github/issue-sync.js';
+import { mayQuoteInto, type LabelableChannel } from '../channel-label.js';
 
 interface PRInfo {
   state: string;
@@ -334,6 +335,14 @@ export async function resolveDiscordMessageLinks(
       const channel = guild.channels.cache.get(channelId);
       if (!channel || !channel.isTextBased()) {
         logger.debug(`🔗 Channel not found or not text-based: ${channelId}`);
+        continue;
+      }
+
+      // Channel privacy: a link pasted in a public channel is not a key to a private one.
+      // Same guild was the only check, so anyone could paste a private channel's link in
+      // public and have Artie read it out.
+      if (!mayQuoteInto(channel as LabelableChannel, currentMessage.channel as LabelableChannel)) {
+        logger.info(`🔒 Not resolving a link to a private channel from a public one: ${channelId}`);
         continue;
       }
 

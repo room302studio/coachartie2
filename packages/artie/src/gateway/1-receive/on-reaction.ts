@@ -69,6 +69,30 @@ function reactorRoleOf(message: any, reactorId: string): ReactorRole | undefined
   return 'other';
 }
 
+/**
+ * The memory tool's params for a reaction-feedback note. The note quotes the reacted
+ * message, so it is stored with the channel that message is in: the memory tool labels it
+ * from guildId + channelId (channel privacy). Without the channel it was written private
+ * from nowhere, whatever the channel was.
+ */
+export function feedbackMemoryParams(input: {
+  note: string;
+  importance: number;
+  tags: string[];
+  guildId: string | null;
+  channelId: string | null;
+}): Record<string, unknown> {
+  return {
+    content: input.note,
+    userId: 'reaction-feedback-system',
+    scope: 'here', // feedback from this server: stays in its guild
+    importance: input.importance,
+    tags: input.tags,
+    guildId: input.guildId, // Store with guild scope so it's recalled in that guild
+    channelId: input.channelId,
+  };
+}
+
 function buildFeedbackNote(sentiment: string, emoji: string, guildName: string, channelName: string, messageSnippet: string): string {
   if (sentiment === 'positive') {
     return `community feedback: ${emoji} reaction to my response in ${guildName} #${channelName}. response was: "${messageSnippet}..." - this response style works well here`;
@@ -691,14 +715,13 @@ async function handleFeedbackReaction(
     }
     const response = await engine.executeCapability('memory', {
       action: 'remember',
-      params: {
-        content: feedbackNote,
-        userId: 'reaction-feedback-system',
-        scope: 'here', // feedback from this server: stays in its guild
+      params: feedbackMemoryParams({
+        note: feedbackNote,
         importance,
         tags: ['community', 'feedback', sentiment, 'response-style', channelName.toLowerCase()],
-        guildId: guildId, // Store with guild scope so it's recalled in that guild
-      },
+        guildId,
+        channelId: reaction.message.channelId,
+      }),
     });
 
     if (engine.isOk(response)) {

@@ -5,6 +5,7 @@ import {
   getStoredMetroFile,
   clearStoredMetroFile,
 } from '../../1-intake/pending-attachments.js';
+import { destinationFor, type Destination } from '../../privacy.js';
 
 export const sendMetroFileCapability: RegisteredCapability = {
   name: 'send-metro-file',
@@ -27,7 +28,10 @@ export const sendMetroFileCapability: RegisteredCapability = {
 
     switch (action) {
       case 'send':
-        return JSON.stringify(await sendMetroFile({ ...params, turnId: context?.messageId }));
+        // Channel privacy: a file analyzed in a private channel is not sent into a public one.
+        return JSON.stringify(
+          await sendMetroFile({ ...params, turnId: context?.messageId }, destinationFor(context))
+        );
       default:
         return JSON.stringify({
           success: false,
@@ -41,7 +45,7 @@ async function sendMetroFile(params: {
   userId?: string;
   message?: string;
   turnId?: string;
-}): Promise<any> {
+}, dest: Destination): Promise<any> {
   const { userId, message, turnId } = params;
 
   if (!userId) {
@@ -58,7 +62,7 @@ async function sendMetroFile(params: {
     };
   }
 
-  const stored = getStoredMetroFile(userId);
+  const stored = getStoredMetroFile(userId, dest);
   if (!stored) {
     logger.warn(`📎 send-metro-file: No analyzed file found for user ${userId}`);
     return {

@@ -54,6 +54,7 @@ import { getJarTippedUsd } from '../budget/jar-earnings.js';
 import { getLastTimeFacts, lastTimeLine, promisesLine } from './sources/last-time.js';
 import { listOpenPromises, withApprovalStatus } from '../../shared/db/promise-store.js';
 import { issueRepoFor } from '../../shared/config/guilds.js';
+import { audienceFor, destinationOfTurn } from '../privacy.js';
 
 // Guild ID to context path mapping (mirrors Discord guild-whitelist.ts)
 const GUILD_CONTEXT_PATHS: Record<string, string> = {
@@ -521,6 +522,11 @@ Important:
     }
     const sources: ContextSource[] = [];
 
+    // Channel privacy (engine/privacy.ts): where this reply lands. Every source below that
+    // reads stored content (memories, self-notes, promises, last-time, old messages) is
+    // filtered for it; a public channel sees only what was learned in public.
+    const dest = destinationOfTurn(message);
+
     // Current date/time - temporal awareness
     await addCurrentDateTime(sources);
 
@@ -539,7 +545,7 @@ Important:
     }
 
     // What he has written down about himself (memory scope="self"), on every surface.
-    const selfLine = selfNotesLine(message.userId, message.context?.guildId ?? null);
+    const selfLine = selfNotesLine(message.userId, message.context?.guildId ?? null, dest);
     if (selfLine) {
       sources.push({
         name: 'self_notes',
@@ -558,7 +564,9 @@ Important:
     // maintainer are the ones he makes most). Server: only that server's; otherwise (DM,
     // bridge) all of this person's. See shared/db/promise-store.ts.
     try {
-      const open = withApprovalStatus(listOpenPromises(message.userId, message.context?.guildId ?? null));
+      const open = withApprovalStatus(
+        listOpenPromises(message.userId, message.context?.guildId ?? null, audienceFor(dest))
+      );
       const line = promisesLine(open);
       if (line) {
         sources.push({
@@ -804,10 +812,11 @@ Important:
       // open task/goal of theirs. No extra LLM call; skipped entirely with no prior
       // history. See engine/3-context/sources/last-time.ts.
       try {
-        const lastTimeFacts = getLastTimeFacts(message.userId, {
-          guildId: ctx.guildId,
-          channelId: ctx.channelId,
-        });
+        const lastTimeFacts = getLastTimeFacts(
+          message.userId,
+          { guildId: ctx.guildId, channelId: ctx.channelId },
+          destinationOfTurn(message)
+        );
         if (lastTimeFacts) parts.push(lastTimeLine(lastTimeFacts));
       } catch (error) {
         logger.warn('⏱️ Last-time line unavailable for this reply', error);

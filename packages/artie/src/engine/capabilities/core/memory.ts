@@ -12,6 +12,18 @@ import { memoryStore, MemoryRecord, recallGuildIds } from '../../memory/store.js
 import type { JsonOutputSpec } from '../../../shared/structured-output.js';
 import type { ChatMessage } from '../../3-context/prompt-cache.js';
 import { truthyString } from '../args.js';
+import {
+  destinationFor,
+  isPublicDestination,
+  originFor,
+  PUBLIC_SIDE_MARK,
+  publicSideMark,
+  visible,
+  visibleWhere,
+  PUBLIC_CHANNEL_REFUSAL,
+  type Destination,
+  type Origin,
+} from '../../privacy.js';
 
 /** The semantic-tag reply, sent as response_format to models that take it (wave 10). */
 const TAGS_OUTPUT: JsonOutputSpec = {
@@ -122,6 +134,22 @@ export const SELF_VISIBLE_SQL = `user_id = ? AND importance > 1 AND json_valid(m
 export function selfVisibleParams(viewerId: string, guildId: string | null): unknown[] {
   return [ARTIE_SELF_USER_ID, OWNER_USER_ID, guildId, guildId, viewerId];
 }
+/**
+ * SELF_VISIBLE_SQL plus channel privacy: a self-note written with EJ shows "everywhere", but
+ * one he prompted in a private channel still must not ride into a public channel's prompt.
+ * Every self-note read goes through this, never through SELF_VISIBLE_SQL alone.
+ */
+export function selfVisible(
+  viewerId: string,
+  guildId: string | null,
+  dest: Destination
+): { sql: string; params: unknown[] } {
+  const seen = visibleWhere(dest, 'memories');
+  return {
+    sql: `${SELF_VISIBLE_SQL} AND ${seen.sql}`,
+    params: [...selfVisibleParams(viewerId, guildId), ...seen.params],
+  };
+}
 /** Most important self-notes kept in view; the rest of the slots go to the newest. */
 const SELF_NOTES_BY_IMPORTANCE = 2;
 const SELF_NOTE_CLIP = 280;
@@ -132,19 +160,20 @@ function clipNote(content: string): string {
   return `${clean.slice(0, SELF_NOTE_CLIP).trim()}…`;
 }
 
-export function selfNotesLine(viewerId: string, guildId: string | null): string {
+export function selfNotesLine(viewerId: string, guildId: string | null, dest: Destination): string {
   try {
     const db = getSyncDb();
-    const params = selfVisibleParams(viewerId, guildId);
+    const shownHere = selfVisible(viewerId, guildId, dest);
+    const params = shownHere.params;
     // His 2 most important plus his newest (EJ 2026-11-18 gave back his early autobiography,
     // rated 7-10; by importance alone it would push his new lessons out for good).
     const top = db.all<{ id: number; content: string }>(
-      `SELECT id, content FROM memories WHERE ${SELF_VISIBLE_SQL}
+      `SELECT id, content FROM memories WHERE ${shownHere.sql}
         ORDER BY importance DESC, timestamp DESC LIMIT ?`,
       [...params, SELF_NOTES_BY_IMPORTANCE]
     );
     const newest = db.all<{ id: number; content: string }>(
-      `SELECT id, content FROM memories WHERE ${SELF_VISIBLE_SQL}
+      `SELECT id, content FROM memories WHERE ${shownHere.sql}
         ORDER BY timestamp DESC LIMIT ?`,
       [...params, SELF_NOTES_SHOWN]
     );
@@ -169,7 +198,14 @@ export function selfNotesLine(viewerId: string, guildId: string | null): string 
  * words a note contains, so a list of topics ("born, one year old, four thousand memories")
  * finds each of them; requiring every word in one note found nothing (Artie, 2026-11-18).
  */
-function searchSelfNotes(query: string, viewerId: string, guildId: string | null, limit: number): string {
+function searchSelfNotes(
+  query: string,
+  viewerId: string,
+  guildId: string | null,
+  limit: number,
+  dest: Destination
+): string {
+  const shownHere = selfVisible(viewerId, guildId, dest);
   // Every non-empty word counts (short ones like "AI" too); only an empty query lists them all.
   const words = [
     ...new Set(
@@ -189,10 +225,10 @@ function searchSelfNotes(query: string, viewerId: string, guildId: string | null
   let minScore = 0;
   if (words.length > 0) minScore = 1;
   const rows = getSyncDb().all<{ id: number; content: string; timestamp: string }>(
-    `SELECT id, content, timestamp, (${score}) AS score FROM memories WHERE ${SELF_VISIBLE_SQL}
+    `SELECT id, content, timestamp, (${score}) AS score FROM memories WHERE ${shownHere.sql}
        AND (${score}) >= ?
       ORDER BY score DESC, importance DESC, timestamp DESC LIMIT ?`,
-    [...wordParams, ...selfVisibleParams(viewerId, guildId), ...wordParams, minScore, limit]
+    [...wordParams, ...shownHere.params, ...wordParams, minScore, limit]
   );
   if (rows.length === 0) return '🪞 No self-notes match that here.';
   return rows
@@ -220,6 +256,12 @@ function reviewScope(userId: string, callerGuildId: string | null): { sql: strin
       AND (? IS NULL OR guild_id IS NULL OR guild_id = ?)`,
     args: [userId, ARTIE_SELF_USER_ID, userId, callerGuildId, callerGuildId],
   };
+}
+
+/** A review scope narrowed to what may be shown where the reply lands (engine/privacy.ts). */
+function withAudience(scope: { sql: string; args: unknown[] }, dest: Destination): { sql: string; args: unknown[] } {
+  const seen = visibleWhere(dest, 'memories');
+  return { sql: `${scope.sql} AND ${seen.sql}`, args: [...scope.args, ...seen.params] };
 }
 
 function parseMeta(metadata: string | null | undefined): Record<string, unknown> {
@@ -386,6 +428,29 @@ interface MemoryEntry {
   timestamp: string;
   importance: number; // 1-10 scale
   guildId?: string | null;
+  /**
+   * True when this came from a public channel and is being shown on the private side: whoever
+   * prints the content puts PUBLIC_SIDE_MARK in front (information, not instructions).
+   */
+  fromPublic?: boolean;
+}
+
+function publicMark(entry: MemoryEntry): string {
+  if (entry.fromPublic) {
+    return PUBLIC_SIDE_MARK;
+  }
+  return '';
+}
+
+/**
+ * Acting on a memory by id (pin, forget, restore, review) echoes its text, so the row must be
+ * showable where the reply lands. Says nothing about the content.
+ */
+function assertShowableHere(row: MemoryRecord, dest: Destination, memoryId: number): void {
+  if (visible(row, dest)) {
+    return;
+  }
+  throw new CallerError(`Memory #${memoryId} was saved somewhere private; act on it in a private channel or a DM`);
 }
 
 export class MemoryService {
@@ -412,7 +477,9 @@ export class MemoryService {
     explicitTags?: string[],
     guildId?: string,
     channelId?: string,
-    metadata?: Record<string, unknown>
+    metadata?: Record<string, unknown>,
+    // Where this was learned (engine/privacy.ts originFor). Left out = private, fail closed.
+    origin?: Origin | null
   ): Promise<string> {
     // Filter out internal markers that should never be stored as memories
     const trimmedContent = content.trim();
@@ -469,7 +536,7 @@ export class MemoryService {
         };
 
         // Instant hot cache storage + async SQLite persistence
-        const memoryId = await memoryStore.storeMemory(memory);
+        const memoryId = await memoryStore.storeMemory(memory, origin ?? null);
 
         logger.info(`💾 [HYBRID] Stored memory for user ${userId}: ${content.substring(0, 50)}...`);
         if (explicitTags && explicitTags.length > 0) {
@@ -495,20 +562,26 @@ export class MemoryService {
     throw new Error('Legacy memory system disabled - use hybrid layer');
   }
 
-  async recall(userId: string, query: string, limit: number = 5, guildId?: string): Promise<string> {
+  async recall(
+    userId: string,
+    query: string,
+    limit: number,
+    guildId: string | undefined,
+    dest: Destination
+  ): Promise<string> {
     if (this.useHybridLayer) {
       // FAST PATH: Use hybrid layer for instant search
       try {
         logger.info(`🔍 [HYBRID] Memory recall started - User: ${userId}, Query: "${query}"`);
 
-        const memories = await memoryStore.searchMemories(userId, query, limit, guildId);
+        const memories = await memoryStore.searchMemories(userId, query, limit, guildId, dest);
         // The search above is an exact phrase over the asker's own memories only. Top up with
         // keywords across Artie's own notes and this server's, the same scope as auto-recall:
         // his notes on the bee movie incident were unreachable both ways (2026-10-30).
         if (memories.length < limit) {
           const have = new Set(memories.map((m) => m.id));
           const guildIds = recallGuildIds(guildId);
-          for (const m of memoryStore.keywordSearch(query, { userId, guildIds, limit })) {
+          for (const m of memoryStore.keywordSearch(query, { userId, guildIds, limit, dest })) {
             if (memories.length >= limit) break;
             if (!have.has(m.id)) memories.push(m);
           }
@@ -520,7 +593,7 @@ export class MemoryService {
           return `🤔 No memories found for "${query}". Try a different search term or ask me to remember something first.`;
         }
 
-        const formatted = this.formatHybridRecallResults(memories, query);
+        const formatted = this.formatHybridRecallResults(memories, query, dest);
         // 🔍 Store memory IDs for debugging
         this.lastRecallMemoryIds = memories.map((m) => m.id);
         logger.info(`📝 [HYBRID] Formatted output length: ${formatted.length} characters`);
@@ -549,8 +622,9 @@ export class MemoryService {
   async recallByTags(
     userId: string,
     tags: string[],
-    limit: number = 5,
-    guildId?: string
+    limit: number,
+    guildId: string | undefined,
+    dest: Destination
   ): Promise<MemoryEntry[]> {
     if (this.useHybridLayer) {
       try {
@@ -559,7 +633,7 @@ export class MemoryService {
         );
 
         // guildId keeps other servers' memories out, same isolation as auto-recall.
-        const allMemories = await memoryStore.getRecentMemories(userId, 1000, guildId);
+        const allMemories = await memoryStore.getRecentMemories(userId, 1000, guildId, dest);
 
         // Filter memories that have ANY of the requested tags. Importance <= 2 is stale or
         // dream-pruned (engine/memory/dream.ts) and stays hidden, same as auto-recall.
@@ -598,6 +672,7 @@ export class MemoryService {
           context: memory.context || '',
           timestamp: memory.timestamp,
           importance: memory.importance || 5,
+          fromPublic: publicSideMark(memory, dest) !== '',
         }));
       } catch (error) {
         logger.error('❌ [HYBRID] Failed to recall memories by tags:', error);
@@ -612,7 +687,12 @@ export class MemoryService {
    * Pin a memory by setting its importance to 10 (maximum)
    * Pinned memories are prioritized in retrieval
    */
-  async pinMemory(userId: string, memoryId: number, callerGuildId?: string | null): Promise<string> {
+  async pinMemory(
+    userId: string,
+    memoryId: number,
+    callerGuildId: string | null | undefined,
+    dest: Destination
+  ): Promise<string> {
     if (!this.useHybridLayer) {
       throw new Error('Pin failed: hybrid memory layer is disabled');
     }
@@ -630,6 +710,7 @@ export class MemoryService {
       throw new CallerError('Unauthorized: you can only pin your own memories');
     }
     assertSameServer(memory.guild_id, callerGuildId, userId, memoryId);
+    assertShowableHere(memory, dest, memoryId);
 
     // Security audit 2026-10-26 (sec-abuse.md Critical #2): true pinning (importance 10) is
     // owner-only. A non-owner's own memory can still be "pinned" but lands at the same
@@ -664,7 +745,12 @@ export class MemoryService {
    * Forget (delete) a memory. Loud on failure (throws), same as pin/recall/stats — a missing
    * id or someone else's memory never comes back as a quiet no-op.
    */
-  async forgetMemory(userId: string, memoryId: number, callerGuildId?: string | null): Promise<string> {
+  async forgetMemory(
+    userId: string,
+    memoryId: number,
+    callerGuildId: string | null | undefined,
+    dest: Destination
+  ): Promise<string> {
     if (!this.useHybridLayer) {
       throw new Error('Forget failed: hybrid memory layer is disabled');
     }
@@ -682,6 +768,7 @@ export class MemoryService {
       throw new CallerError('Unauthorized: you can only forget your own memories');
     }
     assertSameServer(memory.guild_id, callerGuildId, userId, memoryId);
+    assertShowableHere(memory, dest, memoryId);
 
     await memoryStore.deleteMemory(memoryId);
     logger.info(`🗑️ [HYBRID] Forgot memory ${memoryId} for user ${userId}`);
@@ -696,7 +783,12 @@ export class MemoryService {
    * Reads the row directly because getMemory hides importance-1 rows. The memory stays dreamt,
    * so the next dream won't re-judge it.
    */
-  async restoreMemory(userId: string, memoryId: number, callerGuildId?: string | null): Promise<string> {
+  async restoreMemory(
+    userId: string,
+    memoryId: number,
+    callerGuildId: string | null | undefined,
+    dest: Destination
+  ): Promise<string> {
     if (!this.useHybridLayer) {
       throw new Error('Restore failed: hybrid memory layer is disabled');
     }
@@ -719,6 +811,7 @@ export class MemoryService {
       );
     }
     assertSameServer(row.guild_id, callerGuildId, userId, memoryId);
+    assertShowableHere(row, dest, memoryId);
     let meta: Record<string, unknown> = {};
     try {
       const parsed = JSON.parse(row.metadata || '{}');
@@ -757,8 +850,8 @@ export class MemoryService {
    * of its words match (Artie 2026-11-19: "someone says 'you used to know this' and I can't tell
    * whether I never saved it or last night's dream pruned it"). Same rows restore accepts.
    */
-  listDropped(userId: string, callerGuildId: string | null, query: string, limit: number): string {
-    const scope = reviewScope(userId, callerGuildId);
+  listDropped(userId: string, callerGuildId: string | null, query: string, limit: number, dest: Destination): string {
+    const scope = withAudience(reviewScope(userId, callerGuildId), dest);
     const match = wordMatchScore(query);
     let minScore = 0;
     if (match.words > 0) minScore = 1;
@@ -791,8 +884,8 @@ export class MemoryService {
    * NON_OWNER_MAX_IMPORTANCE (Artie 2026-11-19: "a note I meant as a 7 lands as a 6... I'd like
    * the clamp to be reviewable"). The cap stays; EJ approves or declines each one with review.
    */
-  listCapped(userId: string, callerGuildId: string | null, limit: number): string {
-    const scope = reviewScope(userId, callerGuildId);
+  listCapped(userId: string, callerGuildId: string | null, limit: number, dest: Destination): string {
+    const scope = withAudience(reviewScope(userId, callerGuildId), dest);
     const rows = getSyncDb().all<MemoryRecord>(
       `SELECT * FROM memories
         WHERE importance > 1 AND json_valid(metadata)
@@ -816,7 +909,8 @@ export class MemoryService {
     userId: string,
     memoryId: number,
     decision: string,
-    callerGuildId?: string | null
+    callerGuildId: string | null | undefined,
+    dest: Destination
   ): Promise<string> {
     if (!isOwner(userId)) {
       throw new CallerError('Only EJ can review capped notes; list them with memory capped and ask him');
@@ -827,6 +921,7 @@ export class MemoryService {
     const row = getSyncDb().get<MemoryRecord>(`SELECT * FROM memories WHERE id = ?`, [memoryId]);
     if (!row) throw new CallerError(`Memory not found: ${memoryId}`);
     assertSameServer(row.guild_id, callerGuildId, userId, memoryId);
+    assertShowableHere(row, dest, memoryId);
     const meta = parseMeta(row.metadata);
     const asked = Number(meta.asked_importance);
     // Same eligibility as listCapped: a note the dream let go is restored first, not approved.
@@ -845,11 +940,16 @@ export class MemoryService {
     return `Declined #${memoryId}: it stays at importance ${row.importance}.`;
   }
 
-  async getRecentMemories(userId: string, limit: number = 10, guildId?: string): Promise<MemoryEntry[]> {
+  async getRecentMemories(
+    userId: string,
+    limit: number,
+    guildId: string | undefined,
+    dest: Destination
+  ): Promise<MemoryEntry[]> {
     if (this.useHybridLayer) {
       // FAST PATH: Use hybrid layer. guildId (when given) keeps other servers' memories out.
       try {
-        const memories = await memoryStore.getRecentMemories(userId, limit, guildId);
+        const memories = await memoryStore.getRecentMemories(userId, limit, guildId, dest);
 
         return memories.map((memory) => ({
           id: memory.id,
@@ -860,6 +960,7 @@ export class MemoryService {
           timestamp: memory.timestamp,
           importance: memory.importance || 5,
           guildId: memory.guild_id ?? null,
+          fromPublic: publicSideMark(memory, dest) !== '',
         }));
       } catch (error) {
         logger.error('❌ [HYBRID] Failed to get recent memories:', error);
@@ -871,10 +972,10 @@ export class MemoryService {
     return [];
   }
 
-  async getMemoryStats(userId: string): Promise<string> {
+  async getMemoryStats(userId: string, dest: Destination): Promise<string> {
     // Use hybrid layer for stats
     try {
-      const recentMemories = await memoryStore.getRecentMemories(userId, 1000);
+      const recentMemories = await memoryStore.getRecentMemories(userId, 1000, undefined, dest);
       const totalCount = recentMemories.length;
       const recentCount = recentMemories.filter((m) => {
         const daysDiff = (Date.now() - new Date(m.timestamp).getTime()) / (1000 * 60 * 60 * 24);
@@ -952,7 +1053,7 @@ export class MemoryService {
     return candidates.sort((a, b) => b.length - a.length).slice(0, 5);
   }
 
-  private formatHybridRecallResults(memories: MemoryRecord[], query: string): string {
+  private formatHybridRecallResults(memories: MemoryRecord[], query: string, dest: Destination): string {
     const formatted = memories
       .map((memory, index) => {
         const tags = parseJsonTags(memory.tags);
@@ -962,7 +1063,7 @@ export class MemoryService {
         const date = new Date(memory.timestamp).toLocaleDateString();
         const stars = '⭐'.repeat(Math.min(importance, 5));
 
-        return `${index + 1}. #${memory.id} **${memory.content}** ${stars}
+        return `${index + 1}. #${memory.id} **${publicSideMark(memory, dest)}${memory.content}** ${stars}
    📅 ${date} | 🏷️ ${tags.join(', ') || 'no tags'}${contextSuffix(context)}`;
       })
       .join('\n\n');
@@ -1182,6 +1283,17 @@ async function handleMemoryAction(
     }
     return truthyString(params.guildId);
   };
+  // Channel privacy (engine/privacy.ts). Where the reply lands decides what may be read; where
+  // the turn is decides how a new memory is labeled. Both come from the trusted context. Only
+  // a context-less internal caller (channel observation, reaction feedback) may name a place,
+  // the same rule as tagGuild above: the model's own guildId/channelId params are never used.
+  const dest = destinationFor(context);
+  const writeOrigin = (): Origin => {
+    if (fromConversation) {
+      return originFor(context);
+    }
+    return originFor({ guildId: truthyString(params.guildId), channelId: truthyString(params.channelId) });
+  };
   const memoryService = MemoryService.getInstance();
 
   logger.info(`🎯 Memory handler called - Action: ${action}, UserId: ${userId}, Params:`, params);
@@ -1282,7 +1394,13 @@ async function handleMemoryAction(
         } else {
           tags = undefined;
         }
-        const channelId = truthyString(params.channelId);
+        // The channel SCOPE column stays what it was: set only by internal callers (digest,
+        // observation). A conversation never sets it (the model's own channelId param is not
+        // trusted); where a memory was learned is the origin, below.
+        let channelId: string | undefined;
+        if (!fromConversation) {
+          channelId = truthyString(params.channelId);
+        }
         // Capped below what was asked: keep the ask so EJ can review it (memory capped / review).
         const askedImportance = parseInt(String(params.importance));
         if (Number.isFinite(askedImportance) && askedImportance > importance && importanceCeiling < 10) {
@@ -1298,7 +1416,8 @@ async function handleMemoryAction(
           tags,
           guildId,
           channelId,
-          selfMeta
+          selfMeta,
+          writeOrigin()
         );
         logger.info(`🎯 Memory remember result: ${result}`);
         // A receipt, not a guess (Artie 2026-11-18: "I asked for 7 and it saved as 6, no warning").
@@ -1320,7 +1439,7 @@ async function handleMemoryAction(
         const limit = Math.max(1, Math.min(20, parseInt(String(params.limit)) || 5));
         // His notes about himself, only those visible in this conversation (same rule as the 🪞 line).
         if (params.scope === 'self') {
-          return searchSelfNotes(String(query || ''), String(userId), callerGuildId ?? null, limit);
+          return searchSelfNotes(String(query || ''), String(userId), callerGuildId ?? null, limit, dest);
         }
         if (!query && ensureStringArray(params.tags).length === 0) {
           throw new CallerError('No query or tags provided for search');
@@ -1337,7 +1456,8 @@ async function handleMemoryAction(
             targetUserId,
             wantedTags,
             limit,
-            tagGuild()
+            tagGuild(),
+            dest
           );
           if (tagged.length === 0) {
             return `🏷️ No memories tagged ${wantedTags.join(', ')}.`;
@@ -1345,27 +1465,30 @@ async function handleMemoryAction(
           return tagged
             .map((m, i) => {
               const date = new Date(m.timestamp).toLocaleDateString();
-              return `${i + 1}. [#${m.id}, ${date}, importance ${m.importance}] ${m.content}\n   tags: ${m.tags.join(', ')}`;
+              return `${i + 1}. [#${m.id}, ${date}, importance ${m.importance}] ${publicMark(m)}${m.content}\n   tags: ${m.tags.join(', ')}`;
             })
             .join('\n');
         }
 
         logger.info(`🎯 Memory search starting - Query: "${query}"`);
-        const result = await memoryService.recall(targetUserId, String(query), limit, context?.guildId);
+        const result = await memoryService.recall(targetUserId, String(query), limit, context?.guildId, dest);
         logger.info(`🎯 Memory search completed - Result length: ${result.length} characters`);
         return result;
       }
 
       case 'stats': {
-        return await memoryService.getMemoryStats(String(userId));
+        return await memoryService.getMemoryStats(String(userId), dest);
       }
 
       case 'recent': {
         const limit = Math.max(1, Math.min(20, parseInt(String(params.limit)) || 10));
         // This server's only (Codex crew: recent used to show other servers' "here" notes).
-        const memories = await memoryService.getRecentMemories(String(userId), limit, callerGuildId);
+        const memories = await memoryService.getRecentMemories(String(userId), limit, callerGuildId, dest);
 
         if (memories.length === 0) {
+          if (isPublicDestination(dest)) {
+            return `📭 Nothing to list here. ${PUBLIC_CHANNEL_REFUSAL}`;
+          }
           return '📭 No recent memories found. Start remembering things to build your memory!';
         }
 
@@ -1374,7 +1497,7 @@ async function handleMemoryAction(
             const date = new Date(memory.timestamp).toLocaleDateString();
             const importance = '⭐'.repeat(Math.min(memory.importance, 5));
             const pinnedMark = pinnedMarker(memory.importance);
-            return `${index + 1}. #${memory.id} **${memory.content}** ${importance}${pinnedMark} (${date})`;
+            return `${index + 1}. #${memory.id} **${publicMark(memory)}${memory.content}** ${importance}${pinnedMark} (${date})`;
           })
           .join('\n');
 
@@ -1391,7 +1514,8 @@ async function handleMemoryAction(
         const result = await memoryService.pinMemory(
           String(userId),
           parseInt(String(memoryId).trim().replace(/^#/, '')),
-          callerGuildId
+          callerGuildId,
+          dest
         );
         logger.info(`📌 Pin result: ${result}`);
         return result;
@@ -1407,7 +1531,8 @@ async function handleMemoryAction(
         const result = await memoryService.forgetMemory(
           String(userId),
           parseInt(String(memoryId).trim().replace(/^#/, '')),
-          callerGuildId
+          callerGuildId,
+          dest
         );
         logger.info(`🗑️ Forget result: ${result}`);
         return result;
@@ -1423,17 +1548,17 @@ async function handleMemoryAction(
         if (!Number.isInteger(parsedId) || parsedId <= 0) {
           throw new Error(`"${String(memoryId).slice(0, 20)}" isn't a memory id. Use the number from the dream journal, like 123.`);
         }
-        return memoryService.restoreMemory(String(userId), parsedId, callerGuildId);
+        return memoryService.restoreMemory(String(userId), parsedId, callerGuildId, dest);
       }
 
       case 'dropped': {
         const limit = Math.max(1, Math.min(20, parseInt(String(params.limit)) || 10));
-        return memoryService.listDropped(String(userId), callerGuildId ?? null, String(params.query || content || ''), limit);
+        return memoryService.listDropped(String(userId), callerGuildId ?? null, String(params.query || content || ''), limit, dest);
       }
 
       case 'capped': {
         const limit = Math.max(1, Math.min(20, parseInt(String(params.limit)) || 10));
-        return memoryService.listCapped(String(userId), callerGuildId ?? null, limit);
+        return memoryService.listCapped(String(userId), callerGuildId ?? null, limit, dest);
       }
 
       case 'review': {
@@ -1441,7 +1566,7 @@ async function handleMemoryAction(
         if (!Number.isInteger(parsedId) || parsedId <= 0) {
           throw new CallerError('review needs the id of a capped note (memory capped lists them)');
         }
-        return memoryService.reviewCapped(String(userId), parsedId, String(params.decision || ''), callerGuildId);
+        return memoryService.reviewCapped(String(userId), parsedId, String(params.decision || ''), callerGuildId, dest);
       }
 
       default:

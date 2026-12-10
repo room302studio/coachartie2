@@ -23,6 +23,7 @@ import {
   type PendingAction,
 } from '../../../shared/pending-actions.js';
 import * as gateway from '../../../gateway/api.js';
+import { mayCarry, type Place } from '../../privacy.js';
 
 type Outcome = 'executed' | 'failed' | 'denied' | 'expired';
 
@@ -104,7 +105,7 @@ function queuedInMessage(pending: PendingAction): string | undefined {
 async function approvePending(
   idRaw: unknown,
   callerId: string,
-  via: { tap: boolean; messageId?: string }
+  via: { tap: boolean; messageId?: string; where?: Place | null }
 ): Promise<string> {
   const id = Number(idRaw);
   if (!idRaw || Number.isNaN(id)) {
@@ -137,9 +138,10 @@ async function approvePending(
   // 'approved' (written above, before the run) is the claim that stops a double approve
   // from running it twice; the outcome lands after (2026-10-31).
   let result: string;
+  let originalContext: { guildId?: string; channelId?: string; userId?: string } = {};
   try {
     const originalParams = JSON.parse(pending.paramsJson || '{}');
-    const originalContext = JSON.parse(pending.contextJson || '{}');
+    originalContext = JSON.parse(pending.contextJson || '{}');
     result = await capabilityRegistry.execute(
       pending.tool,
       pending.action,
@@ -157,10 +159,25 @@ async function approvePending(
   } catch (error) {
     markPendingActionOutcome(id, 'failed');
     void notifyRequester(pending, 'failed');
+    // Channel privacy: an error's text can quote the call (a title, a body, a path) just as
+    // a result can, so where the result may not be carried the failure is an outcome line too.
+    if (!mayCarry(originalContext, via.where)) {
+      logger.warn(`Approval #${id} failed to run (${pending.tool}:${pending.action}):`, error);
+      throw new Error(
+        `Approved #${id}, but ${pending.tool}:${pending.action} failed to run. The details stay in the conversation that asked for it.`
+      );
+    }
     throw error;
   }
   markPendingActionOutcome(id, 'executed');
   void notifyRequester(pending, 'executed');
+  // Channel privacy: the result is what the ORIGINAL conversation produced (it ran with that
+  // context), and this reply lands where EJ approved. Approving in a public channel, or in
+  // another private group, gets the outcome line only. An approval from nowhere we can
+  // place gets the same.
+  if (!mayCarry(originalContext, via.where)) {
+    return `✅ Approved #${id} and ran ${pending.tool}:${pending.action}. The result stays in the conversation that asked for it.`;
+  }
   return `✅ Approved #${id} and ran ${pending.tool}:${pending.action}:\n${result}`;
 }
 
@@ -169,7 +186,7 @@ async function approvePending(
  * way of engine/api.ts). The one way a tap-only row is approved: it is a function the gateway
  * calls, not a capability action or a param, so nothing a model emits can reach it.
  */
-export async function approveFromCard(id: number, callerId: string): Promise<string> {
+export async function approveFromCard(id: number, callerId: string, cardChannelId?: string): Promise<string> {
   // The tap skips registry.execute, so it writes its own approvals:approve ledger row, the
   // same way a typed approve gets one. (The card's Skip goes through the registry already.)
   const rec: RegistryCallRecord = { tool: 'approvals', action: 'approve', userId: callerId };
@@ -179,7 +196,7 @@ export async function approveFromCard(id: number, callerId: string): Promise<str
       return 'Only EJ can review the approvals queue.';
     }
     expireStalePendingActions();
-    return approvePending(id, callerId, { tap: true });
+    return approvePending(id, callerId, { tap: true, where: { channelId: cardChannelId, userId: callerId } });
   });
 }
 
@@ -231,7 +248,7 @@ async function handleApprovals(
       }
 
       case 'approve':
-        return await approvePending(idRaw, callerId, { tap: false, messageId: ctx?.messageId });
+        return await approvePending(idRaw, callerId, { tap: false, messageId: ctx?.messageId, where: ctx });
 
       case 'deny': {
         const id = Number(idRaw);

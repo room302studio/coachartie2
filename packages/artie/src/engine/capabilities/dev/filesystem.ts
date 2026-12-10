@@ -262,11 +262,13 @@ async function exists(targetPath: string): Promise<string> {
 export const filesystemCapability: RegisteredCapability = {
   name: 'filesystem',
   emoji: '📁',
-  // Reads inside the project dir only; .env* and data/ refused (resolveSafePath).
+  // Reads inside the project dir only; .env* and data/ refused (resolveSafePath). Owner only
+  // (EJ, 2026-12-10): logs/, every guild's notes and the studio reference docs are in there,
+  // and anyone in any channel could read them.
   actions: {
-    read_file: { effect: 'read' },
-    list_directory: { effect: 'read' },
-    exists: { effect: 'read' },
+    read_file: { effect: 'read', who: 'owner' },
+    list_directory: { effect: 'read', who: 'owner' },
+    exists: { effect: 'read', who: 'owner' },
   },
   // Read-only. This runs on the production host (not the sandbox), so write/append/
   // create/delete were a way for any chat turn to change the bot's own code. Removed 2026-10-23.

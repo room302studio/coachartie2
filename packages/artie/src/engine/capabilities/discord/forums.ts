@@ -3,6 +3,7 @@ import { logger } from '../../../shared/logger.js';
 import * as gateway from '../../../gateway/api.js';
 import { getErrorMessage } from '../../../shared/errors.js';
 import { isOwner } from '../../../shared/config/owner.js';
+import { crossPostRefusalForTurn } from '../../privacy.js';
 import { mintTrustedGuild, type TrustedGuildId } from '../../../shared/trusted-ids.js';
 import { isBlockedUser } from '../../../shared/blocklist.js';
 import { isOptedOut } from '../../../shared/privacy-opt-out.js';
@@ -257,6 +258,12 @@ const handler = async (
         return await syncToGitHub(normalizedParams, content);
 
       case 'create-post': {
+        // Channel privacy: a private conversation doesn't post outside its own group at the
+        // model's say-so; EJ's own untainted request does (engine/privacy.ts).
+        const crossPost = crossPostRefusalForTurn(context, String(forumId ?? ''));
+        if (crossPost) {
+          return JSON.stringify({ success: false, error: crossPost });
+        }
         // guildId here is the conversation's (or EJ's DM pick); the Room 302 rule is in the gateway.
         const resp = await gateway.createForumPost(guildId ?? null, {
           forumId: String(forumId ?? ''),

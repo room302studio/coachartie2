@@ -50,7 +50,7 @@ describe('approvals:approve outcome', () => {
     const id = park();
     await expect(
       approvals.approvalsCapability.handler({ action: 'approve', id }, undefined, { userId: testUserId(owner) })
-    ).rejects.toThrow('smtp down');
+    ).rejects.toThrow('failed to run'); // no channel = not EJ's DM, so the error text stays out (channel privacy)
     expect(pendingActions.getPendingAction(id)?.status).toBe('failed');
   });
 

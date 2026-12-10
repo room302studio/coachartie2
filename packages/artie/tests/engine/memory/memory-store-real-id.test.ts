@@ -50,7 +50,7 @@ describe('storeMemory id', () => {
       timestamp: new Date().toISOString(),
       importance: 5,
       metadata: '{}',
-    });
+    }, null);
     expect(id).toBeGreaterThan(0);
     expect(await store.memoryStore.getMemory(id)).not.toBeNull();
   });

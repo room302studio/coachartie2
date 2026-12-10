@@ -9,6 +9,7 @@ import { drizzle, BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import Database from 'better-sqlite3';
 import * as schema from './schema.js';
 import { getDatabasePath } from '../paths.js';
+import { ORIGIN_COLUMNS } from '../channel-privacy.js';
 
 // Re-export schema for convenience
 export * from './schema.js';
@@ -53,8 +54,39 @@ export function getDb(dbPath?: string): BetterSQLite3Database<typeof schema> {
   // locked" source. FULL was overkill for a chat bot's message/analytics writes.
   rawDb.pragma('synchronous = NORMAL');
 
+  // Channel-privacy origin columns, on the tables that already exist (prod). Additive and
+  // nullable; existing rows keep NULL. A failure here must not stop the bot from opening its
+  // database: the per-call check in origin-columns.ts tries again before the first query.
+  for (const table of LABELED_TABLES) {
+    try {
+      addOriginColumns(rawDb, table);
+    } catch (error) {
+      console.warn(`Failed to add origin columns to ${table}: ${error}`);
+    }
+  }
+
   db = drizzle(rawDb, { schema });
   return db;
+}
+
+/** Tables whose rows carry a channel-privacy origin (shared/channel-privacy.ts). */
+export const LABELED_TABLES = ['memories', 'messages', 'artie_promises'] as const;
+
+/**
+ * Add the three origin columns to `table` where missing. Returns false when the table does
+ * not exist yet. Never rewrites a row: ADD COLUMN with no default leaves every existing row NULL.
+ */
+export function addOriginColumns(raw: Database.Database, table: (typeof LABELED_TABLES)[number]): boolean {
+  const columns = raw.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (columns.length === 0) {
+    return false;
+  }
+  for (const column of ORIGIN_COLUMNS) {
+    if (!columns.some((c) => c.name === column)) {
+      raw.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    }
+  }
+  return true;
 }
 
 /**
@@ -131,6 +163,10 @@ export function initializeDb(dbPath?: string): BetterSQLite3Database<typeof sche
   `);
   raw.exec(`CREATE INDEX IF NOT EXISTS idx_messages_user_id ON messages(user_id)`);
   raw.exec(`CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at)`);
+  // A database created just now has no origin columns yet (getDb only adds them to tables
+  // that already existed when it opened).
+  addOriginColumns(raw, 'memories');
+  addOriginColumns(raw, 'messages');
 
   // Prompts table
   raw.exec(`

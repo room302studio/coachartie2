@@ -11,10 +11,11 @@
  * other gated tool (email, stripe, http, reddit) shows just tool:action and the id: an email
  * draft or a payment amount doesn't belong in a shared channel.
  */
-import { sendChannelMessage } from '../../gateway/api.js';
+import { sendChannelMessage, sendDm } from '../../gateway/api.js';
 import { GITHUB_FEED_CHANNEL_ID } from '../../shared/config/channels.js';
 import { logger } from '../../shared/logger.js';
-import { isOwner } from '../../shared/config/owner.js';
+import { isOwner, OWNER_USER_ID } from '../../shared/config/owner.js';
+import { mayCarry } from '../privacy.js';
 import { getPendingAction } from '../../shared/pending-actions.js';
 import { approvalCard, approvalCardDescribes } from '../../shared/approval-buttons.js';
 
@@ -142,12 +143,46 @@ export function formatApprovalPing(input: { id: number; tool: string; action: st
   return `${line}. @mention Artie with "approve ${input.id}" or "deny ${input.id}".`;
 }
 
+interface ApprovalPingInput {
+  id: number;
+  tool: string;
+  action: string;
+  params: unknown;
+  /** The conversation the gated call came from (the trusted context). */
+  context?: { userId?: string; guildId?: string; channelId?: string } | null;
+}
+
+/**
+ * What goes where. Channel privacy: the detail (a repo, an issue number, labels) describes a
+ * call that may have been asked in a private channel or a DM, and the feed channel is public.
+ * It goes in the feed only when the asking conversation may be carried there (asked in
+ * public); otherwise the feed says only that an approval is waiting and EJ gets the detail
+ * in his DM. An ask from a place nobody can name counts as private.
+ */
+export function approvalPingPlan(input: ApprovalPingInput): { feed: string; dm?: string } {
+  const full = formatApprovalPing(input);
+  if (mayCarry(input.context, { channelId: GITHUB_FEED_CHANNEL_ID })) {
+    return { feed: full };
+  }
+  return {
+    feed: `Approval needed #${input.id}. The details are in EJ's DMs. @mention Artie with "approve ${input.id}" or "deny ${input.id}".`,
+    dm: full,
+  };
+}
+
 /** Post the ping. Never throws. */
-export function pingApprovalNeeded(input: { id: number; tool: string; action: string; params: unknown }): void {
+export function pingApprovalNeeded(input: ApprovalPingInput): void {
   if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
     return;
   }
-  sendChannelMessage(GITHUB_FEED_CHANNEL_ID, { content: formatApprovalPing(input) })
+  let plan: { feed: string; dm?: string };
+  try {
+    plan = approvalPingPlan(input);
+  } catch (error: unknown) {
+    logger.warn(`Approval ping #${input.id} could not be planned: ${String(error)}`);
+    return;
+  }
+  sendChannelMessage(GITHUB_FEED_CHANNEL_ID, { content: plan.feed })
     .then((result) => {
       if (result && typeof result === 'object' && 'success' in result && result.success === false) {
         logger.warn(`Approval ping #${input.id} not delivered`);
@@ -156,4 +191,9 @@ export function pingApprovalNeeded(input: { id: number; tool: string; action: st
     .catch((error: unknown) => {
       logger.warn(`Approval ping #${input.id} failed: ${String(error)}`);
     });
+  if (plan.dm) {
+    sendDm({ userId: OWNER_USER_ID, message: plan.dm, source: 'coach-artie', kind: 'approval' }).catch((error: unknown) => {
+      logger.warn(`Approval detail DM #${input.id} failed: ${String(error)}`);
+    });
+  }
 }

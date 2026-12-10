@@ -13,6 +13,7 @@ import type { IncomingMessage } from '../../../shared/queue/types.js';
 import type { MemoryEntourageInterface } from '../../memory/types.js';
 import type { ContextSource } from './types.js';
 import { DEBUG } from './types.js';
+import { destinationOfTurn, publicSideMark, seesUnplacedStores, visibleWhere } from '../../privacy.js';
 
 /** Heads the recalled notes: when a note disagrees with the live prompt, the prompt wins. */
 const MEMORY_PRECEDENCE_LINE =
@@ -40,14 +41,26 @@ export async function addYardCallback(
 
     const { getSyncDb } = await import('../../../shared/db/client.js');
     const db = getSyncDb();
+    // Channel privacy: the pick is made among moments that may be shown where this reply
+    // lands. It was any importance>=7 row of the guild, profiles and private-channel notes
+    // included, handed over as "a real thing that happened in this server".
+    const dest = destinationOfTurn(message);
+    const seen = visibleWhere(dest, 'memories');
     // A notable moment from a while back — not the last few days (those are still fresh in
     // the transcript). High-importance, guild-scoped, older than 5 days, picked at random.
-    const row = db.get<{ content: string; created_at: string }>(
-      `SELECT content, created_at FROM memories
+    const row = db.get<{
+      content: string;
+      created_at: string;
+      origin_privacy: string | null;
+      origin_guild_id: string | null;
+      origin_channel_id: string | null;
+    }>(
+      `SELECT content, created_at, origin_privacy, origin_guild_id, origin_channel_id FROM memories
        WHERE guild_id = ? AND importance >= 7
          AND created_at < datetime('now', '-5 days')
+         AND ${seen.sql}
        ORDER BY RANDOM() LIMIT 1`,
-      [guildId]
+      [guildId, ...seen.params]
     );
     if (!row?.content) return;
 
@@ -63,7 +76,7 @@ export async function addYardCallback(
     const when = row.created_at?.slice(0, 10) || 'a while back';
 
     const content =
-      `📅 CALLBACK (optional): a real thing that happened in this server on ${when} — "${body}". ` +
+      `📅 CALLBACK (optional): a real thing that happened in this server on ${when} — "${publicSideMark(row, dest)}${body}". ` +
       `If it fits the moment, drop it as a "remember when..." callback; if it doesn't fit, ignore ` +
       `it completely. Never force a history lesson or read it out cold.`;
 
@@ -95,12 +108,18 @@ export async function addLearnedRules(
     // Import the reflection consolidator
     const { learnedRulesReader } = await import('../../memory/learned-rules.js');
 
-    // Get system-wide rules (always apply)
+    // System-wide rules load everywhere: they are static behavior guidance with no private
+    // content (EJ checked the rows, 2026-12-10; nothing writes new ones). Guild-scope rules,
+    // below, stay gated.
     const systemRules = await learnedRulesReader.getActiveRules('system');
+    const seesRules = seesUnplacedStores(destinationOfTurn(message));
 
-    // Get guild-specific rules if in a guild context
+    // Get guild-specific rules if in a guild context. They were distilled from feedback in
+    // every channel of the guild and carry no origin, so they count as private: a public
+    // channel of a guild that enforces channel privacy goes without them.
     let guildRules: any[] = [];
-    if (guildId) {
+    // Between private groups they belong to the unplaced group (staff, in Room 302).
+    if (guildId && seesRules) {
       guildRules = await learnedRulesReader.getActiveRules('guild', guildId);
     }
 
@@ -203,6 +222,7 @@ export async function addRelevantMemories(
         minimal: false,
         guildId: message.context?.guildId, // Include guild-scoped memories when in a guild
         participants: participantTokens, // Person-aware recall: rank up who's here
+        dest: destinationOfTurn(message), // Channel privacy: where this reply lands
       }
     );
     const searchTime = Date.now() - startTime;

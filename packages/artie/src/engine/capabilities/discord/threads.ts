@@ -11,6 +11,7 @@ import { RegisteredCapability, CapabilityContext } from '../registry.js';
 import { logger } from '../../../shared/logger.js';
 import * as gateway from '../../../gateway/api.js';
 import { optionalString } from '../args.js';
+import { crossPostRefusalForTurn } from '../../privacy.js';
 
 async function threadsHandler(params: Record<string, unknown>, context?: CapabilityContext): Promise<string> {
   const action = String(params.action || '');
@@ -33,6 +34,12 @@ async function threadsHandler(params: Record<string, unknown>, context?: Capabil
       return JSON.stringify(resp.body);
     }
     if (action === 'create_thread') {
+      // Channel privacy: a private conversation doesn't start a thread (with a first message)
+      // outside its own group at the model's say-so; EJ's own untainted request does.
+      const crossPost = crossPostRefusalForTurn(context, optionalString(params.channelId));
+      if (crossPost) {
+        return JSON.stringify({ success: false, error: crossPost });
+      }
       const resp = await gateway.createThread(guildId, context?.channelId, {
         channelId: optionalString(params.channelId),
         name: String(params.threadName || params.name || ''),

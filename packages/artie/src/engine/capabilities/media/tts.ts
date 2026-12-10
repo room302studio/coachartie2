@@ -9,6 +9,7 @@ import {
 import { openRouterService } from '../../4-generate/openrouter.js';
 import * as gateway from '../../../gateway/api.js';
 import { parseModelJson } from '../../../shared/model-json.js';
+import { destinationFor, visibleWhere } from '../../privacy.js';
 
 /**
  * A model sometimes puts a whole JSON object in `text`/`lyrics` instead of the words. Pull the
@@ -150,11 +151,24 @@ function loadTtsCapabilityDescription(): string {
 }
 
 /**
+ * Where a voice note is posted (and, for a vibe report, whose chatter it is built from): the
+ * turn's own channel. A channelId in the model's params used to win over it, so a turn in a
+ * private channel could speak into a public one, and a bulletin could be built from any
+ * channel the model named. Params are only a fallback for a caller with no channel (a job).
+ */
+export function voiceNoteChannel(
+  params: { channelId?: unknown; channel_id?: unknown } | null | undefined,
+  context: { channelId?: string | null } | null | undefined
+): string {
+  return String(context?.channelId || params?.channelId || params?.channel_id || '');
+}
+
+/**
  * Assemble the raw material for a vibe bulletin: recent channel chatter,
  * guild-wide observational memories, and quick activity stats — straight from
  * the local DB, no Discord API round-trips.
  */
-function gatherVibeData(channelId: string, guildId?: string | null) {
+export function gatherVibeData(channelId: string, guildId: string | null | undefined, userId: string) {
   const db = getSyncDb();
   const recent = db.all<{ value: string; created_at: string }>(
     `SELECT value, created_at FROM messages
@@ -164,10 +178,13 @@ function gatherVibeData(channelId: string, guildId?: string | null) {
   );
   let guildMemories: { content: string }[];
   if (guildId) {
+    // Channel privacy: the bulletin is posted in `channelId`, so only notes that may be shown
+    // there go into it (a public channel's bulletin is built from public notes only).
+    const seen = visibleWhere(destinationFor({ guildId, channelId, userId }), 'memories');
     guildMemories = db.all<{ content: string }>(
       `SELECT content FROM memories
-       WHERE guild_id = ? ORDER BY created_at DESC LIMIT 8`,
-      [guildId]
+       WHERE guild_id = ? AND ${seen.sql} ORDER BY created_at DESC LIMIT 8`,
+      [guildId, ...seen.params]
     );
   } else {
     guildMemories = [];
@@ -200,7 +217,7 @@ async function composeBulletin(
   angle: string | undefined,
   userId: string
 ): Promise<string> {
-  const { channelChatter, guildNotes, stats } = gatherVibeData(channelId, guildId);
+  const { channelChatter, guildNotes, stats } = gatherVibeData(channelId, guildId, userId);
 
   let statsLine: string;
   if (stats) {
@@ -273,8 +290,7 @@ export const ttsCapability: RegisteredCapability = {
     // into params for a whitelist of capabilities that never included tts — the real
     // channel lives on the context arg this handler used to ignore. That gap is why
     // Artie wrote a whole song, generated the audio twice, and had nowhere to post it.
-    const channelId =
-      params.channelId || params.channel_id || context?.channelId || params.context?.channelId;
+    const channelId = voiceNoteChannel(params, context);
     if (!channelId) {
       return 'No channel to post the voice note in — pass channelId.';
     }
@@ -480,7 +496,8 @@ export const ttsCapability: RegisteredCapability = {
           channelId,
           params.guildId || params.guild_id || context?.guildId || params.context?.guildId,
           params.angle,
-          params.userId || context?.userId || 'vibe-report'
+          // The trusted asker first: it decides what a DM bulletin may draw on.
+          context?.userId || params.userId || 'vibe-report'
         );
       } catch (error: any) {
         logger.error('Vibe bulletin composition failed:', error);

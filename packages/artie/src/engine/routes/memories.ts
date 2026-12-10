@@ -3,6 +3,7 @@ import { getDb, desc } from '../../shared/db/client.js';
 import { memories } from '../../shared/db/schema.js';
 import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
+import { SEES_EVERYTHING } from '../privacy.js';
 
 const router: express.Router = express.Router();
 
@@ -12,13 +13,17 @@ router.get('/', async (req, res) => {
     const { userId, limit = 100, search } = req.query;
 
     if (search) {
-      // Use memory capability directly via registry
-      const { capabilityRegistry } = await import('../capabilities/registry.js');
-      const result = await capabilityRegistry.execute('memory', 'search', {
-        query: search as string,
-        userId: userId as string,
-        limit: parseInt(limit as string),
-      });
+      // The same search the memory capability's recall runs, called directly: this is EJ's
+      // dashboard, not a Discord reply, so it is not narrowed by channel privacy (a
+      // context-less call through the registry reads as an unknown, public destination).
+      const { MemoryService } = await import('../capabilities/core/memory.js');
+      const result = await MemoryService.getInstance().recall(
+        String(userId || 'unknown-user'),
+        search as string,
+        Math.max(1, Math.min(20, parseInt(limit as string) || 5)),
+        undefined,
+        SEES_EVERYTHING
+      );
 
       let resultCount: number;
       if (Array.isArray(result)) {
@@ -39,7 +44,9 @@ router.get('/', async (req, res) => {
       if (userId) {
         memoriesList = await memoryService.getRecentMemories(
           userId as string,
-          parseInt(limit as string)
+          parseInt(limit as string),
+          undefined,
+          SEES_EVERYTHING
         );
       } else {
         // Get all recent memories across all users using Drizzle

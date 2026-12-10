@@ -18,6 +18,7 @@ import {
 import { metricsRegistry } from '../../health/metrics.js';
 import { registryToTools } from '../../5-tool-loop/tool-schema.js';
 import { loadRulesReport } from './rules-format.js';
+import { destinationFor } from '../../privacy.js';
 
 /**
  * Self-Stats capability - Artie can check his own health and metrics
@@ -483,7 +484,9 @@ Use this when you want to reflect on your performance, check if something's wron
     logger.info(`📊 Self-stats: ${action}`);
 
     if (action === 'banlist') return banlistReport();
-    if (action === 'rules') return loadRulesReport(context?.userId ?? 'unknown-user', context?.guildId);
+    if (action === 'rules') {
+      return loadRulesReport(context?.userId ?? 'unknown-user', context?.guildId, destinationFor(context));
+    }
 
     // DB-backed actions don't need the metrics registry — handle them first.
     if (action === 'errors' || action === 'tools') {

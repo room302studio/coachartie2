@@ -18,6 +18,7 @@ import { stripCapabilityTags } from '../../memory/recall.js';
 import { collapseWhitespace } from '../../../shared/text.js';
 import { logger } from '../../../shared/logger.js';
 import { PROMISE_WINDOW_DAYS, waitNote } from '../../../shared/db/promise-store.js';
+import { visibleWhere, type Destination } from '../../privacy.js';
 
 interface LastTimeFacts {
   /** ISO timestamp of the previous exchange — never the message being answered right now. */
@@ -125,9 +126,14 @@ export function lastTimeLine(facts: LastTimeFacts, now: Date = new Date()): stri
  */
 function lastExchangeRow(
   userId: string,
-  scope: { guildId?: string; channelId?: string }
+  scope: { guildId?: string; channelId?: string },
+  dest: Destination
 ): { value: string; created_at: string } | null {
   const db = getSyncDb();
+  // In a guild this looks across every channel, so it is narrowed to what may be shown where
+  // the reply lands: in a public channel, the last exchange that happened in public. Both the
+  // topic and the "3d ago" come from that row, so a private chat leaves no trace here.
+  const seen = visibleWhere(dest, 'messages', 'm.');
   let scopeColumn: string | null = null;
   if (scope.guildId) {
     scopeColumn = 'guild_id';
@@ -141,6 +147,7 @@ function lastExchangeRow(
     `SELECT m.value AS value, strftime('%Y-%m-%dT%H:%M:%SZ', m.created_at) AS created_at
      FROM messages m
      WHERE m.user_id = ? AND m.${scopeColumn} = ? AND coalesce(m.role, '') != 'assistant'
+       AND ${seen.sql}
        AND EXISTS (
          SELECT 1 FROM messages a
           WHERE a.channel_id = m.channel_id AND a.role = 'assistant'
@@ -150,7 +157,7 @@ function lastExchangeRow(
                                AND u.id > m.id AND u.id < a.id)
        )
      ORDER BY m.id DESC LIMIT 1`,
-    [userId, scopeValue]
+    [userId, scopeValue, ...seen.params]
   );
   return row || null;
 }
@@ -160,9 +167,10 @@ function lastExchangeRow(
  * guild-free row may have been saved in a DM (or be a "me" fact told privately), and this line
  * is quoted into a reply that may be public (Artie, 2026-11-23).
  */
-function highImportanceMemoryTopic(userId: string, guildId?: string): string | null {
+function highImportanceMemoryTopic(userId: string, guildId: string | undefined, dest: Destination): string | null {
   try {
     const db = getSyncDb();
+    const seen = visibleWhere(dest, 'memories');
     let guildFilter = '';
     let params: unknown[];
     if (guildId) {
@@ -173,9 +181,9 @@ function highImportanceMemoryTopic(userId: string, guildId?: string): string | n
     }
     const row = db.get<{ content: string }>(
       `SELECT content FROM memories
-       WHERE user_id = ? ${guildFilter} AND importance >= 7
+       WHERE user_id = ? ${guildFilter} AND importance >= 7 AND ${seen.sql}
        ORDER BY timestamp DESC LIMIT 1`,
-      params
+      [...params, ...seen.params]
     );
     if (!row || mentionsOptedOutUser(row.content)) return null;
     return snippet(row.content);
@@ -186,14 +194,15 @@ function highImportanceMemoryTopic(userId: string, guildId?: string): string | n
 }
 
 /** The most recent memory tagged 'user-profile' for this person, if one has been built. */
-function userProfileSummary(userId: string): string | null {
+function userProfileSummary(userId: string, dest: Destination): string | null {
   try {
     const db = getSyncDb();
+    const seen = visibleWhere(dest, 'memories');
     const row = db.get<{ content: string }>(
       `SELECT content FROM memories
-       WHERE user_id = ? AND tags LIKE '%user-profile%'
+       WHERE user_id = ? AND tags LIKE '%user-profile%' AND ${seen.sql}
        ORDER BY timestamp DESC LIMIT 1`,
-      [userId]
+      [userId, ...seen.params]
     );
     if (!row || mentionsOptedOutUser(row.content)) return null;
     return snippet(row.content);
@@ -240,11 +249,12 @@ function openLoopFor(userId: string): string | null {
  */
 export function getLastTimeFacts(
   userId: string,
-  scope: { guildId?: string; channelId?: string }
+  scope: { guildId?: string; channelId?: string },
+  dest: Destination
 ): LastTimeFacts | null {
   if (!userId || isBlockedUser(userId)) return null;
 
-  const prior = lastExchangeRow(userId, scope);
+  const prior = lastExchangeRow(userId, scope, dest);
   if (!prior) return null;
 
   // Cheapest signal first: the user's own last message, if it's descriptive enough and
@@ -262,11 +272,11 @@ export function getLastTimeFacts(
   if (topic.length < 10) {
     let profileSummary: string | null = null;
     if (!inGuild) {
-      profileSummary = userProfileSummary(userId);
+      profileSummary = userProfileSummary(userId, dest);
     }
 
     topic =
-      highImportanceMemoryTopic(userId, scope.guildId) ||
+      highImportanceMemoryTopic(userId, scope.guildId, dest) ||
       profileSummary ||
       '';
   }

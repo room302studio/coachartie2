@@ -3,6 +3,7 @@ import { formatInTimeZone } from 'date-fns-tz';
 import { schedulerService } from '../../jobs/scheduler.js';
 import { RegisteredCapability } from '../registry.js';
 import { isOwner } from '../../../shared/config/owner.js';
+import { destinationFor, seesUnplacedStores } from '../../privacy.js';
 import {
   MAX_MESSAGE_CHARS,
   cancelRecurringReminder,
@@ -236,6 +237,12 @@ export const schedulerCapability: RegisteredCapability = {
             return `❌ I don't see a reminder R${recurringId} of yours.`;
           }
           cancelRecurringReminder(recurringId);
+          // Channel privacy: the reminder's text may have been written in a private channel
+          // or a DM and the row carries no origin, so it is echoed only where the list may
+          // be read (the same rule as scheduler:list, capabilities/registry.ts).
+          if (!seesUnplacedStores(destinationFor(context))) {
+            return `✅ Repeating reminder R${recurringId} cancelled`;
+          }
           return `✅ Repeating reminder R${recurringId} cancelled ("${row.message}")`;
         }
 

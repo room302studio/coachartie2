@@ -116,7 +116,8 @@ export function shouldAutoStart(input: {
 const startedWindows = new Set<string>();
 let starting = false;
 
-async function check(client: Client, cfg: AutoScribeConfig): Promise<void> {
+/** One pass: start the scribe if a watched channel has a meeting. Exported for its test. */
+export async function check(client: Client, cfg: AutoScribeConfig): Promise<void> {
   if (starting) return;
   const window = activeWindow(cfg.windows, Date.now());
   if (!window) return;
@@ -160,6 +161,16 @@ async function check(client: Client, cfg: AutoScribeConfig): Promise<void> {
       startedBy: OWNER_USER_ID, // standing ask from EJ; spend is ledgered against him like /scribe
       summaryOnly: false,
     });
+    if (!result.ok && result.refusedByPrivacy) {
+      // Channel privacy says the notes may not land in the configured channel. Nothing
+      // changes between checks, so say it once and stop asking for this meeting (it used to
+      // retry every minute); a restart or the next window tries again.
+      startedWindows.add(key);
+      logger.warn(
+        `🎙️ Auto-scribe will NOT run in #${channel.name}: its notes may not be posted to ${textChannelId} (${result.reason}) Fix SCRIBE_AUTO_TEXT_CHANNEL_ID or the channel's group.`
+      );
+      return;
+    }
     if (!result.ok) {
       // Not marked started: the next check retries (e.g. brownout eased, join hiccup).
       logger.warn(`🎙️ Auto-scribe could not start in #${channel.name}: ${result.reason}`);

@@ -59,6 +59,33 @@ describe('resolveJobType', () => {
   });
 });
 
+describe('channel privacy: a reminder runs as the DM it is delivered to', () => {
+  it("the replayed turn carries the person's real DM channel; none when it can't be found", async () => {
+    const { registerGatewayClient } = await import('../../../src/gateway/api.js');
+    const { s, incoming } = serviceWithFakes();
+    registerGatewayClient({
+      users: { fetch: async (id: string) => ({ dmChannel: { id: `dm-of-${id}` } }) },
+      channels: { cache: new Map() },
+      guilds: { cache: new Map() },
+    } as never);
+    try {
+      await s.executeScheduledJob({
+        name: 'reminder-1',
+        data: { type: 'user-reminder', message: 'stretch', userId: 'u-1', reminderType: 'one-time' },
+      });
+    } finally {
+      registerGatewayClient(null);
+    }
+    expect((incoming.added[0].data as any).context.channelId).toBe('dm-of-u-1');
+    // Gateway down: no channel, so the turn stays fail-closed.
+    await s.executeScheduledJob({
+      name: 'reminder-2',
+      data: { type: 'user-reminder', message: 'stretch', userId: 'u-1', reminderType: 'one-time' },
+    });
+    expect((incoming.added[1].data as any).context.channelId).toBeUndefined();
+  });
+});
+
 describe('executeScheduledJob', () => {
   it('a reminder-<ts> job DMs the person who set it', async () => {
     const { s, discord } = serviceWithFakes();

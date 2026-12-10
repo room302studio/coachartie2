@@ -55,6 +55,12 @@ describe('registry refuses owner-only calls from anyone else', () => {
     ['hermes', 'execute', { task: 'df -h' }],
     ['hermes', 'run', { task: 'df -h' }], // an old synonym gets the tool's strictest gates
     ['mention_proxy', 'create', { target_user_id: OWNER_USER_ID, response_mode: 'direct' }],
+    // EJ's review, 2026-12-10: the briefing is his feeds, health numbers and task board.
+    ['morning-briefing', 'now', {}],
+    ['morning-briefing', 'show', {}],
+    ['morning-briefing', 'status', {}],
+    ['morning-briefing', 'setup', { time: '8am' }],
+    ['morning-briefing', 'made-up-action', {}],
   ];
 
   for (const [tool, action, params] of cases) {

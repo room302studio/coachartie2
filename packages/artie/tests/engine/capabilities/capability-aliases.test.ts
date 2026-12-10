@@ -214,13 +214,15 @@ describe('execution through an alias', () => {
     // Boolean assert on purpose: before wave 7, shell's tmux/pwd helper put
     // `-e GITHUB_TOKEN=<value>` in its command string, so a failing toContain must never
     // print the captured commands. (It passes the name only now, via execFile.)
-    const commands = execMock.mock.calls.map((c) => c[0]);
+    // 2026-12-10: the command itself is an argv too now (no host shell at all).
+    const commands = execFileMock.mock.calls.map((c) => `${c[0]} ${(c[1] as string[]).join(' ')}`);
     expect(
       commands.includes(
-        'docker exec -w /workspace -e GITHUB_TOKEN -e OPENAI_API_KEY coachartie-sandbox /bin/bash -c "echo hi"'
+        'docker exec -w /workspace -e GITHUB_TOKEN -e OPENAI_API_KEY coachartie-sandbox /bin/bash -c echo hi'
       ),
       'sandbox:exec docker command unchanged'
     ).toBe(true);
+    expect(execMock).not.toHaveBeenCalled();
   });
 
   it('git:status runs sandbox:git_status in the same container', async () => {
@@ -228,9 +230,9 @@ describe('execution through an alias', () => {
       userId: testUserId(OWNER_USER_ID),
     });
     expect(out).toContain('Branch: mocked-output');
-    const commands = execMock.mock.calls.map((c) => c[0]);
+    const commands = execFileMock.mock.calls.map((c) => `${c[0]} ${(c[1] as string[]).join(' ')}`);
     expect(
-      commands.includes('docker exec -w /workspace coachartie-sandbox /bin/bash -c "git status"'),
+      commands.includes('docker exec -w /workspace coachartie-sandbox /bin/bash -c git status'),
       'sandbox:git_status docker command unchanged'
     ).toBe(true);
   });

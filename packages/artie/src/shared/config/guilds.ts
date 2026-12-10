@@ -95,6 +95,34 @@ export interface GuildConfig {
    * wins over the guild's issueRepo. Names, not ids: these are the channels people call by name.
    */
   channelIssueRepos?: Record<string, string>;
+  /**
+   * Channel privacy (shared/channel-privacy.ts). `mode`:
+   * - 'enforce': a channel is public only in a 🌐 sidebar group that @everyone can view; a
+   *   public channel's replies see only what was learned in public, and rows stored before
+   *   labels existed count as private.
+   * - 'label-only' (the default when unset): new writes are labeled, nothing changes for
+   *   unlabeled rows, and only rows labeled private in an enforcing guild are kept out.
+   * `channelLabels` overrides the label of single channels, keyed by channel id (a thread
+   * follows its parent's entry). Use it for a channel whose group can't carry the marker.
+   */
+  privacy?: {
+    mode: 'enforce' | 'label-only';
+    channelLabels?: Record<string, 'public' | 'private'>;
+    /**
+     * The walled private groups: group name -> the IDs of the sidebar categories in it. A
+     * private channel sees only its own group's content (plus public). A private category
+     * not listed here is its own group; so is an ungrouped private channel. (Whether a
+     * channel is public is still decided by the 🌐 marker in its category's name plus what
+     * @everyone can view.)
+     */
+    groups?: Record<string, string[]>;
+    /**
+     * The group that holds what can't be placed in one: rows stored before labels existed
+     * with no usable channel, and the stores with no origin at all (the guild scratchpad,
+     * goals, tasks, profiles). Unset = EJ's DM only. Change this one line to loosen it.
+     */
+    unplacedGroup?: string;
+  };
 }
 
 export const SB_REPO = 'Subway-Builder/metro-maker4';
@@ -109,6 +137,28 @@ export const GUILD_CONFIGS: Record<string, GuildConfig> = {
     type: 'working',
     name: 'Room 302 Studio',
     scratchpadPath: 'reference-docs/guild-notes/room302studio.md',
+    // EJ, 2026-12-10: the studio has public channels (#general, #show-and-tell, #🤖robot) next
+    // to private ones. What Artie learns in a 🔒 group never reaches a reply in a 🌐 group.
+    // EJ, same day: "separate the staff and subway builder groups too". Grouped by sidebar
+    // category, not by who can view (#studio-private sits in the staff category and the
+    // whole Subway Builder team can see it: it is still staff).
+    privacy: {
+      mode: 'enforce',
+      // By category ID, not name (EJ, 2026-12-10): renaming a category must not move its
+      // channels out of their group. A configured ID the guild doesn't have is logged at
+      // startup (gateway/channel-label.ts missingGroupCategories).
+      groups: {
+        staff: [
+          '1148305995735511050', // 🔒 Studio · staff
+          '1528500949126086732', // 🔒 Archive · staff
+        ],
+        'subway-builder': [
+          '1475894270551392299', // 🔒 Subway Builder · team
+          '1565388235742519396', // 🔒 Subway Builder 2 · team
+        ],
+      },
+      unplacedGroup: 'staff',
+    },
     // Observe ALL channels for memory formation (empty array = all channels)
     observationChannels: [],
     // Mention-only: Artie responds when @mentioned or DMed, not to un-addressed questions.

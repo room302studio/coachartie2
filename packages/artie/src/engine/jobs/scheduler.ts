@@ -1,6 +1,7 @@
 import { Queue, Worker } from 'bullmq';
 import { logger } from '../../shared/logger.js';
 import { mintTrusted } from '../../shared/trusted-ids.js';
+import { ownDmPlace } from '../privacy.js';
 import { createRedisConnection, createWorker, testRedisConnection } from '../../shared/queue/redis.js';
 import { getSyncDb } from '../../shared/db/client.js';
 import { withTimeout } from '../../shared/async.js';
@@ -578,6 +579,9 @@ export class SchedulerService {
           reminderTriggered: true,
           originalReminderType: reminderType,
           meetingId,
+          // Channel privacy: the reminder goes to this person's DM, so the replay is judged
+          // as that DM (engine/privacy.ts ownDmPlace). Absent when the DM can't be found.
+          channelId: (await ownDmPlace(userId)).channelId,
         },
       };
 
@@ -771,7 +775,8 @@ export class SchedulerService {
       const briefing = await morningBriefingCapability.handler(
         { action: 'now' },
         undefined,
-        mintTrusted({ userId }, 'engine-job')
+        // Delivered to this person's DM below, so it runs as that DM (channel privacy).
+        mintTrusted(await ownDmPlace(userId as string), 'engine-job')
       );
 
       // Deliver via the gateway's DM handler (a direct call avoids the BullMQ consumer race).
@@ -818,7 +823,8 @@ export class SchedulerService {
           limit: (limit as number) || 5,
         },
         undefined,
-        mintTrusted({ userId }, 'engine-job')
+        // Delivered to this person's DM below, so it runs as that DM (channel privacy).
+        mintTrusted(await ownDmPlace(userId as string), 'engine-job')
       );
 
       // Queue for Discord delivery
