@@ -9,6 +9,7 @@ import {
 import * as gateway from '../../../gateway/api.js';
 import { getErrorMessage } from '../../../shared/errors.js';
 import { isOwner } from '../../../shared/config/owner.js';
+import { crossPostRefusalForTurn } from '../../privacy.js';
 import { scrubBlockedUserMentions } from '../../../shared/blocklist.js';
 import { componentRowsFor } from './ui.js';
 import { stringOrUndefined } from '../args.js';
@@ -111,6 +112,12 @@ export const discordSendMessageCapability: RegisteredCapability = {
         let guildId: TrustedGuildId | undefined = context?.guildId;
         if (!guildId && isOwner(String(context?.userId ?? ''))) {
           guildId = mintTrustedGuild(params.guildId, 'owner-dm-choice');
+        }
+        // Channel privacy: a private conversation doesn't post outside its own group at the
+        // model's say-so; EJ's own untainted request does (engine/privacy.ts).
+        const crossPost = crossPostRefusalForTurn(context, stringOrUndefined(params.channelId));
+        if (crossPost) {
+          return JSON.stringify({ success: false, error: crossPost, code: 'CHANNEL_PRIVACY' });
         }
         // Buttons/dropdown, numbered under this turn so clicks come back as turns (ui.ts).
         const turnId = String(context?.messageId || `send-${Date.now()}`);

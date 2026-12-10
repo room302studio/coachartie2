@@ -28,6 +28,7 @@ const WAS_PUBLIC = 'pub2';
 
 const gatewayMock = vi.hoisted(() => {
   const state = { demoted: [] as string[] };
+  const sent: string[] = [];
   const guild = '932719842522443928';
   const label = (channelId: string, privacy: 'public' | 'private', group: string | null = null) => ({
     dm: false as const,
@@ -41,7 +42,7 @@ const gatewayMock = vi.hoisted(() => {
     state,
     // priv1 is a staff channel, sb1 a Subway Builder team channel (the two walled groups).
     channelPrivacy: (channelId: string) => {
-      if (channelId === 'priv1' || state.demoted.includes(channelId)) return label(channelId, 'private', 'staff');
+      if (channelId === 'priv1' || channelId === 'priv2' || state.demoted.includes(channelId)) return label(channelId, 'private', 'staff');
       if (channelId === 'sb1') return label(channelId, 'private', 'subway-builder');
       if (channelId === 'pub1' || channelId === 'pub2') return label(channelId, 'public');
       if (channelId.startsWith('dm-')) return { dm: true as const, channelId };
@@ -49,10 +50,29 @@ const gatewayMock = vi.hoisted(() => {
     },
     privateChannelsNow: (): Array<[string, string]> => [
       ['priv1', 'staff'],
+      ['priv2', 'staff'],
       ['sb1', 'subway-builder'],
       ...state.demoted.map((id): [string, string] => [id, 'staff']),
     ],
     botUserId: () => 'artie-bot',
+    // Posting: every channel named here exists in the guild and may be posted to.
+    sent,
+    mayPostElsewhere: async () => true,
+    guildChannelEntries: () => ['pub1', 'pub2', 'priv1', 'priv2', 'sb1', 'mystery'].map((id) => ({ id, name: id })),
+    isOk: (r: { status: number }) => r.status < 400,
+    sendChannelMessage: async (channelId: string) => {
+      sent.push(`message:${channelId}`);
+      return { status: 200, body: { success: true } };
+    },
+    createThread: async (_g: unknown, _from: unknown, body: { channelId?: string }) => {
+      sent.push(`thread:${body.channelId}`);
+      return { status: 200, body: { success: true } };
+    },
+    audienceReadable: async () => ({ allowed: new Set<string>(), ok: true }),
+    createForumPost: async (_g: unknown, body: { forumId?: string }) => {
+      sent.push(`forum:${body.forumId}`);
+      return { status: 200, body: { success: true } };
+    },
   };
 });
 vi.mock('../../../src/gateway/api.js', () => gatewayMock);
@@ -523,6 +543,116 @@ describe('leak path: learned guild rules', () => {
     const inTeam: any[] = [];
     await addLearnedRules(message(BOB, TEAM), inTeam);
     expect(JSON.stringify(inTeam)).not.toContain('gecko');
+  });
+});
+
+describe('leak path: posting where the model says (send_message, threads, forum posts)', () => {
+  const send = async (context: unknown, channelId: string) => {
+    const { discordSendMessageCapability } = await import('../../../src/engine/capabilities/discord/send-message.js');
+    return String(
+      await discordSendMessageCapability.handler({ action: 'send_message', channelId, message: 'the payroll is late' }, undefined, context as never)
+    );
+  };
+  const withId = (context: unknown, messageId: string) => ({ ...(context as object), messageId }) as never;
+
+  beforeEach(() => {
+    gatewayMock.sent.length = 0;
+  });
+
+  it("a private turn can't post into a public channel or another group; its own group is fine", async () => {
+    expect(await send(turn(ALICE, PRIVATE), PUBLIC)).toContain(privacy.CROSS_POST_REFUSAL);
+    expect(await send(turn(ALICE, PRIVATE), TEAM)).toContain(privacy.CROSS_POST_REFUSAL);
+    expect(await send(turn(ALICE, TEAM), PRIVATE)).toContain(privacy.CROSS_POST_REFUSAL);
+    // A target nobody can place counts as outside, and so does a turn nobody can place.
+    expect(await send(turn(ALICE, PRIVATE), 'mystery')).toContain(privacy.CROSS_POST_REFUSAL);
+    expect(await send(turn(ALICE, 'mystery'), PUBLIC)).toContain(privacy.CROSS_POST_REFUSAL);
+    expect(gatewayMock.sent).toEqual([]);
+
+    await send(turn(ALICE, PRIVATE), 'priv2');
+    await send(turn(ALICE, PRIVATE), PRIVATE);
+    // From a public channel nothing private is in view.
+    await send(turn(ALICE, PUBLIC), 'pub2');
+    await send(turn(ALICE, PUBLIC), PRIVATE);
+    expect(gatewayMock.sent).toEqual(['message:priv2', 'message:priv1', 'message:pub2', 'message:priv1']);
+  });
+
+  it("EJ's own request goes through; a tainted EJ turn is not EJ", async () => {
+    const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
+    const { noteTaintedTurn } = await import('../../../src/shared/pending-actions.js');
+    await send(withId(turn(OWNER_USER_ID, PRIVATE), 'turn-clean'), PUBLIC);
+    expect(gatewayMock.sent).toEqual(['message:pub1']);
+    noteTaintedTurn('turn-read-a-web-page');
+    expect(await send(withId(turn(OWNER_USER_ID, PRIVATE), 'turn-read-a-web-page'), PUBLIC)).toContain(privacy.CROSS_POST_REFUSAL);
+    expect(gatewayMock.sent).toEqual(['message:pub1']);
+  });
+
+  it('threads and forum posts ask the same check', async () => {
+    const { discordThreadsCapability } = await import('../../../src/engine/capabilities/discord/threads.js');
+    const { discordForumsCapability } = await import('../../../src/engine/capabilities/discord/forums.js');
+    const thread = await discordThreadsCapability.handler(
+      { action: 'create_thread', channelId: PUBLIC, name: 'payroll', message: 'the payroll is late' } as never, undefined, turn(ALICE, PRIVATE)
+    );
+    expect(String(thread)).toContain(privacy.CROSS_POST_REFUSAL);
+    const post = await discordForumsCapability.handler(
+      { action: 'create-post', forumId: PUBLIC, title: 'payroll', message: 'the payroll is late' } as never, undefined, turn(ALICE, PRIVATE)
+    );
+    expect(String(post)).toContain(privacy.CROSS_POST_REFUSAL);
+    expect(gatewayMock.sent).toEqual([]);
+    await discordThreadsCapability.handler(
+      { action: 'create_thread', channelId: 'priv2', name: 'payroll', message: 'x' } as never, undefined, turn(ALICE, PRIVATE)
+    );
+    expect(gatewayMock.sent).toEqual(['thread:priv2']);
+  });
+
+  it('a voice note goes to the channel of the turn, not one the model names', async () => {
+    const { voiceNoteChannel } = await import('../../../src/engine/capabilities/media/tts.js');
+    expect(voiceNoteChannel({ channelId: PUBLIC }, { channelId: PRIVATE })).toBe(PRIVATE);
+    expect(voiceNoteChannel({ channel_id: PUBLIC }, { channelId: PRIVATE })).toBe(PRIVATE);
+    expect(voiceNoteChannel({ channelId: 'job-channel' }, undefined)).toBe('job-channel');
+  });
+});
+
+describe('leak path: approving in public a call that was asked in private', () => {
+  it('returns only the outcome line there; the full result where it was asked and in EJ\'s DM', async () => {
+    const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
+    const approvals = await import('../../../src/engine/capabilities/ops/approvals.js');
+    const pending = await import('../../../src/shared/pending-actions.js');
+    const { capabilityRegistry } = await import('../../../src/engine/capabilities/registry.js');
+    vi.spyOn(capabilityRegistry, 'execute').mockResolvedValue('sent the severance letter to dana');
+    const park = () =>
+      pending.createPendingAction({
+        tool: 'email', action: 'send', params: {}, requestedBy: ALICE,
+        context: { userId: ALICE, guildId: ROOM_302, channelId: PRIVATE },
+      });
+    const approve = (id: number, context: unknown) =>
+      approvals.approvalsCapability.handler({ action: 'approve', id }, undefined, context as never) as Promise<string>;
+
+    const inPublic = await approve(park(), turn(OWNER_USER_ID, PUBLIC));
+    expect(inPublic).toContain('Approved');
+    expect(inPublic).not.toContain('severance');
+    expect(await approve(park(), turn(OWNER_USER_ID, TEAM))).not.toContain('severance');
+    expect(await approve(park(), turn(OWNER_USER_ID, PRIVATE))).toContain('severance');
+    expect(await approve(park(), turn(OWNER_USER_ID, 'dm-ej', null))).toContain('severance');
+    // The card's tap: judged by the channel the card is in.
+    expect(await approvals.approveFromCard(park(), OWNER_USER_ID, PUBLIC)).not.toContain('severance');
+    expect(await approvals.approveFromCard(park(), OWNER_USER_ID, 'dm-ej')).toContain('severance');
+  });
+});
+
+describe('the destination: an owner id is not EJ\'s DM unless the channel is one', () => {
+  it('fails closed for a channel nobody can place, or none at all', async () => {
+    const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
+    row({ userId: OWNER_USER_ID, content: 'the staff bonus pool is frozen', origin: 'private', channel: PRIVATE });
+    row({ userId: OWNER_USER_ID, content: 'old unlabeled note about the lease', origin: null });
+    const stored = db.all<any>(`SELECT * FROM memories`);
+    for (const place of [{ userId: OWNER_USER_ID, channelId: 'mystery' }, { userId: OWNER_USER_ID }]) {
+      const dest = privacy.destinationFor(place);
+      expect(dest.kind).not.toBe('owner-dm');
+      expect(stored.some((r) => privacy.visible(r, dest))).toBe(false);
+    }
+    const real = privacy.destinationFor({ userId: OWNER_USER_ID, channelId: 'dm-ej' });
+    expect(real).toEqual({ kind: 'owner-dm' });
+    expect(stored.every((r) => privacy.visible(r, real))).toBe(true);
   });
 });
 

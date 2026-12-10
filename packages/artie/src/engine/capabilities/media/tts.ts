@@ -151,6 +151,19 @@ function loadTtsCapabilityDescription(): string {
 }
 
 /**
+ * Where a voice note is posted (and, for a vibe report, whose chatter it is built from): the
+ * turn's own channel. A channelId in the model's params used to win over it, so a turn in a
+ * private channel could speak into a public one, and a bulletin could be built from any
+ * channel the model named. Params are only a fallback for a caller with no channel (a job).
+ */
+export function voiceNoteChannel(
+  params: { channelId?: unknown; channel_id?: unknown } | null | undefined,
+  context: { channelId?: string | null } | null | undefined
+): string {
+  return String(context?.channelId || params?.channelId || params?.channel_id || '');
+}
+
+/**
  * Assemble the raw material for a vibe bulletin: recent channel chatter,
  * guild-wide observational memories, and quick activity stats — straight from
  * the local DB, no Discord API round-trips.
@@ -277,8 +290,7 @@ export const ttsCapability: RegisteredCapability = {
     // into params for a whitelist of capabilities that never included tts — the real
     // channel lives on the context arg this handler used to ignore. That gap is why
     // Artie wrote a whole song, generated the audio twice, and had nowhere to post it.
-    const channelId =
-      params.channelId || params.channel_id || context?.channelId || params.context?.channelId;
+    const channelId = voiceNoteChannel(params, context);
     if (!channelId) {
       return 'No channel to post the voice note in — pass channelId.';
     }

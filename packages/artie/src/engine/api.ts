@@ -158,10 +158,11 @@ export async function executeCapability(
  * only caller is the button handler, which is what lets it approve a tap-only row
  * (capabilities/ops/approvals.ts). Same result shape as executeCapability.
  */
-export async function approveFromCard(body: { id: number; userId: string }): Promise<ApiResult> {
+export async function approveFromCard(body: { id: number; userId: string; channelId?: string }): Promise<ApiResult> {
   try {
     const { approveFromCard: approve } = await import('./capabilities/ops/approvals.js');
-    return { status: 200, body: { success: true, result: await approve(body.id, body.userId) } };
+    // channelId = where the card is: the result is shown there, so channel privacy judges it.
+    return { status: 200, body: { success: true, result: await approve(body.id, body.userId, body.channelId) } };
   } catch (error) {
     return { status: 500, body: { success: false, error: String((error as Error)?.message ?? error) } };
   }

@@ -19,6 +19,7 @@
 import * as gateway from '../gateway/api.js';
 import { isOwner } from '../shared/config/owner.js';
 import { ensureOriginColumns, type LabeledTable } from '../shared/db/origin-columns.js';
+import { isTaintedTurn } from '../shared/pending-actions.js';
 import {
   mayShow,
   needsPublicSideMark,
@@ -180,6 +181,22 @@ export function crossPostRefusal(
     return null;
   }
   return CROSS_POST_REFUSAL;
+}
+
+/**
+ * May something produced in the conversation at `from` be repeated in a reply at `to`? (An
+ * approval's result, echoed where EJ typed "approve".) The same rule as a stored row.
+ */
+export function mayCarry(from: Place | null | undefined, to: Place | null | undefined): boolean {
+  return mayShow({ ...originFor(from), userId: from?.userId ?? null }, destinationFor(to), privateNow());
+}
+
+/** crossPostRefusal for a capability's trusted context (taint read off the turn's id). */
+export function crossPostRefusalForTurn(
+  context: (Place & { messageId?: string }) | null | undefined,
+  targetChannelId: string | null | undefined
+): string | null {
+  return crossPostRefusal(context, targetChannelId, isTaintedTurn(context?.messageId));
 }
 
 /** A turn's message as the context sources hold it. */
