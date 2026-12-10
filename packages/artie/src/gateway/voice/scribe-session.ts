@@ -149,7 +149,7 @@ async function answerOutLoud(session: ActiveVoiceSession, userId: string, text: 
   const { sessionId } = session;
   const answer = await engine.callAnswer({ sessionId, userId, text });
   if (!answer) return;
-  let heard = false;
+  let heard: 'all' | 'cut-off' | 'none' = 'none';
   try {
     if (!session.stopping) {
       heard = await speakInCall(session.connection, Buffer.from(answer.audioBase64, 'base64'));

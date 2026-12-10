@@ -7,9 +7,9 @@
  * back to ElevenLabs through OpenRouter in a stock voice. If the account is upgraded, his own
  * voice comes back by itself.
  */
-import { logger } from '../../../shared/logger.js';
-import { scrubBlockedUserMentions } from '../../../shared/blocklist.js';
-import { assertGenerationAllowed } from '../../../shared/kill-switch.js';
+import { logger } from '../../shared/logger.js';
+import { scrubBlockedUserMentions } from '../../shared/blocklist.js';
+import { assertGenerationAllowed } from '../../shared/kill-switch.js';
 
 // Same cast as morningradio/synthesize.ts — keep in sync by hand.
 export const VOICES: Record<string, string> = {
@@ -37,12 +37,19 @@ const VOICE_SETTINGS = {
 const FALLBACK_VOICE = 'nPczCjzI2devNBz1zQrb';
 const FALLBACK_MODEL = 'elevenlabs/eleven-flash-v2.5';
 const TIMEOUT_MS = 20_000;
+/** In a call, a slow first try must still leave time for the fallback. */
+const LIVE_TIMEOUT_MS = 4_000;
 /** After a refusal, go straight to the fallback for this long: a call can't wait on it. */
 const RETRY_DIRECT_AFTER_MS = 60 * 60_000;
 
 let directRefusedAt = 0;
 
-async function fromElevenLabs(text: string, voiceId: string, model: string): Promise<Buffer | null> {
+async function fromElevenLabs(
+  text: string,
+  voiceId: string,
+  model: string,
+  timeoutMs: number
+): Promise<Buffer | null> {
   const apiKey = process.env.ELEVENLABS_API_KEY;
   if (!apiKey || Date.now() - directRefusedAt < RETRY_DIRECT_AFTER_MS) {
     return null;
@@ -53,7 +60,7 @@ async function fromElevenLabs(text: string, voiceId: string, model: string): Pro
       method: 'POST',
       headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, model_id: model, voice_settings: VOICE_SETTINGS }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     }
   );
   if (!response.ok) {
@@ -99,14 +106,17 @@ export async function synthesizeSpeech(
   // enforced here.
   const words = scrubBlockedUserMentions(text);
   let model = 'eleven_multilingual_v2';
+  let timeoutMs = TIMEOUT_MS;
   if (opts.live) {
     model = 'eleven_flash_v2_5';
+    timeoutMs = LIVE_TIMEOUT_MS;
   }
   const voiceId = VOICES[opts.voice || 'artie'] || VOICES.artie;
   let direct: Buffer | null = null;
   try {
-    direct = await fromElevenLabs(words, voiceId, model);
+    direct = await fromElevenLabs(words, voiceId, model, timeoutMs);
   } catch (error) {
+    directRefusedAt = Date.now();
     logger.warn('🎙️ ElevenLabs unreachable, using the fallback voice:', error);
   }
   return direct ?? (await fromOpenRouter(words));

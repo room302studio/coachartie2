@@ -32,11 +32,15 @@ echo ""
 
 # 0. Never restart him mid-call: it splits the notes and the first half never gets summarized
 # (2026-12-10). FORCE=1 to deploy anyway.
-LIVE_CALLS="$(sqlite3 -readonly data/coachartie.db "SELECT count(*) FROM scribe_sessions WHERE status='active'")"
-if [ "$LIVE_CALLS" != "0" ] && [ "${FORCE:-}" != "1" ]; then
-  echo "REFUSING: Artie is taking notes in a call right now. Wait for it to end." >&2
-  exit 1
-fi
+refuse_mid_call() {
+  local live
+  live="$(sqlite3 -readonly data/coachartie.db "SELECT count(*) FROM scribe_sessions WHERE status='active'")"
+  if [ "$live" != "0" ] && [ "${FORCE:-}" != "1" ]; then
+    echo "REFUSING: Artie is taking notes in a call right now. Wait for it to end." >&2
+    exit 1
+  fi
+}
+refuse_mid_call
 
 # 1. Pull latest code. Fast-forward only: prod never gets a merge commit of its own. And only
 # from v3: a pull on some other checked-out branch would deploy that branch instead.
@@ -71,6 +75,7 @@ echo ""
 # calling shell's env, it never re-requires the config file. A routine deploy that ships an
 # .env.production change would restart with the stale env and nobody would see an error.
 # Delete+start forces the config file to be re-required, which re-reads .env.production.
+refuse_mid_call   # again: one may have started during the build
 echo "🔄 Restarting coach-artie..."
 pm2 delete coach-artie 2>/dev/null || true   # ok if it's not running already
 pm2 start ecosystem.config.cjs --only coach-artie

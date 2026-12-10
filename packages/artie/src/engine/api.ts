@@ -258,7 +258,7 @@ export async function callSpoke(body: {
   sessionId: string;
   userId: string;
   text: string;
-  heard: boolean;
+  heard: 'all' | 'cut-off' | 'none';
 }): Promise<void> {
   (await callSpeech()).finishedSpeaking(body);
 }

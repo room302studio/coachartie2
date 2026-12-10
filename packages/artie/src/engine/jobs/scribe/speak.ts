@@ -31,7 +31,7 @@ const QUIET = '[QUIET]';
 
 const RULES = `You are in a live Discord voice call, taking notes, and you can talk out loud. Below is the transcript so far; speech-to-text wrote it, so your name may appear as "Arty", "RT", "RD" or "Hardy".
 
-Decide from the LAST line whether that person is talking TO you and wants you to answer out loud. Being talked ABOUT is not enough ("I asked Artie and he said no"). If you aren't clearly being spoken to, reply with exactly ${QUIET} and nothing else. When unsure, ${QUIET}.
+Decide from the line to judge, at the end, whether that person is talking TO you and wants you to answer out loud. Being talked ABOUT is not enough ("I asked Artie and he said no"). If you aren't clearly being spoken to, reply with exactly ${QUIET} and nothing else. When unsure, ${QUIET}.
 
 If they are talking to you, reply with only the words you will say:
 - One or two short sentences, the way people talk. No lists, markdown, emoji, links or stage directions.
@@ -70,6 +70,15 @@ export function spokenWords(raw: string): string | null {
 }
 
 async function writeAnswer(session: { sessionId: string; guildId: string; voiceChannelId: string }, userId: string, text: string) {
+  // Taken before any wait: someone else may say something while the memories load.
+  const lines = listScribeUtterances(session.sessionId).slice(-TRANSCRIPT_LINES);
+  let speaker = 'Someone';
+  for (const line of lines) {
+    if (line.speakerId === userId) {
+      speaker = line.displayName;
+    }
+  }
+  const transcript = lines.map((u) => `${u.displayName}: ${u.text}`).join('\n');
   const dest = destinationFor({ guildId: session.guildId, channelId: session.voiceChannelId, userId });
   const [persona, memory] = await Promise.all([
     promptStore.getPrompt('PROMPT_SYSTEM').catch(() => null),
@@ -85,14 +94,10 @@ async function writeAnswer(session: { sessionId: string; guildId: string; voiceC
   if (memory?.content) {
     remembered = `What you remember that may help:\n${memory.content}\n\n`;
   }
-  const transcript = listScribeUtterances(session.sessionId)
-    .slice(-TRANSCRIPT_LINES)
-    .map((u) => `${u.displayName}: ${u.text}`)
-    .join('\n');
   return openRouterService.generateFromMessageChain(
     [
       { role: 'system', content: system },
-      { role: 'user', content: `${remembered}Transcript (the last line is the one to judge):\n${transcript}` },
+      { role: 'user', content: `${remembered}Transcript:\n${transcript}\n\nThe line to judge:\n${speaker}: ${text}` },
     ],
     userId,
     undefined,
@@ -147,17 +152,26 @@ export async function answerInCall(input: {
 }
 
 /** The audio is over. What he said goes in the notes, and the person he answered may reply. */
-export function finishedSpeaking(input: { sessionId: string; userId: string; text: string; heard: boolean }): void {
+export function finishedSpeaking(input: {
+  sessionId: string;
+  userId: string;
+  text: string;
+  heard: 'all' | 'cut-off' | 'none';
+}): void {
   answering.delete(input.sessionId);
-  if (!input.heard) {
+  if (input.heard === 'none') {
     return;
+  }
+  let text = input.text;
+  if (input.heard === 'cut-off') {
+    text = `${text} (cut off partway)`;
   }
   followUps.set(input.sessionId, { userId: input.userId, until: Date.now() + FOLLOW_UP_MS });
   appendScribeUtterance({
     sessionId: input.sessionId,
     speakerId: botUserId() ?? 'artie',
     displayName: 'Artie',
-    text: input.text,
+    text,
     ts: new Date().toISOString(),
     durationSeconds: 0,
   });

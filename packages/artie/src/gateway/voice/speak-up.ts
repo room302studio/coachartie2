@@ -36,23 +36,26 @@ async function waitForGap(connection: VoiceConnection): Promise<boolean> {
   return true;
 }
 
-/** True when people heard at least the start of it. */
-export async function speakInCall(connection: VoiceConnection, mp3: Buffer): Promise<boolean> {
+/** How much of it people heard. */
+export async function speakInCall(
+  connection: VoiceConnection,
+  mp3: Buffer
+): Promise<'all' | 'cut-off' | 'none'> {
   if (connection.state.status !== VoiceConnectionStatus.Ready) {
-    return false;
+    return 'none';
   }
   if (!(await waitForGap(connection))) {
     logger.info('🗣️ Call: nobody left a gap, staying quiet');
-    return false;
+    return 'none';
   }
   if (connection.state.status !== VoiceConnectionStatus.Ready) {
-    return false;
+    return 'none';
   }
 
   const player = createAudioPlayer();
-  let failed = false;
+  let cutOff = false;
   player.on('error', (error) => {
-    failed = true;
+    cutOff = true;
     logger.warn('🗣️ Call: playback failed:', getErrorMessage(error));
   });
   const speaking = connection.receiver.speaking;
@@ -62,6 +65,7 @@ export async function speakInCall(connection: VoiceConnection, mp3: Buffer): Pro
       setTimeout(() => {
         if (speaking.users.has(userId)) {
           logger.info('🗣️ Call: talked over, stopping');
+          cutOff = true;
           player.stop(true);
         }
       }, TALK_OVER_MS)
@@ -78,15 +82,26 @@ export async function speakInCall(connection: VoiceConnection, mp3: Buffer): Pro
     heard = true;
     await entersState(player, AudioPlayerStatus.Idle, MAX_SPEECH_MS);
   } catch (error) {
+    cutOff = true;
     logger.warn('🗣️ Call: could not speak:', getErrorMessage(error));
   } finally {
     speaking.off('start', onTalk);
     overTalkTimers.forEach((timer) => clearTimeout(timer));
     player.stop(true);
     subscription?.unsubscribe();
+    // Set either way: a dropped connection rejoins with its saved settings.
+    connection.joinConfig.selfMute = true;
     if (connection.state.status === VoiceConnectionStatus.Ready) {
       setMuted(connection, true);
+    } else {
+      cutOff = true;
     }
   }
-  return heard && !failed;
+  if (!heard) {
+    return 'none';
+  }
+  if (cutOff) {
+    return 'cut-off';
+  }
+  return 'all';
 }

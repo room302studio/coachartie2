@@ -62,7 +62,7 @@ describe('talking in a call', () => {
     const answer = await answerInCall(ask);
     expect(answer?.text).toBe("Yeah, I'm here.");
     expect(await answerInCall(ask)).toBeNull(); // still talking
-    finishedSpeaking({ sessionId: 's', userId: 'colin', text: answer!.text, heard: true });
+    finishedSpeaking({ sessionId: 's', userId: 'colin', text: answer!.text, heard: 'all' });
     expect(m.append).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Artie' }));
     expect(mightBeForArtie('s', 'colin', 'cool, how are you?')).toBe(true);
     expect(mightBeForArtie('s', 'alex', 'cool, how are you?')).toBe(false);
