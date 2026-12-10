@@ -1,0 +1,23 @@
+# The only thing that starts the sandbox at boot or after a Docker restart: firewall first, and
+# if the firewall fails the sandbox stays off. (The container's own restart policy is "no".)
+#
+# Install (first time: `docker compose -f deploy/sandbox/docker-compose.yml create`):
+#   sudo install -m 755 deploy/sandbox/firewall.sh /usr/local/sbin/artie-sandbox-firewall
+#   sudo install -m 644 deploy/sandbox/artie-sandbox.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now artie-sandbox
+[Unit]
+Description=Artie's sandbox, behind its firewall
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/artie-sandbox-firewall
+ExecStart=/usr/bin/docker start coachartie-sandbox
+ExecStop=-/usr/bin/docker stop -t 5 coachartie-sandbox
+
+[Install]
+WantedBy=multi-user.target docker.service

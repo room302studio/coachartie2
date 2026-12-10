@@ -5,9 +5,11 @@
 # compose project on purpose: the root docker-compose.yml fills values in from .env, which is
 # how two live keys ended up baked into the old container (October 2026).
 #
-# The network block is firewall.sh, keyed to the bridge name below. Install that first.
+# The network block is firewall.sh, keyed to the bridge name below. artie-sandbox.service loads
+# it and then starts the container, so never `up` this by hand. After a change here:
 #
-#   docker compose -f deploy/sandbox/docker-compose.yml up -d
+#   docker compose -f deploy/sandbox/docker-compose.yml up --no-start
+#   sudo systemctl restart artie-sandbox
 name: artie-sandbox
 
 services:
@@ -16,7 +18,7 @@ services:
     container_name: coachartie-sandbox
     hostname: artie-laptop
     init: true
-    restart: unless-stopped
+    restart: "no" # artie-sandbox.service starts it, after the firewall
     command: ["/bin/bash", "/opt/sandbox/start.sh"]
     working_dir: /workspace
     volumes:

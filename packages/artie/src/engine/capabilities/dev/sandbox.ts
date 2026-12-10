@@ -487,9 +487,25 @@ async function readWithLineNumbers(
 // The edits below run these fixed scripts in the container's node, with the file and the text
 // as arguments, so no quote, newline or $ in either can break them. (Until 2026-12-10 the text
 // was pasted into a shell string, and any replace failed on its own newlines.)
+// save: a full disk fails before the original is touched, instead of leaving half a file.
+const SAVE_FUNCTION = `
+function save(file, text) {
+  const target = fs.realpathSync(file);
+  const temp = target + '.edit-' + process.pid;
+  try {
+    fs.writeFileSync(temp, text, { mode: fs.statSync(target).mode });
+    fs.renameSync(temp, target);
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    throw error;
+  }
+}
+`;
+
 // replace: file, old text, new text, "all" or "one". Writes only when the match is unambiguous.
 const REPLACE_SCRIPT = `
 const fs = require('fs');
+${SAVE_FUNCTION}
 const { spawnSync } = require('child_process');
 const [file, oldText, newText, mode] = process.argv.slice(1);
 const before = fs.readFileSync(file, 'utf8');
@@ -504,7 +520,7 @@ const lines = parts.slice(0, -1).map((part) => {
 });
 let diff = '';
 if (count === 1 || (count > 1 && mode === 'all')) {
-  fs.writeFileSync(file, parts.join(newText));
+  save(file, parts.join(newText));
   diff = spawnSync('diff', ['-u', '-', file], { input: before, encoding: 'utf8' }).stdout;
 }
 console.log(JSON.stringify({ count, lines, diff }));
@@ -513,10 +529,14 @@ console.log(JSON.stringify({ count, lines, diff }));
 // insert: file, line number, text.
 const INSERT_SCRIPT = `
 const fs = require('fs');
+${SAVE_FUNCTION}
 const [file, line, text] = process.argv.slice(1);
 const lines = fs.readFileSync(file, 'utf8').split('\\n');
-lines.splice(Math.max(Number(line) - 1, 0), 0, text);
-fs.writeFileSync(file, lines.join('\\n'));
+if (Number(line) > lines.length) {
+  throw new Error('the file only has ' + lines.length + ' lines');
+}
+lines.splice(Number(line) - 1, 0, text);
+save(file, lines.join('\\n'));
 `;
 
 async function nodeInContainer(script: string, ...args: string[]): Promise<string> {
