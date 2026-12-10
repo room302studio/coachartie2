@@ -9,7 +9,6 @@ import { join } from 'path';
 
 // The analysis store is a directory read at import: point it away from the real /tmp one.
 const analysisDir = vi.hoisted(() => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const dir = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'artie-analysis-test-'));
   process.env.ARTIE_ANALYSIS_DIR = dir;
   return dir as string;

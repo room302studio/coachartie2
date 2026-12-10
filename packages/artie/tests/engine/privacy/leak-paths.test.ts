@@ -612,6 +612,67 @@ describe('leak path: posting where the model says (send_message, threads, forum 
   });
 });
 
+describe('reaction feedback, old saved tool results, system rules, more stores', () => {
+  it('a reaction-feedback note carries the label of the channel the message is in', async () => {
+    const { feedbackMemoryParams } = await import('../../../src/gateway/1-receive/on-reaction.js');
+    const note = (channelId: string, text: string) =>
+      call(
+        { action: 'remember', ...feedbackMemoryParams({ note: text, importance: 3, tags: ['feedback'], guildId: ROOM_302, channelId }) },
+        undefined
+      );
+    await note(PUBLIC, 'people liked the ibis answer in general');
+    await note(PRIVATE, 'staff disliked the ibis answer about payroll');
+    await settle();
+    const rows = db.all<any>(`SELECT content, origin_privacy, origin_channel_id, origin_group FROM memories WHERE content LIKE '%ibis%' ORDER BY id`);
+    expect(rows[0]).toMatchObject({ origin_privacy: 'public', origin_channel_id: PUBLIC });
+    expect(rows[1]).toMatchObject({ origin_privacy: 'private', origin_channel_id: PRIVATE, origin_group: 'staff' });
+  });
+
+  it('a tool result saved before (keyed by person and server only) is not interpolated in public or in another group', async () => {
+    const { scopedOutputsFor, scopedOutputPrefix } = await import('../../../src/engine/capabilities/variables.js');
+    db.run(`CREATE TABLE IF NOT EXISTS global_variables (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+      value_type TEXT DEFAULT 'string', description TEXT, created_at DATETIME, updated_at DATETIME)`);
+    db.run(`INSERT OR REPLACE INTO global_variables (key, value) VALUES (?, 'the bank login is hunter2')`, [
+      `${scopedOutputPrefix(ALICE, ROOM_302)}creds`,
+    ]);
+    expect(await scopedOutputsFor(ALICE, ROOM_302, PUBLIC)).toEqual({});
+    expect(await scopedOutputsFor(ALICE, ROOM_302, TEAM)).toEqual({});
+    expect(await scopedOutputsFor(ALICE, ROOM_302, 'mystery')).toEqual({});
+    expect(await scopedOutputsFor(ALICE, ROOM_302, PRIVATE)).toEqual({ creds: 'the bank login is hunter2' });
+  });
+
+  it('system-wide learned rules stay out of a public prompt and the other group, like guild rules', async () => {
+    db.run(`DELETE FROM learned_rules`);
+    db.run(
+      `INSERT INTO learned_rules (rule_type, scope_id, rule_text, source_tag, confidence, is_active) VALUES ('system', NULL, ?, 'tone', 0.9, 1)`,
+      ['Never mention the heron buyout again']
+    );
+    const { addLearnedRules } = await import('../../../src/engine/3-context/sources/memories.js');
+    const rulesIn = async (channelId: string) => {
+      const sources: any[] = [];
+      await addLearnedRules(message(BOB, channelId), sources);
+      return JSON.stringify(sources);
+    };
+    expect(await rulesIn(PUBLIC)).not.toContain('heron buyout');
+    expect(await rulesIn(TEAM)).not.toContain('heron buyout');
+    expect(await rulesIn(PRIVATE)).toContain('heron buyout');
+  });
+
+  it('meetings and flashcards are whole stores too', async () => {
+    const { capabilityRegistry } = await import('../../../src/engine/capabilities/registry.js');
+    const ran = vi.fn(async () => 'meeting with the acquirer on tuesday');
+    for (const name of ['meeting-scheduler', 'flashcard']) {
+      capabilityRegistry.register({
+        name, emoji: '🔧', description: 'stand-in', supportedActions: ['list'], actions: { list: { effect: 'read' } }, handler: ran,
+      } as never);
+      expect(await capabilityRegistry.execute(name, 'list', {}, undefined, turn(ALICE, PUBLIC))).toBe(privacy.PUBLIC_CHANNEL_REFUSAL);
+      expect(await capabilityRegistry.execute(name, 'list', {}, undefined, turn(ALICE, TEAM))).toBe(privacy.OTHER_GROUP_REFUSAL);
+    }
+    expect(ran).not.toHaveBeenCalled();
+    expect(await capabilityRegistry.execute('flashcard', 'list', {}, undefined, turn(ALICE, PRIVATE))).toContain('acquirer');
+  });
+});
+
 describe('leak path: approving in public a call that was asked in private', () => {
   it('returns only the outcome line there; the full result where it was asked and in EJ\'s DM', async () => {
     const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');

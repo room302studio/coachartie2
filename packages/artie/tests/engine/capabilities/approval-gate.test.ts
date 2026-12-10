@@ -14,7 +14,7 @@ import { capabilityBootstrap } from '../../../src/engine/capabilities/register-a
 import { capabilityRegistry } from '../../../src/engine/capabilities/registry.js';
 import { OWNER_USER_ID } from '../../../src/shared/config/owner.js';
 import { listPendingActions } from '../../../src/shared/pending-actions.js';
-import { testUserId } from '../../test-ids.js';
+import { testChannelId, testUserId } from '../../test-ids.js';
 
 const NOT_OWNER = 'some-random-discord-user';
 
@@ -232,13 +232,24 @@ describe('approval gate: content (not just params) survives the pending/approve 
     expect(pending).toBeTruthy();
     expect(pending!.content).toBe('the drafted body');
 
-    const approved = await capabilityRegistry.execute(
-      'approvals',
-      'approve',
-      { id: pending!.id },
-      undefined,
-      { userId: testUserId(OWNER_USER_ID) }
-    );
-    expect(approved).toContain('echoed: the drafted body');
+    // EJ approves from his DM: the full result is echoed only where channel privacy allows,
+    // and an owner id counts as his DM only when the gateway says the channel is one.
+    const { registerGatewayClient } = await import('../../../src/gateway/api.js');
+    registerGatewayClient({
+      channels: { cache: new Map([['ej-dm', { id: 'ej-dm', isDMBased: () => true }]]) },
+      guilds: { cache: new Map() },
+    } as never);
+    try {
+      const approved = await capabilityRegistry.execute(
+        'approvals',
+        'approve',
+        { id: pending!.id },
+        undefined,
+        { userId: testUserId(OWNER_USER_ID), channelId: testChannelId('ej-dm') }
+      );
+      expect(approved).toContain('echoed: the drafted body');
+    } finally {
+      registerGatewayClient(null);
+    }
   });
 });

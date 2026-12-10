@@ -3,7 +3,7 @@ import { mintTrusted } from '../../shared/trusted-ids.js';
 import { delay } from '../../shared/async.js';
 import { capabilityRegistry } from './registry.js';
 import { markTypedTurn } from './issue-filing.js';
-import { GlobalVariableStore, scopedOutputPrefix } from './variables.js';
+import { scopedOutputsFor } from './variables.js';
 import Handlebars from 'handlebars';
 import {
   StructuredCapabilityError,
@@ -288,12 +288,13 @@ class CapabilityRunner {
   private async interpolateParams(
     params: Record<string, any>,
     userId: string,
-    guildId?: string
+    guildId?: string,
+    channelId?: string
   ): Promise<Record<string, any>> {
     const interpolated: Record<string, any> = {};
 
     // This caller's saved results as a flat object for Handlebars
-    const userVariables = await this.getUserVariablesForHandlebars(userId, guildId);
+    const userVariables = await scopedOutputsFor(userId, guildId, channelId);
 
     for (const [key, value] of Object.entries(params)) {
       if (typeof value === 'string') {
@@ -316,30 +317,13 @@ class CapabilityRunner {
         }
       } else if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
         // Recursively interpolate nested objects
-        interpolated[key] = await this.interpolateParams(value, userId, guildId);
+        interpolated[key] = await this.interpolateParams(value, userId, guildId, channelId);
       } else {
         interpolated[key] = value;
       }
     }
 
     return interpolated;
-  }
-
-  /**
-   * Get all global variables as a flat object for Handlebars
-   */
-  private async getUserVariablesForHandlebars(
-    userId: string,
-    guildId?: string
-  ): Promise<Record<string, any>> {
-    // Only this person's results from this server, under their plain names.
-    const all = await GlobalVariableStore.getInstance().list();
-    const prefix = scopedOutputPrefix(userId, guildId);
-    const mine: Record<string, any> = {};
-    for (const [key, value] of Object.entries(all)) {
-      if (key.startsWith(prefix)) mine[key.slice(prefix.length)] = value;
-    }
-    return mine;
   }
 
   private async tryRegistryExecution(
@@ -359,7 +343,12 @@ class CapabilityRunner {
     }
 
     // Interpolate variables in params
-    paramsWithContext = await this.interpolateParams(paramsWithContext, context.userId, context.guildId);
+    paramsWithContext = await this.interpolateParams(
+      paramsWithContext,
+      context.userId,
+      context.guildId,
+      context.channelId
+    );
 
     // Interpolate variables in content as well
     let interpolatedContent = capability.content;
@@ -367,7 +356,7 @@ class CapabilityRunner {
       try {
         const normalizedTemplate = capability.content.replace(/\$\{([^}]+)\}/g, '{{$1}}');
         const template = Handlebars.compile(normalizedTemplate, { noEscape: true });
-        const userVariables = await this.getUserVariablesForHandlebars(context.userId, context.guildId);
+        const userVariables = await scopedOutputsFor(context.userId, context.guildId, context.channelId);
         interpolatedContent = template(userVariables);
 
         if (interpolatedContent !== capability.content) {

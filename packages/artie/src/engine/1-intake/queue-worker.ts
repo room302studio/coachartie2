@@ -28,6 +28,19 @@ function messageOrigin(message: IncomingMessage): ReturnType<typeof originColumn
   );
 }
 
+/** Ask the gateway to have this channel ready to label. Never fails a turn. */
+export async function prepareTurnChannel(channelId: string | null | undefined): Promise<void> {
+  try {
+    const gateway = await import('../../gateway/api.js');
+    const known = await gateway.prepareChannel(channelId);
+    if (!known) {
+      logger.warn(`🔒 Channel privacy: ${channelId ?? 'no channel'} could not be placed for this turn; it is treated as unknown (written private, read as public)`);
+    }
+  } catch (error) {
+    logger.warn('🔒 Channel privacy: could not prepare the turn channel:', error);
+  }
+}
+
 // Per-user processing lock to prevent parallel responses to the same user
 const USER_LOCK_TTL_SEC = 300; // matches global job timeout
 const USER_LOCK_POLL_MS = 500;
@@ -89,6 +102,14 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
         jobTracker.failJob(message.id, 'GENERATION MUTED (kill switch active)');
       }
       return;
+    }
+
+    // Channel privacy: a turn's label comes from the live channel, read from the client's
+    // cache. A job taken before the gateway is ready (left in the queue over a restart), or
+    // in a channel or thread that isn't cached yet, would be guessed: written private for
+    // good and read as public. Wait for the gateway and fetch the channel first.
+    if (message.source === 'discord') {
+      await prepareTurnChannel(message.context?.channelId || message.respondTo?.channelId);
     }
 
     logger.info(`🔄 WORKER: Job ${job.id} pulled from queue:`, {

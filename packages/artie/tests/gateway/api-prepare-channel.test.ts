@@ -1,0 +1,74 @@
+/**
+ * Cold start (gateway/api.ts prepareChannel): a turn taken before the Discord client is
+ * ready, or in a channel or thread that isn't cached, used to be labeled by guesswork. A
+ * Room 302 public-channel write got a permanent private label, and a private turn was read
+ * as a public destination and lost its memory.
+ */
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { channelPrivacy, prepareChannel, registerGatewayClient } from '../../src/gateway/api.js';
+
+const ROOM_302 = '932719842522443928';
+
+function world() {
+  const guild: any = { id: ROOM_302, roles: { everyone: { id: 'everyone' } } };
+  const category = (name: string) => ({ id: name, name, type: 4, guild });
+  const text = (id: string, parent: unknown, everyoneCanView: boolean) => ({
+    id, name: id, type: 0, guild, parent,
+    isThread: () => false,
+    isDMBased: () => false,
+    permissionsFor: () => ({ has: () => everyoneCanView }),
+  });
+  const general = text('general', category('🌐 Public'), true);
+  const studio = text('studio', category('🔒 Studio · staff'), false);
+  const cache = new Map<string, any>();
+  // A thread under #studio whose parent is not resolved until the parent is fetched.
+  const thread: any = {
+    id: 'studio-thread', name: 'studio-thread', type: 11, guild, parentId: 'studio',
+    isThread: () => true,
+    isDMBased: () => false,
+    get parent() {
+      return cache.get('studio') ?? null;
+    },
+  };
+  const remote = new Map<string, any>([['general', general], ['studio', studio], ['studio-thread', thread]]);
+  const fetch = vi.fn(async (id: string) => {
+    const found = remote.get(id);
+    if (!found) throw new Error('Unknown Channel');
+    cache.set(id, found);
+    return found;
+  });
+  return { client: { channels: { cache, fetch } } as never, fetch };
+}
+
+afterEach(() => {
+  registerGatewayClient(null);
+});
+
+describe('prepareChannel', () => {
+  it('waits for the gateway instead of guessing, then labels the channel', async () => {
+    const { client } = world();
+    expect(channelPrivacy('general')).toBeUndefined(); // not ready: unknown
+    setTimeout(() => registerGatewayClient(client), 30);
+    expect(await prepareChannel('general', 2000, 5)).toBe(true);
+    expect(channelPrivacy('general')).toMatchObject({ label: 'public', guildId: ROOM_302 });
+  });
+
+  it('fetches an uncached channel, and an uncached thread together with its parent', async () => {
+    const { client, fetch } = world();
+    registerGatewayClient(client);
+    expect(channelPrivacy('studio-thread')).toBeUndefined();
+    expect(await prepareChannel('studio-thread', 100, 5)).toBe(true);
+    expect(fetch).toHaveBeenCalledWith('studio-thread');
+    expect(fetch).toHaveBeenCalledWith('studio');
+    expect(channelPrivacy('studio-thread')).toMatchObject({ label: 'private', group: 'staff', anchorChannelId: 'studio' });
+  });
+
+  it('says so when the channel cannot be placed (the caller then fails closed)', async () => {
+    const { client } = world();
+    registerGatewayClient(client);
+    expect(await prepareChannel('deleted-channel', 100, 5)).toBe(false);
+    expect(channelPrivacy('deleted-channel')).toBeUndefined();
+    registerGatewayClient(null);
+    expect(await prepareChannel('general', 30, 5)).toBe(false);
+  });
+});

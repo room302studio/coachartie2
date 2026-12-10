@@ -55,6 +55,9 @@ const PRIVATE_SIDE_STORES: Record<string, '*' | string[]> = {
   autonomous: ['summaries'],
   // Saved research reports: written from any channel, listed and read back with no origin.
   deep_research: '*',
+  // Meetings (who meets whom, about what) and flashcard decks: rows with no origin.
+  'meeting-scheduler': '*',
+  flashcard: '*',
 };
 
 function keptOnPrivateSide(name: string, action: string): boolean {

@@ -109,6 +109,36 @@ export function channelPrivacy(channelId: string): ChannelLabel | undefined {
   return labelOf(liveClient.channels.cache.get(channelId) as LabelableChannel | undefined);
 }
 
+/**
+ * Have `channelId` ready for channelPrivacy before a turn runs: wait (bounded) for the
+ * gateway to be ready, then fetch the channel when it isn't cached, and a thread's parent
+ * when that isn't. Returns false when the channel still can't be placed. Without this a turn
+ * taken at boot, or in an uncached thread, was labeled by guesswork: written private
+ * permanently, and read as a public destination.
+ */
+export async function prepareChannel(
+  channelId: string | null | undefined,
+  waitMs = 60_000,
+  pollMs = 250
+): Promise<boolean> {
+  const deadline = Date.now() + waitMs;
+  while (!liveClient && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+  if (!liveClient || !channelId) {
+    return false;
+  }
+  const channels = liveClient.channels;
+  let channel: any = channels.cache.get(channelId);
+  if (!channel) {
+    channel = await channels.fetch(channelId).catch(() => null);
+  }
+  if (channel?.isThread?.() && !channel.parent && channel.parentId) {
+    await channels.fetch(channel.parentId).catch(() => null);
+  }
+  return labelOf(channel as LabelableChannel | undefined) !== undefined;
+}
+
 let privateNowMemo: { at: number; client: Client; ids: Array<[string, string]> } | null = null;
 const PRIVATE_NOW_TTL_MS = 5_000;
 

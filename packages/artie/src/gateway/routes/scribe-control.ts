@@ -66,7 +66,10 @@ async function audienceVisibility(
     conv = guild?.channels.cache.get(fromChannelId);
   }
   // EJ asking from his own DM: nothing said there lands in a guild channel.
-  const fromChannel: any = fromChannelId && client.channels?.cache?.get(fromChannelId);
+  let fromChannel: { isDMBased?: () => boolean; recipientId?: string | null } | undefined;
+  if (fromChannelId) {
+    fromChannel = client.channels?.cache?.get(fromChannelId) as typeof fromChannel;
+  }
   const fromOwnerDm = Boolean(
     fromChannel?.isDMBased?.() && fromChannel.recipientId && isOwner(String(fromChannel.recipientId))
   );

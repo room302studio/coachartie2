@@ -108,15 +108,22 @@ export async function addLearnedRules(
     // Import the reflection consolidator
     const { learnedRulesReader } = await import('../../memory/learned-rules.js');
 
-    // Get system-wide rules (always apply)
-    const systemRules = await learnedRulesReader.getActiveRules('system');
+    // System-wide rules. Like the guild's below they were distilled from feedback given
+    // anywhere (private channels and DMs included) and carry no origin, so a public channel
+    // of a guild that enforces channel privacy, and a private group other than the one that
+    // holds unplaced content, go without them. Everywhere else they apply as before.
+    const seesRules = seesUnplacedStores(destinationOfTurn(message));
+    let systemRules: any[] = [];
+    if (seesRules) {
+      systemRules = await learnedRulesReader.getActiveRules('system');
+    }
 
     // Get guild-specific rules if in a guild context. They were distilled from feedback in
     // every channel of the guild and carry no origin, so they count as private: a public
     // channel of a guild that enforces channel privacy goes without them.
     let guildRules: any[] = [];
     // Between private groups they belong to the unplaced group (staff, in Room 302).
-    if (guildId && seesUnplacedStores(destinationOfTurn(message))) {
+    if (guildId && seesRules) {
       guildRules = await learnedRulesReader.getActiveRules('guild', guildId);
     }
 
