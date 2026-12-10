@@ -1,6 +1,6 @@
 /**
- * Scribe mode's voice half: joins a voice channel, listens (never speaks — selfMute: true),
- * and hands each utterance to the engine through engine/api.ts ONLY (the seam
+ * Scribe mode's voice half: joins a voice channel muted, listens, speaks only when someone
+ * asks him to (speak-up.ts), and hands each utterance to the engine through engine/api.ts ONLY (the seam
  * tests/architecture.test.ts enforces). STT, storage, summarization and the gated GitHub flow
  * are all engine-side (engine/jobs/scribe/orchestrator.ts) — this file's job is Discord voice
  * and nothing else: never writes audio to disk, discards each utterance's PCM the moment it's
@@ -31,6 +31,7 @@ import { isOwner } from '../../shared/config/owner.js';
 import * as engine from '../../engine/api.js';
 import { pcmToWav, pcmDurationSeconds, stereoToMonoPcm16 } from './wav.js';
 import { postIssueCallouts, clearMeetingCallouts, startMeetingCallouts } from './scribe-issue-callouts.js';
+import { speakInCall } from './speak-up.js';
 import { mayQuoteInto, unknownPlaceMayTake, type LabelableChannel } from '../channel-label.js';
 import {
   SILENCE_MS,
@@ -143,6 +144,21 @@ function tick(guildId: string): void {
   }
 }
 
+/** "Artie, …": if that line was for him, say the answer in the call. */
+async function answerOutLoud(session: ActiveVoiceSession, userId: string, text: string): Promise<void> {
+  const { sessionId } = session;
+  const answer = await engine.callAnswer({ sessionId, userId, text });
+  if (!answer) return;
+  let heard = false;
+  try {
+    if (!session.stopping) {
+      heard = await speakInCall(session.connection, Buffer.from(answer.audioBase64, 'base64'));
+    }
+  } finally {
+    await engine.callSpoke({ sessionId, userId, text: answer.text, heard });
+  }
+}
+
 /** One speaker's utterance: subscribe, decode, buffer, and on silence hand it to the engine. */
 function handleSpeakingStart(session: ActiveVoiceSession, userId: string): void {
   if (session.stopping) return;
@@ -195,6 +211,9 @@ function handleSpeakingStart(session: ActiveVoiceSession, userId: string): void 
           textChannelId: session.voiceChannelId,
           text: result.text,
         }).catch((error) => logger.warn('🎙️ Meeting callout failed:', getErrorMessage(error)));
+        void answerOutLoud(session, userId, result.text).catch((error) =>
+          logger.warn('🗣️ Call: answer failed:', getErrorMessage(error))
+        );
       }
     } catch (error) {
       logger.warn(
@@ -472,6 +491,7 @@ export async function stopVoiceScribeSession(guildId: string, stopReason: string
 
   try {
     const result = await engine.scribeStop(session.sessionId, stopReason);
+    await engine.callEnded(session.sessionId);
     logger.info(
       `🎙️ Scribe session ${session.sessionId} stopped (${stopReason}): ${result.pendingCount} pending GitHub action(s), posted=${result.posted}`
     );

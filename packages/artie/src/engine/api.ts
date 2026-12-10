@@ -242,6 +242,32 @@ export async function scribeSubmitUtterance(body: {
   return (await scribe()).submitScribeUtterance(wire(body));
 }
 
+const callSpeech = () => import('./jobs/scribe/speak.js');
+
+/** What Artie says out loud after this line of a call, or null (nearly always): notes only. */
+export async function callAnswer(body: {
+  sessionId: string;
+  userId: string;
+  text: string;
+}): Promise<{ text: string; audioBase64: string } | null> {
+  return (await callSpeech()).answerInCall(body);
+}
+
+/** Every callAnswer that returned words must end here, whether or not they were heard. */
+export async function callSpoke(body: {
+  sessionId: string;
+  userId: string;
+  text: string;
+  heard: boolean;
+}): Promise<void> {
+  (await callSpeech()).finishedSpeaking(body);
+}
+
+/** The call is over. */
+export async function callEnded(sessionId: string): Promise<void> {
+  (await callSpeech()).forgetCall(sessionId);
+}
+
 /** Summary LLM call, gated GitHub proposals, and posting the result — all engine-side. */
 export async function scribeStop(
   sessionId: string,

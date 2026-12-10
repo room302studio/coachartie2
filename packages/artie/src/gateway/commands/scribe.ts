@@ -24,7 +24,7 @@ import {
 
 export const ANNOUNCE_TEXT =
   '📝 Artie is taking notes on this call. Opted-out people (`/artie-optout`) are never ' +
-  'transcribed. `/scribe stop` ends it.';
+  'transcribed. Say "Artie, …" and he\'ll answer out loud. `/scribe stop` ends it.';
 
 function elapsedMinutes(startedAt: number): number {
   return Math.round((Date.now() - startedAt) / 60_000);

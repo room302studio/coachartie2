@@ -30,6 +30,14 @@ echo "  Coach Artie PM2 Deploy ($BRANCH)"
 echo "========================================"
 echo ""
 
+# 0. Never restart him mid-call: it splits the notes and the first half never gets summarized
+# (2026-12-10). FORCE=1 to deploy anyway.
+LIVE_CALLS="$(sqlite3 -readonly data/coachartie.db "SELECT count(*) FROM scribe_sessions WHERE status='active'")"
+if [ "$LIVE_CALLS" != "0" ] && [ "${FORCE:-}" != "1" ]; then
+  echo "REFUSING: Artie is taking notes in a call right now. Wait for it to end." >&2
+  exit 1
+fi
+
 # 1. Pull latest code. Fast-forward only: prod never gets a merge commit of its own. And only
 # from v3: a pull on some other checked-out branch would deploy that branch instead.
 CURRENT="$(git rev-parse --abbrev-ref HEAD)"
