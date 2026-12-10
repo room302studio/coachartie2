@@ -10,6 +10,7 @@ import { openRouterService } from '../../4-generate/openrouter.js';
 import * as gateway from '../../../gateway/api.js';
 import { parseModelJson } from '../../../shared/model-json.js';
 import { destinationFor, visibleWhere } from '../../privacy.js';
+import { synthesizeSpeech } from '../speech.js';
 
 /**
  * A model sometimes puts a whole JSON object in `text`/`lyrics` instead of the words. Pull the
@@ -32,38 +33,12 @@ export function salvageTextField(text: string, keys: string[], malformedFallback
 
 /**
  * TTS capability — Artie speaks out loud via ElevenLabs, posting an mp3
- * voice note to the channel. Voice roster mirrors morningradio's cast so
- * the same characters exist across both systems.
+ * voice note to the channel. The voices and the speaking are in speech.ts.
  *
  * Policy: no cloned voices of real people (ElevenLabs ToS + it's just
  * creepy). The roster is stock/designed voices only; new characters get
  * added by dropping a voice ID into VOICES, not by cloning someone.
  */
-
-const ELEVENLABS_API_URL = 'https://api.elevenlabs.io/v1/text-to-speech';
-const ELEVENLABS_MODEL = 'eleven_multilingual_v2';
-
-// Same cast as morningradio/synthesize.ts — keep in sync by hand.
-const VOICES: Record<string, string> = {
-  artie: 'khYwAWwYSjlxlcrwGQ16', // default — same as morningradio "host"
-  host: 'khYwAWwYSjlxlcrwGQ16',
-  anchor: 'zNsotODqUhvbJ5wMG7Ei', // authoritative archive/newsreel gravitas
-  authoritative: 'zNsotODqUhvbJ5wMG7Ei',
-  dj: '34lPwSZ54D8fWbX1aHzk',
-  poetic: '8quEMRkSpwEaWBzHvTLv',
-  field: 'wF1qws7ObfcJCIyAdFai',
-  dispatch: 'D9xwB6HNBJ9h4YvQFWuE',
-  robot: 'D9xwB6HNBJ9h4YvQFWuE',
-  rookie: 'TX3LPaxmHKxFdv7VOQHJ',
-  caller: '75DchiXtNUXnu3lra8pV',
-};
-
-const VOICE_SETTINGS = {
-  stability: 0.5,
-  similarity_boost: 0.75,
-  style: 0.4,
-  use_speaker_boost: true,
-};
 
 // A voice note is a bit, not an essay. Also caps the ElevenLabs spend per call.
 const MAX_TTS_CHARS = 2000;
@@ -517,36 +492,12 @@ export const ttsCapability: RegisteredCapability = {
     if (text.length > MAX_TTS_CHARS) {
       text = text.slice(0, MAX_TTS_CHARS);
     }
-    // Audio bypasses the discord-side text scrub, so the no-name rule for
-    // banned users is enforced here, before synthesis.
-    text = scrubBlockedUserMentions(text);
-
     const voiceName: string = String(params.voice || 'artie').toLowerCase();
-    const voiceId = VOICES[voiceName] || VOICES.artie;
 
     logger.info(`🎙️ TTS ${action}: ${text.length} chars as "${voiceName}" → channel ${channelId}`);
 
     try {
-      const ttsResponse = await fetch(`${ELEVENLABS_API_URL}/${voiceId}?output_format=mp3_44100_128`, {
-        method: 'POST',
-        headers: {
-          'xi-api-key': apiKey,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          text,
-          model_id: ELEVENLABS_MODEL,
-          voice_settings: VOICE_SETTINGS,
-        }),
-      });
-
-      if (!ttsResponse.ok) {
-        const errBody = await ttsResponse.text().catch(() => '');
-        logger.error(`ElevenLabs TTS failed: ${ttsResponse.status} ${errBody.slice(0, 200)}`);
-        return `TTS failed (${ttsResponse.status}) — probably quota or a bad voice id.`;
-      }
-
-      const audio = Buffer.from(await ttsResponse.arrayBuffer());
+      const audio = await synthesizeSpeech(text, { voice: voiceName });
 
       // Gateway's POST /api/channels/:id/messages, in-process since wave 9
       let fileName: string;
