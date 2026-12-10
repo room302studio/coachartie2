@@ -5,7 +5,7 @@
  * as a public destination and lost its memory.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { channelPrivacy, prepareChannel, registerGatewayClient } from '../../src/gateway/api.js';
+import { channelPrivacy, prepareChannel, privateChannelsNow, registerGatewayClient } from '../../src/gateway/api.js';
 
 const ROOM_302 = '932719842522443928';
 
@@ -21,6 +21,7 @@ function world() {
   const general = text('general', category('🌐 Public'), true);
   const studio = text('studio', category('🔒 Studio · staff'), false);
   const cache = new Map<string, any>();
+  guild.channels = { cache };
   // A thread under #studio whose parent is not resolved until the parent is fetched.
   const thread: any = {
     id: 'studio-thread', name: 'studio-thread', type: 11, guild, parentId: 'studio',
@@ -37,7 +38,8 @@ function world() {
     cache.set(id, found);
     return found;
   });
-  return { client: { channels: { cache, fetch } } as never, fetch };
+  const guilds = { cache: new Map([[ROOM_302, guild]]) };
+  return { client: { channels: { cache, fetch }, guilds } as never, fetch };
 }
 
 afterEach(() => {
@@ -68,7 +70,17 @@ describe('prepareChannel', () => {
     registerGatewayClient(client);
     expect(await prepareChannel('deleted-channel', 100, 5)).toBe(false);
     expect(channelPrivacy('deleted-channel')).toBeUndefined();
-    registerGatewayClient(null);
-    expect(await prepareChannel('general', 30, 5)).toBe(false);
+  });
+
+  it('throws when the gateway never comes up, so no turn runs on a guess', async () => {
+    await expect(prepareChannel('general', 30, 5)).rejects.toThrow('gateway unavailable');
+  });
+
+  it('a private thread fetched for the turn is known private at once (no stale list)', async () => {
+    const { client } = world();
+    registerGatewayClient(client);
+    expect(privateChannelsNow()).toEqual([]); // memo taken before the fetch
+    await prepareChannel('studio-thread', 100, 5);
+    expect(privateChannelsNow()).toEqual(expect.arrayContaining([['studio-thread', 'staff'], ['studio', 'staff']]));
   });
 });

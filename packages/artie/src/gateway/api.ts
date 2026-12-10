@@ -112,7 +112,8 @@ export function channelPrivacy(channelId: string): ChannelLabel | undefined {
 /**
  * Have `channelId` ready for channelPrivacy before a turn runs: wait (bounded) for the
  * gateway to be ready, then fetch the channel when it isn't cached, and a thread's parent
- * when that isn't. Returns false when the channel still can't be placed. Without this a turn
+ * when that isn't. Returns false when the channel still can't be placed, and throws
+ * GatewayUnavailableError when the gateway never came up (no turn on a guess). Without this a turn
  * taken at boot, or in an uncached thread, was labeled by guesswork: written private
  * permanently, and read as a public destination.
  */
@@ -125,16 +126,22 @@ export async function prepareChannel(
   while (!liveClient && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
-  if (!liveClient || !channelId) {
+  if (!liveClient) {
+    // Still no gateway: the turn is not taken (the caller fails the job, the queue retries).
+    throw new GatewayUnavailableError();
+  }
+  if (!channelId) {
     return false;
   }
   const channels = liveClient.channels;
   let channel: any = channels.cache.get(channelId);
   if (!channel) {
     channel = await channels.fetch(channelId).catch(() => null);
+    privateNowMemo = null; // a newly known channel may be a private one
   }
   if (channel?.isThread?.() && !channel.parent && channel.parentId) {
     await channels.fetch(channel.parentId).catch(() => null);
+    privateNowMemo = null;
   }
   return labelOf(channel as LabelableChannel | undefined) !== undefined;
 }

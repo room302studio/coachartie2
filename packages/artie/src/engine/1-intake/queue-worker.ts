@@ -28,15 +28,22 @@ function messageOrigin(message: IncomingMessage): ReturnType<typeof originColumn
   );
 }
 
-/** Ask the gateway to have this channel ready to label. Never fails a turn. */
+/**
+ * Ask the gateway to have this channel ready to label. A channel that can't be placed does
+ * not fail the turn (it runs fail-closed); a gateway that never came up does: the job
+ * throws and the queue retries it, so no turn runs on a guessed label.
+ */
 export async function prepareTurnChannel(channelId: string | null | undefined): Promise<void> {
+  const gateway = await import('../../gateway/api.js');
   try {
-    const gateway = await import('../../gateway/api.js');
     const known = await gateway.prepareChannel(channelId);
     if (!known) {
       logger.warn(`🔒 Channel privacy: ${channelId ?? 'no channel'} could not be placed for this turn; it is treated as unknown (written private, read as public)`);
     }
   } catch (error) {
+    if (error instanceof gateway.GatewayUnavailableError) {
+      throw error;
+    }
     logger.warn('🔒 Channel privacy: could not prepare the turn channel:', error);
   }
 }

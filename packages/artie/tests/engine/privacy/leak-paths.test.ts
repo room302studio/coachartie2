@@ -653,6 +653,39 @@ describe('reaction feedback, old saved tool results, system rules, more stores',
     expect(await scopedOutputsFor(ALICE, ROOM_302, PRIVATE)).toEqual({ creds: 'the bank login is hunter2' });
   });
 
+  it('outside Room 302 nothing changes: another server and DMs keep saved results and system rules', async () => {
+    const { scopedOutputsFor, scopedOutputPrefix } = await import('../../../src/engine/capabilities/variables.js');
+    const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
+    const SB_GUILD = '1420846272545296470';
+    db.run(`INSERT OR REPLACE INTO global_variables (key, value) VALUES (?, 'route 7'), (?, 'dm note')`, [
+      `${scopedOutputPrefix(ALICE, SB_GUILD)}plan`,
+      `${scopedOutputPrefix(ALICE, null)}plan`,
+    ]);
+    expect(await scopedOutputsFor(ALICE, SB_GUILD, 'sbg-anything')).toEqual({ plan: 'route 7' });
+    expect(await scopedOutputsFor(ALICE, null, `dm-${ALICE}`)).toEqual({ plan: 'dm note' });
+
+    db.run(`DELETE FROM learned_rules`);
+    db.run(
+      `INSERT INTO learned_rules (rule_type, scope_id, rule_text, source_tag, confidence, is_active) VALUES ('system', NULL, ?, 'tone', 0.9, 1)`,
+      ['Keep it short about the egret']
+    );
+    const { addLearnedRules } = await import('../../../src/engine/3-context/sources/memories.js');
+    const rulesFor = async (m: any) => {
+      const sources: any[] = [];
+      await addLearnedRules(m, sources);
+      return JSON.stringify(sources);
+    };
+    const elsewhere: any = message(BOB, 'sbg-anything');
+    elsewhere.context = { ...elsewhere.context, guildId: SB_GUILD };
+    expect(await rulesFor(elsewhere)).toContain('egret');
+    const dm: any = message(BOB, `dm-${BOB}`);
+    dm.context = { ...dm.context, guildId: undefined };
+    expect(await rulesFor(dm)).toContain('egret');
+    const ownerDm: any = message(OWNER_USER_ID, `dm-${OWNER_USER_ID}`);
+    ownerDm.context = { ...ownerDm.context, guildId: undefined };
+    expect(await rulesFor(ownerDm)).toContain('egret');
+  });
+
   it('system-wide learned rules stay out of a public prompt and the other group, like guild rules', async () => {
     db.run(`DELETE FROM learned_rules`);
     db.run(

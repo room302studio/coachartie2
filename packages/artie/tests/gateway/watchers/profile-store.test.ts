@@ -136,6 +136,19 @@ describe('saving a profile', () => {
     expect(mayShow(originOfRow(rows[0]), teamDest, NOW)).toBe(false);
   });
 
+  it('a private profile stored with no group is not rewritten under a group: a new row is written', () => {
+    memory('wren: private profile with no group', ['private', ROOM_302, null, null], {
+      guildId: ROOM_302, tags: '["user-profile"]',
+    });
+    const sources = profileSources(db, WHO, ROOM_302, STAFF, NOW);
+    expect(sources.existing).toBeUndefined();
+    expect(saveProfile(db, sources, profile('wren: staff view'))).toBe('created');
+    expect(profiles().map((r) => [r.content, r.origin_group])).toEqual([
+      ['wren: private profile with no group', null],
+      ['wren: staff view', 'staff'],
+    ]);
+  });
+
   it('is updated in place only when it carries the same label; another group gets its own row', () => {
     saveProfile(db, profileSources(db, WHO, ROOM_302, TEAM, NOW), profile('wren: team v1'));
     const again = profileSources(db, WHO, ROOM_302, TEAM, NOW);
