@@ -592,6 +592,17 @@ function engagementSummary(db: any, guildId: string, timeRange: string): string 
 export const communityAnalyticsCapability: RegisteredCapability = {
   name: 'community-analytics',
   emoji: '📈',
+  // Channel names, per-person activity and observation text for a guild the MODEL names:
+  // owner only (EJ, 2026-12-10; it was undeclared, so it answered anyone, about any server).
+  actions: {
+    activity_patterns: { effect: 'read', who: 'owner' },
+    top_contributors: { effect: 'read', who: 'owner' },
+    channel_stats: { effect: 'read', who: 'owner' },
+    topic_trends: { effect: 'read', who: 'owner' },
+    user_profile: { effect: 'read', who: 'owner' },
+    github_activity: { effect: 'read', who: 'owner' },
+    engagement_summary: { effect: 'read', who: 'owner' },
+  },
   supportedActions: [
     'activity_patterns',
     'top_contributors',

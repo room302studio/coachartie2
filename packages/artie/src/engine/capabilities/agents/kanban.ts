@@ -256,6 +256,18 @@ async function handleKanban(
 export const kanbanCapability: RegisteredCapability = {
   name: 'kanban',
   emoji: '📋',
+  // EJ's own task board, shared with his VPS agent: owner only (EJ, 2026-12-10; it was
+  // undeclared, so anyone in any channel could read and move his cards). The writes change a
+  // board outside Discord; approval is off because only EJ can run them and he is asking.
+  actions: {
+    list: { effect: 'read', who: 'owner' },
+    get: { effect: 'read', who: 'owner' },
+    active: { effect: 'read', who: 'owner' },
+    create: { effect: 'outside', who: 'owner', approval: false },
+    move: { effect: 'outside', who: 'owner', approval: false },
+    block: { effect: 'outside', who: 'owner', approval: false },
+    unblock: { effect: 'outside', who: 'owner', approval: false },
+  },
   supportedActions: ['list', 'get', 'create', 'move', 'block', 'unblock', 'active'],
   description:
     'Access the shared kanban board for task coordination with VPS Claude. View active work, create tasks, update status.',

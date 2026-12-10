@@ -25,6 +25,7 @@ import {
   strayDeclarations,
   canonicalParams,
   requiredParamsFor,
+  OWNER_ONLY_REFUSAL,
 } from '../../../src/engine/capabilities/policy.js';
 import { testUserId } from '../../test-ids.js';
 
@@ -55,7 +56,15 @@ const GATE_FLOOR: Record<string, Record<string, string>> = {
     banlist: '', rules: '', user_costs: 'O',
   },
   deep_research: { submit: 'OT', status: '', results: '', harness_status: '' },
-  filesystem: { read_file: '', list_directory: '', exists: '' },
+  // Owner only since 2026-12-10: logs, guild notes and studio docs were readable by anyone.
+  filesystem: { read_file: 'O', list_directory: 'O', exists: 'O' },
+  // EJ's task board and his VPS agent's notes; analytics names channels and people per guild.
+  kanban: { list: 'O', get: 'O', active: 'O', create: 'OT', move: 'OT', block: 'OT', unblock: 'OT' },
+  vps_claude: { briefing: 'O', notes: 'O', read_note: 'O', projects: 'O', status: 'O' },
+  'community-analytics': {
+    activity_patterns: 'O', top_contributors: 'O', channel_stats: 'O', topic_trends: 'O',
+    user_profile: 'O', github_activity: 'O', engagement_summary: 'O',
+  },
   email: { send: 'TA', status: '' },
   scheduler: { remind: 'T', remind_every: 'T', schedule: 'T', cancel: 'T', list: '' },
   'discord-moderation': { timeout: 'T', add_enemy_role: 'T', remove_enemy_role: 'T', escalate: '' },
@@ -106,14 +115,14 @@ const GATE_FLOOR: Record<string, Record<string, string>> = {
  * must ship declared, and a tool that becomes fully declared must be removed from here.
  */
 const KNOWN_UNDECLARED = new Set([
-  'autonomous', 'bot-config', 'calculator', 'community-analytics',
+  'autonomous', 'bot-config', 'calculator',
   'context', 'credit_status', 'diagnose',
   'discord-issue-parser',
   'embedded_mcp', 'flashcard', 'goals', 'image_gen',
-  'kanban', 'morning-briefing', 'n8n_browser', 'pairing',
+  'morning-briefing', 'n8n_browser', 'pairing',
   'quiz-game', 'sb_changelog', 'scrapbook', 'send-metro-file', 'sequence',
   'skills', 'system-info', 'system_monitor', 'tasks', 'trend-watcher', 'tts', 'user-profile',
-  'vision', 'vps_claude', 'web', 'wolfram',
+  'vision', 'web', 'wolfram',
 ]);
 
 function flags(tool: string, action: string): string {
@@ -202,4 +211,27 @@ describe('gatesFor', () => {
   it('approval can be switched off explicitly (owner-run money, e.g. deep_research)', () => {
     expect(gatesFor({ x: { effect: 'money', approval: false } }, 'x').needsApproval).toBe(false);
   });
+});
+
+describe('tools closed to everyone but EJ on 2026-12-10', () => {
+  const CLOSED: Array<[string, string, Record<string, unknown>]> = [
+    ['kanban', 'active', {}],
+    ['vps_claude', 'notes', {}],
+    ['community-analytics', 'channel_stats', { guild_id: '932719842522443928' }],
+    ['filesystem', 'read_file', { path: 'reference-docs/guild-notes/room302studio.md' }],
+    ['filesystem', 'list_directory', { path: 'logs' }],
+  ];
+
+  for (const [tool, action, params] of CLOSED) {
+    it(`${tool}:${action} refuses a non-owner before the handler runs`, async () => {
+      const result = await capabilityRegistry.execute(tool, action, params, undefined, {
+        userId: testUserId('not-the-owner'),
+      });
+      expect(result).toBe(OWNER_ONLY_REFUSAL);
+    });
+
+    it(`${tool}:${action} refuses a caller with no context at all`, async () => {
+      expect(await capabilityRegistry.execute(tool, action, params)).toBe(OWNER_ONLY_REFUSAL);
+    });
+  }
 });

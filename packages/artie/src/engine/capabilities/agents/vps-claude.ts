@@ -201,6 +201,15 @@ async function handleVPSClaude(
 export const vpsClaudeCapability: RegisteredCapability = {
   name: 'vps_claude',
   emoji: '🤖',
+  // The VPS agent's briefings and session notes are EJ's private working notes: owner only
+  // (EJ, 2026-12-10; it was undeclared, so anyone could read them).
+  actions: {
+    briefing: { effect: 'read', who: 'owner' },
+    notes: { effect: 'read', who: 'owner' },
+    read_note: { effect: 'read', who: 'owner' },
+    projects: { effect: 'read', who: 'owner' },
+    status: { effect: 'read', who: 'owner' },
+  },
   supportedActions: ['briefing', 'notes', 'read_note', 'projects', 'status'],
   description:
     "Access VPS Claude's state - briefings, session notes, and project docs. Enables cross-agent awareness.",
