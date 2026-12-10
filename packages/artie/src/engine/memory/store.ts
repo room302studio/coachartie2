@@ -5,6 +5,17 @@ import { mentionsOptedOutUser } from '../../shared/privacy-opt-out.js';
 import { getDatabasePath } from '../../shared/paths.js';
 import { escapeFts5 } from '../../shared/sql-escape.js';
 import { isHiddenLegacyReflection } from './legacy-reflection-filter.js';
+import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
+import { originColumns, type Origin } from '../../shared/channel-privacy.js';
+import { visible, visibleWhere, type Destination } from '../privacy.js';
+
+/**
+ * Every column a recall reads, origin columns included: a row read without its origin would
+ * look unlabeled, and an unlabeled row passes in guilds that don't enforce.
+ */
+const MEMORY_COLUMNS = `id, user_id, content, tags, context, timestamp, importance,
+               metadata, embedding, related_message_id, guild_id, channel_id,
+               origin_privacy, origin_guild_id, origin_channel_id, created_at, updated_at`;
 
 // Memories keyed to blocked users never surface in recall. Memories that merely
 // mention a BANNED user are allowed (policy 2026-07-16: Artie may reference banned users;
@@ -108,6 +119,10 @@ export interface MemoryRecord {
   related_message_id?: string | null; // Changed to string to match shared schema
   guild_id?: string | null; // Discord guild scope
   channel_id?: string | null; // Discord channel scope
+  // Where it was learned (shared/channel-privacy.ts). All null on rows from before 2026-12-10.
+  origin_privacy?: string | null;
+  origin_guild_id?: string | null;
+  origin_channel_id?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -241,11 +256,11 @@ class MemoryStore {
     }
 
     try {
+      ensureOriginColumns('memories');
       // Now using synchronous better-sqlite3 (no await needed)
       const rows = this.coldStorage.all<MemoryRecord>(
         `
-        SELECT id, user_id, content, tags, context, timestamp, importance,
-               metadata, embedding, related_message_id, guild_id, channel_id, created_at, updated_at
+        SELECT ${MEMORY_COLUMNS}
         FROM memories
         ORDER BY timestamp DESC
         LIMIT ${this.maxHotMemories}
@@ -273,8 +288,17 @@ class MemoryStore {
    * Accepts a partial memory (without id) and returns the assigned id
    */
   async storeMemory(
-    memory: Omit<MemoryRecord, 'id' | 'created_at' | 'updated_at'>
+    input: Omit<MemoryRecord, 'id' | 'created_at' | 'updated_at' | 'origin_privacy' | 'origin_guild_id' | 'origin_channel_id'>,
+    origin: Origin | null
   ): Promise<number> {
+    // Where it was learned, written with the row. No origin = private (fail closed).
+    const [originPrivacy, originGuildId, originChannelId] = originColumns(origin);
+    const memory = {
+      ...input,
+      origin_privacy: originPrivacy,
+      origin_guild_id: originGuildId,
+      origin_channel_id: originChannelId,
+    };
     // Generate a temporary negative ID for immediate hot cache storage
     // This will be replaced with the real auto-increment ID after persistence
     const tempId = -Date.now();
@@ -326,10 +350,10 @@ class MemoryStore {
     if (this.coldStorage) {
       try {
         // Now using synchronous better-sqlite3 (no await needed)
+        ensureOriginColumns('memories');
         const row = this.coldStorage.get<MemoryRecord>(
           `
-          SELECT id, user_id, content, tags, context, timestamp, importance,
-                 metadata, embedding, related_message_id, guild_id, channel_id, created_at, updated_at
+          SELECT ${MEMORY_COLUMNS}
           FROM memories WHERE id = ?
         `,
           [id]
@@ -355,7 +379,12 @@ class MemoryStore {
    * Get recent memories for user - fast index lookup
    * SECURITY: Filters by guild_id to prevent cross-guild info leakage
    */
-  async getRecentMemories(userId: string, limit = 10, guildId?: string): Promise<MemoryRecord[]> {
+  async getRecentMemories(
+    userId: string,
+    limit: number,
+    guildId: string | undefined,
+    dest: Destination
+  ): Promise<MemoryRecord[]> {
     const userMemoryIds = this.userIndex.get(userId);
     if (!userMemoryIds) {
       return [];
@@ -368,6 +397,8 @@ class MemoryStore {
         (memory): memory is MemoryRecord =>
           memory !== undefined &&
           isRecallable(memory) &&
+          // Channel privacy, before the slice: private rows must not use up the limit.
+          visible(memory, dest) &&
           // Guild isolation: only return memories from same guild or no guild
           (!guildId || !memory.guild_id || memory.guild_id === guildId)
       )
@@ -387,23 +418,24 @@ class MemoryStore {
           params = [userId, limit];
         }
 
+        const seen = visibleWhere(dest, 'memories');
         // Now using synchronous better-sqlite3 (no await needed)
         const rows = this.coldStorage.all<MemoryRecord>(
           `
-          SELECT id, user_id, content, tags, context, timestamp, importance,
-                 metadata, embedding, related_message_id, guild_id, channel_id, created_at, updated_at
+          SELECT ${MEMORY_COLUMNS}
           FROM memories
           WHERE user_id = ? ${guildFilter}
             AND COALESCE(importance, 5) > 2
             AND COALESCE(tags, '') NOT LIKE '%"observation"%'
             AND COALESCE(tags, '') NOT LIKE '%"daily-summary"%'
+            AND ${seen.sql}
           ORDER BY timestamp DESC
           LIMIT ?
         `,
-          params
+          [...params.slice(0, -1), ...seen.params, limit]
         );
 
-        return rows.filter(isRecallable).slice(0, limit);
+        return rows.filter((m) => isRecallable(m) && visible(m, dest)).slice(0, limit);
       } catch (error) {
         logger.error('Failed to get recent memories from cold storage:', error);
       }
@@ -424,10 +456,11 @@ class MemoryStore {
    */
   keywordSearch(
     query: string,
-    opts: { userId: string; guildIds?: string[]; limit?: number }
+    opts: { userId: string; guildIds?: string[]; limit?: number; dest: Destination }
   ): MemoryRecord[] {
     const match = ftsKeywordQuery(query);
     if (!this.coldStorage || !match) return [];
+    const seen = visibleWhere(opts.dest, 'memories', 'm.');
     const guildIds = (opts.guildIds ?? []).filter(Boolean);
     let scope: string;
     let params: unknown[];
@@ -443,21 +476,25 @@ class MemoryStore {
       const rows = this.coldStorage.all<MemoryRecord>(
         `
         SELECT m.id, m.user_id, m.content, m.tags, m.context, m.timestamp, m.importance,
-               m.metadata, m.related_message_id, m.guild_id, m.channel_id, m.created_at, m.updated_at
+               m.metadata, m.related_message_id, m.guild_id, m.channel_id,
+               m.origin_privacy, m.origin_guild_id, m.origin_channel_id, m.created_at, m.updated_at
         FROM (
           -- FTS first, scope after: with the scope in the same WHERE, SQLite drove the join
           -- from memories and ran MATCH per row (4s on prod; this is ~20ms).
+          -- The 500 best matches are taken before channel privacy applies. In a public
+          -- channel that can crowd out an older public match; it never lets a private one in.
           SELECT rowid, rank FROM memories_fts WHERE memories_fts MATCH ? ORDER BY rank LIMIT 500
         ) f
         JOIN memories m ON m.id = f.rowid
         WHERE ${scope}
           AND COALESCE(m.importance, 5) > 2
+          AND ${seen.sql}
         ORDER BY f.rank - COALESCE(m.importance, 5) * 0.3
         LIMIT ?
         `,
-        [match, ...params, (opts.limit ?? 20) * 2]
+        [match, ...params, ...seen.params, (opts.limit ?? 20) * 2]
       );
-      return rows.filter(isRecallable).slice(0, opts.limit ?? 20);
+      return rows.filter((m) => isRecallable(m) && visible(m, opts.dest)).slice(0, opts.limit ?? 20);
     } catch (error) {
       logger.warn('Keyword memory search failed:', error);
       return [];
@@ -468,18 +505,19 @@ class MemoryStore {
    * Get memories for a specific guild (community knowledge)
    * These are guild-scoped memories like observations, community facts, etc.
    */
-  async getGuildMemories(guildId: string, limit = 10): Promise<MemoryRecord[]> {
+  async getGuildMemories(guildId: string, limit: number, dest: Destination): Promise<MemoryRecord[]> {
     if (!this.coldStorage) {
       return [];
     }
 
     try {
+      const seen = visibleWhere(dest, 'memories');
       const rows = this.coldStorage.all<MemoryRecord>(
         `
-        SELECT id, user_id, content, tags, context, timestamp, importance,
-               metadata, embedding, related_message_id, guild_id, channel_id, created_at, updated_at
+        SELECT ${MEMORY_COLUMNS}
         FROM memories
         WHERE guild_id = ?
+          AND ${seen.sql}
           -- same noise rules as isStaleNoise, in SQL so the LIMIT window isn't all firehose
           AND user_id != 'observational-system'
           AND COALESCE(importance, 5) > 2
@@ -489,9 +527,9 @@ class MemoryStore {
         ORDER BY timestamp DESC
         LIMIT ?
         `,
-        [guildId, limit]
+        [guildId, ...seen.params, limit]
       );
-      return rows.filter(isRecallable);
+      return rows.filter((m) => isRecallable(m) && visible(m, dest));
     } catch (error) {
       logger.error('Failed to get guild memories:', error);
       return [];
@@ -505,8 +543,9 @@ class MemoryStore {
   async searchMemories(
     userId: string,
     query: string,
-    limit = 10,
-    guildId?: string
+    limit: number,
+    guildId: string | undefined,
+    dest: Destination
   ): Promise<MemoryRecord[]> {
     // First try hot cache simple search
     const userMemoryIds = this.userIndex.get(userId) || new Set();
@@ -516,6 +555,7 @@ class MemoryStore {
         (memory): memory is MemoryRecord =>
           memory !== undefined &&
           isRecallable(memory) &&
+          visible(memory, dest) &&
           memory.content.toLowerCase().includes(query.toLowerCase()) &&
           // Guild isolation: only return memories from same guild or no guild
           (!guildId || !memory.guild_id || memory.guild_id === guildId)
@@ -545,22 +585,25 @@ class MemoryStore {
         } else {
           params = [escapedQuery, userId];
         }
+        const seen = visibleWhere(dest, 'memories', 'm.');
 
         // Now using synchronous better-sqlite3 (no await needed)
         const rows = this.coldStorage.all<MemoryRecord>(
           `
           SELECT m.id, m.user_id, m.content, m.tags, m.context, m.timestamp, m.importance,
-                 m.metadata, m.embedding, m.related_message_id, m.created_at, m.updated_at
+                 m.metadata, m.embedding, m.related_message_id, m.guild_id, m.channel_id,
+                 m.origin_privacy, m.origin_guild_id, m.origin_channel_id, m.created_at, m.updated_at
           FROM memories_fts f
           JOIN memories m ON m.rowid = f.rowid
           WHERE f.content MATCH ? AND m.user_id = ? ${guildFilter}
+            AND ${seen.sql}
           ORDER BY m.timestamp DESC
           LIMIT ${limit}
         `,
-          params
+          [...params, ...seen.params]
         );
 
-        return rows.filter(isRecallable);
+        return rows.filter((m) => isRecallable(m) && visible(m, dest));
       } catch (error) {
         logger.error('FTS search failed, falling back to hot cache results:', error);
       }
@@ -581,12 +624,14 @@ class MemoryStore {
     }
 
     try {
+      ensureOriginColumns('memories');
       // Now using synchronous better-sqlite3 (no await needed)
       const result = this.coldStorage.run(
         `
         INSERT INTO memories
-        (user_id, content, tags, context, timestamp, importance, metadata, related_message_id, guild_id, channel_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (user_id, content, tags, context, timestamp, importance, metadata, related_message_id, guild_id, channel_id,
+         origin_privacy, origin_guild_id, origin_channel_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
         [
           memory.user_id,
@@ -599,6 +644,10 @@ class MemoryStore {
           memory.related_message_id || null,
           memory.guild_id || null,
           memory.channel_id || null,
+          // storeMemory always sets a label; a row arriving here without one is private.
+          memory.origin_privacy || 'private',
+          memory.origin_guild_id || null,
+          memory.origin_channel_id || null,
         ]
       );
 

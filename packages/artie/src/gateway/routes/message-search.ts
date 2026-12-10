@@ -26,6 +26,8 @@ import { isBlockedUser } from '../../shared/blocklist.js';
 import { isOptedOut } from '../../shared/privacy-opt-out.js';
 import { SNOWFLAKE } from '../../shared/discord-ids.js';
 import { delay } from '../../shared/async.js';
+import { enforcingGuildIds } from '../../shared/channel-privacy.js';
+import { isPublicPlace, labelOf } from '../channel-label.js';
 
 const SEARCH_MAX_LIMIT = 25;
 const EXCERPT_MAX = 300;
@@ -353,6 +355,24 @@ export function hasTargetedDeny(guild: any, ch: any, conv?: any): boolean {
  * An unknown conversation channel is judged as @everyone, the strict choice.
  */
 export function audienceCanRead(guild: any, fromChannelId: string | undefined): (ch: any) => boolean {
+  const byPermissions = audienceCanReadByPermissions(guild, fromChannelId);
+  // Channel privacy on top of permissions (EJ, 2026-12-10): in a guild that enforces it, a
+  // conversation in a public channel reads only channels labeled public, whatever roles the
+  // people present hold. An unknown conversation channel counts as public, the strict choice.
+  if (!enforcingGuildIds().includes(String(guild.id))) {
+    return byPermissions;
+  }
+  const from: any = fromChannelId && guild.channels.cache.get(String(fromChannelId));
+  if (from && !isPublicPlace(from)) {
+    return byPermissions;
+  }
+  return (ch: any) => {
+    const label = labelOf(ch);
+    return Boolean(label && !label.dm && label.label === 'public') && byPermissions(ch);
+  };
+}
+
+function audienceCanReadByPermissions(guild: any, fromChannelId: string | undefined): (ch: any) => boolean {
   const everyone = guild.roles.everyone;
   let conv: any = fromChannelId && guild.channels.cache.get(String(fromChannelId));
   if (conv?.isThread?.()) {

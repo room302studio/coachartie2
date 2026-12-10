@@ -22,6 +22,7 @@
 import type { Client } from 'discord.js';
 import { type ApiResult, wire } from '../shared/api-result.js';
 import type { TrustedGuildId, TrustedUserId, TrustedChannelId } from '../shared/trusted-ids.js';
+import { labelOf, privateChannelIdsNow, type ChannelLabel, type LabelableChannel } from './channel-label.js';
 
 export type { ApiResult } from '../shared/api-result.js';
 export { isOk, statusText } from '../shared/api-result.js';
@@ -38,6 +39,7 @@ let liveClient: Client | null = null;
 /** Called by the gateway at ClientReady with its client, and with null at shutdown. */
 export function registerGatewayClient(client: Client | null): void {
   liveClient = client;
+  privateNowMemo = null;
 }
 
 function client(): Client {
@@ -92,6 +94,40 @@ export function channelOrParentName(channelId: string): string | undefined {
     return ch.parent?.name || undefined;
   }
   return ch.name || undefined;
+}
+
+/**
+ * A channel's privacy label right now (gateway/channel-label.ts), from the client's cache.
+ * undefined = unknown (gateway down, channel not cached): engine/privacy.ts fails closed on it.
+ * Not lazy like the route modules: this is a cache read on every turn, and channel-label.ts
+ * imports only shared code.
+ */
+export function channelPrivacy(channelId: string): ChannelLabel | undefined {
+  if (!liveClient || !channelId) {
+    return undefined;
+  }
+  return labelOf(liveClient.channels.cache.get(channelId) as LabelableChannel | undefined);
+}
+
+let privateNowMemo: { at: number; client: Client; ids: string[] } | null = null;
+const PRIVATE_NOW_TTL_MS = 5_000;
+
+/**
+ * Channel ids in the enforcing guilds that are private right now (a few seconds stale at
+ * most). Empty when the gateway isn't up: then nothing is "known private", and rows keep the
+ * label they were written with.
+ */
+export function privateChannelsNow(): string[] {
+  if (!liveClient) {
+    return [];
+  }
+  const now = Date.now();
+  if (privateNowMemo && privateNowMemo.client === liveClient && now - privateNowMemo.at < PRIVATE_NOW_TTL_MS) {
+    return privateNowMemo.ids;
+  }
+  const ids = privateChannelIdsNow(liveClient.guilds.cache.values() as Iterable<any>);
+  privateNowMemo = { at: now, client: liveClient, ids };
+  return ids;
 }
 
 /** Artie's own Discord user id, or undefined when the gateway isn't up. */

@@ -36,7 +36,7 @@ import {
 function channelIn(guildId: string) {
   return {
     id: `voice-${guildId}`,
-    guild: { id: guildId, voiceAdapterCreator: vi.fn() },
+    guild: { id: guildId, voiceAdapterCreator: vi.fn(), channels: { cache: new Map() } },
     members: new Map(),
   } as never;
 }

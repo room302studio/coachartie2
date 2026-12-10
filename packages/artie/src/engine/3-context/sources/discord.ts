@@ -13,6 +13,7 @@ import type { ContextSource } from './types.js';
 import { DEBUG } from './types.js';
 import * as gateway from '../../../gateway/api.js';
 import { isSnowflake } from '../../../shared/discord-ids.js';
+import { destinationOfTurn, publicSideMark, visibleWhere } from '../../privacy.js';
 
 /**
  * Add recent messages from guild (Discord server)
@@ -35,22 +36,29 @@ export async function addRecentGuildMessages(
     // Import database dynamically
     const { database } = await import('../../memory/sync-db.js');
 
+    // Channel privacy: this is the one raw copy of messages from OTHER channels, so it is
+    // narrowed to what may be shown where the reply lands (a public channel gets only what
+    // was said in public), before the LIMIT.
+    const dest = destinationOfTurn(message);
+    const seen = visibleWhere(dest, 'messages');
+
     // Fetch recent messages from this guild (deduplicated)
     const recentGuildMessages = await database.all(
       `
-        SELECT value, user_id, created_at
+        SELECT value, user_id, created_at, origin_privacy, origin_guild_id, origin_channel_id
         FROM messages
         WHERE guild_id = ?
           AND user_id != ?
+          AND ${seen.sql}
         ORDER BY created_at DESC
         LIMIT 5
       `,
-      [guildId, message.userId]
+      [guildId, message.userId, ...seen.params]
     );
 
     if (recentGuildMessages && recentGuildMessages.length > 0) {
       const content = `Recent guild activity:\n${recentGuildMessages
-        .map((m: any) => `[${m.user_id}]: ${m.value.substring(0, 200)}`)
+        .map((m: any) => `[${m.user_id}]: ${publicSideMark(m, dest)}${m.value.substring(0, 200)}`)
         .join('\n')}`;
 
       sources.push({

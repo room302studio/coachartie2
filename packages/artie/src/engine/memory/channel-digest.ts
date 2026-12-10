@@ -22,6 +22,7 @@ import { getSyncDb } from '../../shared/db/client.js';
 import { saveChannelDigest, getChannelDigest } from '../../shared/db/channel-digest-store.js';
 import { openRouterService } from '../4-generate/openrouter.js';
 import { MemoryService } from '../capabilities/core/memory.js';
+import { originFor } from '../privacy.js';
 
 interface DigestRequest {
   guildId: string;
@@ -158,7 +159,11 @@ export async function refreshChannelDigest(req: DigestRequest): Promise<DigestRe
       undefined,
       ['channel-fact', slugify(req.guildName), slugify(req.channelName)],
       req.guildId,
-      req.channelId
+      req.channelId,
+      undefined,
+      // Channel privacy: the fact is as private as the channel it was distilled from. It
+      // used to go into the guild-wide pool with nothing saying where it came from.
+      originFor({ guildId: req.guildId, channelId: req.channelId })
     );
   } else if (result.remembered) {
     result.remembered = null; // over today's cap for this channel

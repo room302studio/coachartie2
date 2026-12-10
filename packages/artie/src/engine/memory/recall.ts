@@ -5,6 +5,7 @@ import { MemoryService, PERSONAL_TAG } from '../capabilities/core/memory.js';
 import { memoryStore, recallGuildIds } from './store.js';
 import { isOwner } from '../../shared/config/owner.js';
 import { getSyncDb } from '../../shared/db/client.js';
+import { destinationFor, publicSideMark, visibleWhere, PUBLIC_SIDE_MARK, type Destination } from '../privacy.js';
 
 /**
  * True when `content` names the owner (by Discord id, "ejfox" or the standalone word "EJ").
@@ -22,9 +23,9 @@ export function mentionsOwner(content: string | undefined | null): boolean {
 const UNVERIFIED_OWNER_MENTION_IMPORTANCE_CAP = 6;
 
 /** Old memories that match the question by keyword, scoped like the recency pools. */
-function keywordCandidates(query: string, userId: string, guildId?: string) {
+function keywordCandidates(query: string, userId: string, guildId: string | undefined, dest: Destination) {
   if (!query) return [];
-  const hits = memoryStore.keywordSearch(query, { userId, guildIds: recallGuildIds(guildId) });
+  const hits = memoryStore.keywordSearch(query, { userId, guildIds: recallGuildIds(guildId), dest });
   if (!guildId) return hits;
   return hits.map((m) => guardGuildMentionOfOwner(m, userId));
 }
@@ -83,6 +84,28 @@ interface Candidate {
   importance: number;
   date: string;
   tags: string[];
+  /** Learned in a public channel and shown on the private side: printed with PUBLIC_SIDE_MARK. */
+  fromPublic: boolean;
+}
+
+/**
+ * A pooled memory is either a raw store row (origin columns) or a MemoryService entry (which
+ * already carries fromPublic). Either way: was it learned in public and is it being shown on
+ * the private side?
+ */
+function cameFromPublic(memory: { fromPublic?: boolean; origin_privacy?: string | null }, dest: Destination): boolean {
+  if (typeof memory.fromPublic === 'boolean') {
+    return memory.fromPublic;
+  }
+  return publicSideMark(memory, dest) !== '';
+}
+
+/** The mark goes on when a memory is printed, after dedupe and ranking (both compare content). */
+function shown(memory: Candidate): string {
+  if (memory.fromPublic) {
+    return `${PUBLIC_SIDE_MARK}${memory.content}`;
+  }
+  return memory.content;
 }
 type SemanticMatch = Candidate & {
   semanticScore: number;
@@ -102,9 +125,10 @@ interface RecallOptions {
   minimal?: boolean;
   guildId?: string;
   participants?: string[]; // lowercased name tokens of people present in the conversation
+  dest?: Destination; // where the reply lands; see MemoryEntourageInterface
 }
 
-type OwnMemory = { content: string; importance: number; date: string };
+type OwnMemory = { content: string; importance: number; date: string; fromPublic?: boolean };
 
 /**
  * Asker's own memories at or above this importance always get a slot (Artie's "lossy memory").
@@ -127,26 +151,40 @@ const ABOUT_YOU_MAX_CHARS = 200;
  * importance-10 fact isn't lost behind 60 newer trivial ones, and server-scoped notes about
  * projects or other people never take the "about you" slots (Codex 2026-11-17).
  */
-function personalFacts(userId: string): OwnMemory[] {
+function personalFacts(userId: string, dest: Destination): OwnMemory[] {
   try {
+    // "Fine to use anywhere" is about servers, not about audiences: a fact someone told Artie
+    // in a DM or a private channel stays out of a public channel even when they are the one
+    // asking (EJ, 2026-12-10).
+    const seen = visibleWhere(dest, 'memories');
     return getSyncDb()
-      .all<{ content: string; importance: number; timestamp: string }>(
+      .all<{
+        content: string;
+        importance: number;
+        timestamp: string;
+        origin_privacy: string | null;
+        origin_guild_id: string | null;
+        origin_channel_id: string | null;
+      }>(
         // Tagged "personal" by memory:remember scope="me" only. Older guild-free rows are NOT
         // personal facts (the tool never passed a guild before 2026-11-17, so server notes and
         // notes about other people are in there too); they keep recalling as before, by rank.
-        `SELECT content, importance, timestamp FROM memories
+        `SELECT content, importance, timestamp, origin_privacy, origin_guild_id, origin_channel_id
+           FROM memories
           WHERE user_id = ? AND guild_id IS NULL AND importance >= ?
             AND EXISTS (SELECT 1 FROM json_each(
               CASE WHEN json_valid(memories.tags) THEN memories.tags ELSE '[]' END
             ) WHERE value = '${PERSONAL_TAG}')
+            AND ${seen.sql}
           ORDER BY importance DESC, timestamp DESC LIMIT ?`,
         // Spares, so a fact too long to fit can be skipped for the next one.
-        [userId, ABOUT_YOU_MIN_IMPORTANCE, ABOUT_YOU_SLOTS * 3]
+        [userId, ABOUT_YOU_MIN_IMPORTANCE, ...seen.params, ABOUT_YOU_SLOTS * 3]
       )
       .map((m) => ({
         content: stripCapabilityTags(m.content),
         importance: m.importance,
         date: m.timestamp || '',
+        fromPublic: publicSideMark(m, dest) !== '',
       }));
   } catch (error) {
     logger.warn('about-you lookup failed (recall continues without it):', error);
@@ -175,7 +213,10 @@ export function aboutYou(own: OwnMemory[], maxChars: number): { line: string; pi
     // Whole facts only (a cut-off preference can say the opposite of the full one). A fact that
     // doesn't fit is skipped, not a stop: shorter ones behind it still get their slot, and the
     // skipped one stays in the ranked pool (Codex).
-    const part = m.content;
+    let part = m.content;
+    if (m.fromPublic) {
+      part = `${PUBLIC_SIDE_MARK}${m.content}`;
+    }
     if (part.length > ABOUT_YOU_MAX_CHARS) {
       continue;
     }
@@ -277,7 +318,10 @@ export class MemoryRecaller implements MemoryEntourageInterface {
     }
 
     try {
-      const fetched = await this.fetchCandidates(userId, options.guildId, userMessage);
+      // No destination given: work it out with no channel, which reads as public in a guild
+      // that enforces channel privacy (fail closed).
+      const dest = options.dest ?? destinationFor({ guildId: options.guildId, userId });
+      const fetched = await this.fetchCandidates(userId, options.guildId, userMessage, dest);
       // The about-you line is decided first, sized within at most a third of the real budget,
       // and its exact tokens come out of what ranking gets (Codex 2026-11-17).
       const total = options.maxTokens || DEFAULT_RECALL_TOKENS;
@@ -319,18 +363,22 @@ export class MemoryRecaller implements MemoryEntourageInterface {
   // --------------------------------------------------------------------------
   private async fetchCandidates(
     userId: string,
-    guildId?: string,
-    query = ''
+    guildId: string | undefined,
+    query: string,
+    dest: Destination
   ): Promise<{ candidates: Candidate[]; own: OwnMemory[] }> {
+    // Every pool below is filtered for `dest` where it is read (store.ts, before its LIMIT):
+    // the asker's own memories too, since a fact told in private stays out of a public channel
+    // even when the same person asks.
     // Scoped to this server when there is one (Artie flagged 2026-10-22 that memories from
     // one server were surfacing in another; the data layer could isolate, nobody asked it to).
-    const userMemories = await this.memoryService.getRecentMemories(userId, 60, guildId);
+    const userMemories = await this.memoryService.getRecentMemories(userId, 60, guildId, dest);
 
     let artieMemories: any[] = [];
     // Artie's own reflections are mostly unscoped (no guild_id) and name other servers'
     // people and bits, so inside a server only that server's ones are candidates.
     if (userId !== 'artie-social') {
-      const allArtie = (await this.memoryService.getRecentMemories('artie-social', 150, guildId)).filter(
+      const allArtie = (await this.memoryService.getRecentMemories('artie-social', 150, guildId, dest)).filter(
         (m: any) => !guildId || m.guildId === guildId
       );
       const highImportance = allArtie.filter((m) => (m.importance || 5) >= 7);
@@ -347,7 +395,7 @@ export class MemoryRecaller implements MemoryEntourageInterface {
     // (same idea as user memories being capped at 60); the top-K selection stays tiny.
     let guildMemories: any[] = [];
     if (guildId) {
-      const rawGuildMemories = await memoryStore.getGuildMemories(guildId, 400);
+      const rawGuildMemories = await memoryStore.getGuildMemories(guildId, 400, dest);
       // Security audit 2026-10-26 (sec-abuse.md Critical #2): only the shared guild pool
       // needs this — userMemories is already scoped to the asker, and artieMemories are
       // Artie's own, not a third party's claim about the owner.
@@ -356,9 +404,9 @@ export class MemoryRecaller implements MemoryEntourageInterface {
 
     // Keyword pass: the pools above are recency windows (newest 60/150/400), so without this
     // nothing older than a few months could ever be recalled, however exactly it matched.
-    const keywordMemories = keywordCandidates(query, userId, guildId);
+    const keywordMemories = keywordCandidates(query, userId, guildId, dest);
 
-    const own = personalFacts(userId);
+    const own = personalFacts(userId, dest);
 
     const seen = new Set<string>();
     const candidates = [...keywordMemories, ...userMemories, ...artieMemories, ...guildMemories]
@@ -385,6 +433,7 @@ export class MemoryRecaller implements MemoryEntourageInterface {
           importance: m.importance || 5,
           date: m.timestamp || new Date().toISOString(),
           tags,
+          fromPublic: cameFromPublic(m, dest),
         };
       });
     return { candidates, own };
@@ -487,7 +536,7 @@ export class MemoryRecaller implements MemoryEntourageInterface {
     }
 
     const content = `This reminds me of: ${top
-      .map((m) => `${m.content}${this.semanticReason(m)}`)
+      .map((m) => `${shown(m)}${this.semanticReason(m)}`)
       .join(', and also ')}.`;
     return {
       content,
@@ -661,7 +710,7 @@ export class MemoryRecaller implements MemoryEntourageInterface {
     }
 
     const content = `${this.temporalFraming(top)}: ${top
-      .map((m) => `${m.content}${this.temporalReason(m)}`)
+      .map((m) => `${shown(m)}${this.temporalReason(m)}`)
       .join(', and ')}.`;
     return {
       content,

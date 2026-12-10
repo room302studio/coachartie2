@@ -2,6 +2,9 @@ import { MemoryService, memoryCapability } from '../../../../src/engine/capabili
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { testGuildId, testUserId as brandUserId } from '../../../test-ids.js';
 
+// Not about channel privacy (tests/engine/privacy/ is): a destination that sees everything.
+const ALL = { kind: 'owner-dm' } as const;
+
 describe('Memory Capability', () => {
   let memoryService: MemoryService;
   const testUserId = brandUserId('test-user-memory');
@@ -52,7 +55,9 @@ describe('Memory Capability', () => {
       const result = await memoryService.recall(
         'nonexistent-user',
         'completely unrelated query xyz',
-        5
+        5,
+        undefined,
+        ALL
       );
 
       expect(result).toContain('No memories found');
@@ -69,7 +74,7 @@ describe('Memory Capability', () => {
     // reading the id back out of getRecentMemories right before use (instead of parsing it
     // out of remember()'s return string) avoids racing that swap.
     async function latestMemoryId(userId: string): Promise<number> {
-      const [latest] = await memoryService.getRecentMemories(userId, 1);
+      const [latest] = await memoryService.getRecentMemories(userId, 1, undefined, ALL);
       if (!latest || latest.id === undefined) {
         throw new Error('expected at least one recent memory');
       }
@@ -80,12 +85,12 @@ describe('Memory Capability', () => {
       await memoryService.remember(testUserId, 'temporary fact to forget', '', 5);
       const id = await latestMemoryId(testUserId);
 
-      const result = await memoryService.forgetMemory(testUserId, id);
+      const result = await memoryService.forgetMemory(testUserId, id, undefined, ALL);
       expect(result).toContain('Forgot memory');
     });
 
     it('throws (loud, not a quiet ❌ string) for a nonexistent id', async () => {
-      await expect(memoryService.forgetMemory(testUserId, 999999999)).rejects.toThrow(
+      await expect(memoryService.forgetMemory(testUserId, 999999999, undefined, ALL)).rejects.toThrow(
         'Memory not found'
       );
     });
@@ -94,7 +99,7 @@ describe('Memory Capability', () => {
       await memoryService.remember(testUserId, 'owned by test user', '', 5);
       const id = await latestMemoryId(testUserId);
 
-      await expect(memoryService.forgetMemory('a-different-user', id)).rejects.toThrow(
+      await expect(memoryService.forgetMemory('a-different-user', id, undefined, ALL)).rejects.toThrow(
         'Unauthorized'
       );
     });
@@ -180,7 +185,7 @@ describe('Memory Capability', () => {
 
   describe('Pin operation', () => {
     it('throws (loud) for a nonexistent id instead of returning a ❌ string', async () => {
-      await expect(memoryService.pinMemory(testUserId, 999999999)).rejects.toThrow('not found');
+      await expect(memoryService.pinMemory(testUserId, 999999999, undefined, ALL)).rejects.toThrow('not found');
     });
   });
 });

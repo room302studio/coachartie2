@@ -7,7 +7,8 @@
  */
 import { getSyncDb } from '../../../shared/db/client.js';
 import { isOwner } from '../../../shared/config/owner.js';
-import { SELF_VISIBLE_SQL, selfVisibleParams } from '../core/memory.js';
+import { selfVisible } from '../core/memory.js';
+import type { Destination } from '../../privacy.js';
 
 const CHANGED_WINDOW_DAYS = 30;
 const MAX_CANDIDATES = 8;
@@ -177,7 +178,12 @@ export function rulesReport(
 }
 
 /** Live prompts plus their previous versions, and the self-notes this viewer may see here. */
-export function loadRulesReport(viewerId: string, guildId?: string, now: Date = new Date()): string {
+export function loadRulesReport(
+  viewerId: string,
+  guildId: string | undefined,
+  dest: Destination,
+  now: Date = new Date()
+): string {
   const db = getSyncDb();
   // CAST: some prompt rows are stored as BLOBs (PROMPT_SYSTEM, an old PROMPT_SECURITY_REMINDER
   // version) and come back as Buffers; the first live call died on `text.split` (2026-11-21).
@@ -199,9 +205,12 @@ export function loadRulesReport(viewerId: string, guildId?: string, now: Date = 
   // self-notes carry their audience in metadata, not guild_id, which is always NULL for them.
   let guild: string | null = null;
   if (guildId) guild = guildId;
+  // Plus channel privacy (selfVisible): a note written in a private channel stays out of a
+  // public channel's report.
+  const seen = selfVisible(viewerId, guild, dest);
   const notes = db.all<Note>(
-    `SELECT id, CAST(content AS TEXT) AS content, importance FROM memories WHERE ${SELF_VISIBLE_SQL}`,
-    selfVisibleParams(viewerId, guild)
+    `SELECT id, CAST(content AS TEXT) AS content, importance FROM memories WHERE ${seen.sql}`,
+    seen.params
   );
   return rulesReport(live, notes, now, isOwner(viewerId));
 }

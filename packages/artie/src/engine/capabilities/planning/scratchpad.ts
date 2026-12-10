@@ -2,6 +2,13 @@ import { logger } from '../../../shared/logger.js';
 import { GUILD_NOTES_DIR, getGuildDocsRoot } from '../../../shared/paths.js';
 import { getGuildConfig } from '../../../shared/config/guilds.js';
 import { RegisteredCapability, CapabilityContext } from '../registry.js';
+import {
+  destinationFor,
+  isPublicDestination,
+  originFor,
+  PUBLIC_CHANNEL_REFUSAL,
+  PUBLIC_SIDE_MARK,
+} from '../../privacy.js';
 import { readFile, writeFile, mkdir, rename } from 'fs/promises';
 import { dirname, resolve } from 'path';
 
@@ -273,7 +280,21 @@ Use it for community quirks, recurring questions, solutions that worked. Facts a
     );
 
     // Use content from params or from capability content
-    const text = content || _content || '';
+    let text = content || _content || '';
+
+    // Channel privacy: the pad is one file of notes from every channel, so it is private as
+    // a whole. From a public channel Artie can still add to it, but can't read it back,
+    // replace it or wipe it; what he adds there is marked as coming from the public side.
+    // A context-less internal caller is not a reply anywhere and is left alone.
+    if (context && isPublicDestination(destinationFor(context))) {
+      if (action === 'read' || action === 'write' || action === 'clear') {
+        return PUBLIC_CHANNEL_REFUSAL;
+      }
+    }
+    const addsText = action === 'note' || action === 'append' || action === 'section';
+    if (context && addsText && text && originFor(context).label === 'public') {
+      text = `${PUBLIC_SIDE_MARK}${text}`;
+    }
 
     logger.info(`📝 Scratchpad [${guildId}]: ${action}${sectionSuffix(section)}`);
 

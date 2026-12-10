@@ -13,11 +13,16 @@ import {
   PROMISE_WINDOW_DAYS,
   waitNote,
   withApprovalStatus,
+  type PromiseAudience,
 } from '../../../../src/shared/db/promise-store.js';
 import { createPendingAction, resolvePendingAction } from '../../../../src/shared/pending-actions.js';
 import { promisesCapability } from '../../../../src/engine/capabilities/core/promises.js';
 import { promisesLine } from '../../../../src/engine/3-context/sources/last-time.js';
 import { OWNER_USER_ID } from '../../../../src/shared/config/owner.js';
+
+// These tests are about server/DM scope, not channel privacy (tests/engine/privacy/ has
+// that): an audience that sees everything.
+const ALL: PromiseAudience = { dest: { kind: 'owner-dm' }, privateNow: new Set() };
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -31,7 +36,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   resetPromiseStoreState();
-  listOpenPromises('warmup', null); // creates the table
+  listOpenPromises('warmup', null, ALL); // creates the table
   getSyncDb().exec('DELETE FROM artie_promises');
 });
 
@@ -41,19 +46,19 @@ describe('promise store scope', () => {
     addPromise({ userId: 'u1', guildId: 'gA', channelId: 'c1', text: 'server A thing' });
     addPromise({ userId: 'u1', guildId: 'gB', channelId: 'c2', text: 'server B thing' });
 
-    expect(listOpenPromises('u1', 'gA').map((p) => p.text)).toEqual(['server A thing']);
-    expect(listOpenPromises('u1', 'gB').map((p) => p.text)).toEqual(['server B thing']);
+    expect(listOpenPromises('u1', 'gA', ALL).map((p) => p.text)).toEqual(['server A thing']);
+    expect(listOpenPromises('u1', 'gB', ALL).map((p) => p.text)).toEqual(['server B thing']);
     // In their own DM they see all of theirs: they were there for each one.
-    expect(listOpenPromises('u1', null)).toHaveLength(3);
+    expect(listOpenPromises('u1', null, ALL)).toHaveLength(3);
     // Nobody else's.
-    expect(listOpenPromises('u2', null)).toHaveLength(0);
+    expect(listOpenPromises('u2', null, ALL)).toHaveLength(0);
   });
 
   it(`stops showing open promises older than ${PROMISE_WINDOW_DAYS} days`, () => {
     const now = Date.now();
     addPromise({ userId: 'u1', guildId: null, channelId: null, text: 'ancient' }, now - (PROMISE_WINDOW_DAYS + 1) * DAY);
     addPromise({ userId: 'u1', guildId: null, channelId: null, text: 'recent' }, now - DAY);
-    expect(listOpenPromises('u1', null, now).map((p) => p.text)).toEqual(['recent']);
+    expect(listOpenPromises('u1', null, ALL, now).map((p) => p.text)).toEqual(['recent']);
   });
 
   it('caps open promises per person and validates text', () => {
@@ -75,10 +80,10 @@ describe('promises tool', () => {
       { userId: 'u1', guildId: 'gA', channelId: 'c1' }
     );
     expect(out).toContain('✅');
-    const rows = listOpenPromises('u1', 'gA');
+    const rows = listOpenPromises('u1', 'gA', ALL);
     expect(rows).toHaveLength(1);
     expect(rows[0].guild_id).toBe('gA');
-    expect(listOpenPromises('someone-else', null)).toHaveLength(0);
+    expect(listOpenPromises('someone-else', null, ALL)).toHaveLength(0);
   });
 
   it('refuses with no caller', async () => {
@@ -94,7 +99,7 @@ describe('promises tool', () => {
     expect(other).not.toContain('review the PR');
     const mine = await call({ action: 'done', id }, { userId: 'u1', guildId: 'gA' });
     expect(mine).toContain('done');
-    expect(listOpenPromises('u1', 'gA')).toHaveLength(0);
+    expect(listOpenPromises('u1', 'gA', ALL)).toHaveLength(0);
     expect(await call({ action: 'drop', id }, { userId: 'u1', guildId: 'gA' })).toContain("don't see");
   });
 
@@ -106,7 +111,7 @@ describe('promises tool', () => {
     expect(listed).not.toContain('secret dm promise');
     const closed = await call({ action: 'drop', id }, { userId: OWNER_USER_ID, guildId: 'gA' });
     expect(closed).not.toContain('secret dm promise');
-    expect(listOpenPromises(OWNER_USER_ID, null)).toHaveLength(1);
+    expect(listOpenPromises(OWNER_USER_ID, null, ALL)).toHaveLength(1);
     // From the DM it works.
     expect(await call({ action: 'drop', id }, { userId: OWNER_USER_ID })).toContain('dropped');
   });
@@ -132,7 +137,7 @@ describe('promises waiting on an approval', () => {
     await call({ action: 'add', text: 'an older plain one' }, { userId: 'u1' });
 
     resolvePendingAction(mine, 'approved', OWNER_USER_ID);
-    const views = withApprovalStatus(listOpenPromises('u1', null));
+    const views = withApprovalStatus(listOpenPromises('u1', null, ALL));
     // The actionable one (approval resolved) comes first, ahead of creation order.
     expect(views[0].text).toBe('ping once EJ approves the issue');
     const line = promisesLine(views) ?? '';

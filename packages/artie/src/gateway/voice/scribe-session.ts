@@ -30,6 +30,7 @@ import { isBlockedUser } from '../../shared/blocklist.js';
 import * as engine from '../../engine/api.js';
 import { pcmToWav, pcmDurationSeconds, stereoToMonoPcm16 } from './wav.js';
 import { postIssueCallouts, clearMeetingCallouts, startMeetingCallouts } from './scribe-issue-callouts.js';
+import { mayQuoteInto, type LabelableChannel } from '../channel-label.js';
 import {
   SILENCE_MS,
   isUtteranceLongEnough,
@@ -279,6 +280,18 @@ async function joinAndStart(input: {
 }): Promise<StartVoiceResult> {
   const { client, channel, textChannelId, startedBy, summaryOnly } = input;
   const guildId = channel.guild.id;
+
+  // Channel privacy: the summary is what the call said, posted where `textChannelId` is.
+  // A call in a private voice channel never gets its notes posted in a public channel.
+  // A text channel that isn't cached is judged by a stand-in with only its guild: unknown,
+  // so it reads as public in a guild that enforces privacy.
+  const home = channel.guild.channels.cache.get(textChannelId) ?? { id: textChannelId, guildId };
+  if (!mayQuoteInto(channel as LabelableChannel, home as LabelableChannel)) {
+    return {
+      ok: false,
+      reason: 'That call is in a private channel and the notes would land in a public one. Start it from a private channel.',
+    };
+  }
 
   // A scheduled auto-scribe meeting (summaryOnly) is EJ's standing ask and costs cents
   // (per-utterance STT + one summary), so the critical-runway gate only applies to ad-hoc /scribe.

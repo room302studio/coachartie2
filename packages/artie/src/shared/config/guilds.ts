@@ -95,6 +95,20 @@ export interface GuildConfig {
    * wins over the guild's issueRepo. Names, not ids: these are the channels people call by name.
    */
   channelIssueRepos?: Record<string, string>;
+  /**
+   * Channel privacy (shared/channel-privacy.ts). `mode`:
+   * - 'enforce': a channel is public only in a 🌐 sidebar group that @everyone can view; a
+   *   public channel's replies see only what was learned in public, and rows stored before
+   *   labels existed count as private.
+   * - 'label-only' (the default when unset): new writes are labeled, nothing changes for
+   *   unlabeled rows, and only rows labeled private in an enforcing guild are kept out.
+   * `channelLabels` overrides the label of single channels, keyed by channel id (a thread
+   * follows its parent's entry). Use it for a channel whose group can't carry the marker.
+   */
+  privacy?: {
+    mode: 'enforce' | 'label-only';
+    channelLabels?: Record<string, 'public' | 'private'>;
+  };
 }
 
 export const SB_REPO = 'Subway-Builder/metro-maker4';
@@ -109,6 +123,9 @@ export const GUILD_CONFIGS: Record<string, GuildConfig> = {
     type: 'working',
     name: 'Room 302 Studio',
     scratchpadPath: 'reference-docs/guild-notes/room302studio.md',
+    // EJ, 2026-12-10: the studio has public channels (#general, #show-and-tell, #🤖robot) next
+    // to private ones. What Artie learns in a 🔒 group never reaches a reply in a 🌐 group.
+    privacy: { mode: 'enforce' },
     // Observe ALL channels for memory formation (empty array = all channels)
     observationChannels: [],
     // Mention-only: Artie responds when @mentioned or DMed, not to un-addressed questions.

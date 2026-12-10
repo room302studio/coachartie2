@@ -10,6 +10,23 @@ import { JOB_TIMEOUT_MS } from '../5-tool-loop/timeouts.js';
 import { jobTracker } from './job-tracker.js';
 import { shouldSkipPassiveGeneration } from './passive-observation.js';
 import type { Worker } from 'bullmq';
+import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
+import { originColumns, originFor } from '../privacy.js';
+
+/**
+ * Origin columns for a stored chat message: the channel it was said in, labeled as that
+ * channel is right now (engine/privacy.ts). Readers that cross channels (last-time, the
+ * guild-activity fallback) filter on these; an unknown channel is stored private.
+ */
+function messageOrigin(message: IncomingMessage): [string, string | null, string | null] {
+  ensureOriginColumns('messages');
+  return originColumns(
+    originFor({
+      guildId: message.context?.guildId,
+      channelId: message.context?.channelId || message.respondTo?.channelId,
+    })
+  );
+}
 
 // Per-user processing lock to prevent parallel responses to the same user
 const USER_LOCK_TTL_SEC = 300; // matches global job timeout
@@ -109,8 +126,9 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
           const { database } = await import('../memory/sync-db.js');
           await database.run(
             `
-              INSERT INTO messages (value, user_id, message_type, channel_id, guild_id, metadata, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+              INSERT INTO messages (value, user_id, message_type, channel_id, guild_id, metadata, created_at,
+                                    origin_privacy, origin_guild_id, origin_channel_id)
+              VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)
             `,
             [
               message.message,
@@ -121,6 +139,7 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
               // The reply row stores this as related_message_id, so history can pair a question
               // with its own answer instead of guessing by row distance (Codex crew 2026-11-18).
               JSON.stringify({ messageId: message.id }),
+              ...messageOrigin(message),
             ]
           );
           logger.info(`💾 Stored Discord message in database for context history`);
@@ -208,8 +227,9 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
             const { database } = await import('../memory/sync-db.js');
             await database.run(
               `
-                INSERT INTO messages (value, user_id, message_type, channel_id, guild_id, role, related_message_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                INSERT INTO messages (value, user_id, message_type, channel_id, guild_id, role, related_message_id, created_at,
+                                      origin_privacy, origin_guild_id, origin_channel_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)
               `,
               [
                 response,
@@ -219,6 +239,7 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
                 message.context?.guildId || null,
                 'assistant',
                 message.id,
+                ...messageOrigin(message),
               ]
             );
             logger.debug(`[consumer] Stored Artie response for ${message.id}`);
@@ -275,8 +296,9 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
             const { database } = await import('../memory/sync-db.js');
             await database.run(
               `
-                INSERT INTO messages (value, user_id, message_type, channel_id, guild_id, role, related_message_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                INSERT INTO messages (value, user_id, message_type, channel_id, guild_id, role, related_message_id, created_at,
+                                      origin_privacy, origin_guild_id, origin_channel_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?)
               `,
               [
                 response,
@@ -286,6 +308,7 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
                 message.context?.guildId || null,
                 'assistant', // Mark as assistant role
                 message.id, // Links back to the user's message
+                ...messageOrigin(message),
               ]
             );
             logger.info(`Stored Artie's response in messages table (related to ${message.id})`);

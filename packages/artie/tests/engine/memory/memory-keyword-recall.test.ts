@@ -10,6 +10,8 @@ const PRIVATE = 'guild-private';
 const OTHER = 'guild-other';
 
 let store: typeof import('../../../src/engine/memory/store.js');
+// Not about channel privacy (tests/engine/privacy/ is): a destination that sees everything.
+const ALL = { kind: 'owner-dm' } as const;
 let db: ReturnType<typeof import('../../../src/shared/db/client.js').getSyncDb>;
 
 beforeAll(async () => {
@@ -71,7 +73,7 @@ describe('keywordSearch', () => {
   it('finds an old memory by keyword, ranked over weak matches', () => {
     const weak = insert('u2', 'We watched a movie once', GUILD, 3, '2026-10-01T00:00:00Z');
     const bee = insert('artie-social', 'The meow incident: "the bee movie but every word is meow", plus jailbreak trolls', GUILD, 7);
-    const hits = store.memoryStore.keywordSearch('do you remember the bee movie incident', { userId: 'ej', guildIds: [GUILD] });
+    const hits = store.memoryStore.keywordSearch('do you remember the bee movie incident', { userId: 'ej', guildIds: [GUILD], dest: ALL });
     expect(hits.map((m) => m.id)).toEqual([bee, weak]);
   });
 
@@ -80,7 +82,7 @@ describe('keywordSearch', () => {
     const mine = insert('ej', 'my own unscoped bee movie note', null);
     const theirs = insert('u3', 'someone else unscoped bee movie note', null);
     const ids = store.memoryStore
-      .keywordSearch('bee movie', { userId: 'ej', guildIds: [GUILD] })
+      .keywordSearch('bee movie', { userId: 'ej', guildIds: [GUILD], dest: ALL })
       .map((m) => m.id);
     expect(ids).toEqual([mine]);
     expect(ids).not.toContain(theirs);
@@ -90,17 +92,17 @@ describe('keywordSearch', () => {
     const main = insert('artie-social', 'bee movie incident', GUILD);
     insert('u3', 'bee movie from u3 in no guild', null);
     expect(
-      store.memoryStore.keywordSearch('bee movie', { userId: 'ej', guildIds: [PRIVATE] }).map((m) => m.id)
+      store.memoryStore.keywordSearch('bee movie', { userId: 'ej', guildIds: [PRIVATE], dest: ALL }).map((m) => m.id)
     ).toEqual([]);
     expect(
-      store.memoryStore.keywordSearch('bee movie', { userId: 'ej', guildIds: [PRIVATE, GUILD] }).map((m) => m.id)
+      store.memoryStore.keywordSearch('bee movie', { userId: 'ej', guildIds: [PRIVATE, GUILD], dest: ALL }).map((m) => m.id)
     ).toEqual([main]);
-    expect(store.memoryStore.keywordSearch('bee movie', { userId: 'ej' }).map((m) => m.id)).toEqual([main]);
+    expect(store.memoryStore.keywordSearch('bee movie', { userId: 'ej', dest: ALL }).map((m) => m.id)).toEqual([main]);
   });
 
   it('skips noise (low importance, observations)', () => {
     insert('artie-social', 'bee movie low importance', GUILD, 2);
     insert('observational-system', 'bee movie observed', GUILD, 6);
-    expect(store.memoryStore.keywordSearch('bee movie', { userId: 'ej', guildIds: [GUILD] })).toEqual([]);
+    expect(store.memoryStore.keywordSearch('bee movie', { userId: 'ej', guildIds: [GUILD], dest: ALL })).toEqual([]);
   });
 });
