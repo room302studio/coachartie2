@@ -48,6 +48,20 @@ afterEach(() => {
   registerGatewayClient(null);
 });
 
+describe('startup: configured group categories', () => {
+  it('a configured category the guild does not have is logged when the client is registered', async () => {
+    const { logger } = await import('../../src/shared/logger.js');
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+    registerGatewayClient(world().client);
+    const lines = warn.mock.calls.map((c) => String(c[0])).filter((line) => line.includes('has no category'));
+    // The fixture guild has none of the four as cached categories.
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toContain('1148305995735511050');
+    expect(lines[0]).toContain('"staff"');
+    warn.mockRestore();
+  });
+});
+
 describe('prepareChannel', () => {
   it('waits for the gateway instead of guessing, then labels the channel', async () => {
     const { client } = world();

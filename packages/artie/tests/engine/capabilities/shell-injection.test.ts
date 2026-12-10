@@ -94,6 +94,21 @@ describe('context and diagnose', () => {
     expect(h.calls).toEqual([]);
   });
 
+  it('the old hello-world names still reach ping for anyone', async () => {
+    expect(String(await capabilityRegistry.execute('hello-world', 'greet', {}, undefined, STRANGER))).toContain('pong');
+  });
+
+  it("the sandbox tool hands EJ's command to the container's bash, not the host shell", async () => {
+    const command = 'echo "$(hostname)" `id` $HOME';
+    await capabilityRegistry.execute('sandbox', 'exec', { command }, undefined, EJ);
+    const run = h.calls.find((c) => c.args.includes('-c'));
+    expect(run?.file).toBe('docker');
+    expect(run?.args.slice(-3)).toEqual(['/bin/bash', '-c', command]);
+    expect(run?.args).toEqual(expect.arrayContaining(['-w', '/workspace', '-e', 'GITHUB_TOKEN']));
+    expect(run?.args.some((a) => a.includes('='))).toBe(false); // secrets by name only
+    expect(h.exec).not.toHaveBeenCalled();
+  });
+
   it("pass EJ's path, file, service and line count as arguments, never inside the script", async () => {
     await capabilityRegistry.execute('context', 'what', { path: ATTACK }, undefined, EJ);
     expectOnlyAsArgument(ATTACK);

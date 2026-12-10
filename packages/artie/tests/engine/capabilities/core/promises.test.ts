@@ -66,6 +66,24 @@ describe('promise store scope', () => {
     expect(listOpenPromises('u2', null, ALL)).toHaveLength(0);
   });
 
+  // Channel privacy must not take this away: Subway Builder only labels, it doesn't enforce.
+  it("a promise made in a server that doesn't enforce channel privacy still shows in that person's own DM", () => {
+    const SUBWAY_BUILDER = '1420846272545296470';
+    const ROOM_302 = '932719842522443928';
+    addPromise({
+      userId: 'u1', guildId: SUBWAY_BUILDER, channelId: 'sbg1', text: 'send the linux build',
+      origin: { label: 'private', guildId: SUBWAY_BUILDER, channelId: 'sbg1', group: null },
+    });
+    addPromise({
+      userId: 'u1', guildId: ROOM_302, channelId: 'studio', text: 'check the payroll export',
+      origin: { label: 'private', guildId: ROOM_302, channelId: 'studio', group: 'staff' },
+    });
+    const ownDm: PromiseAudience = { dest: { kind: 'dm', userId: 'u1', channelId: 'dm-u1' }, privateNow: new Map() };
+    expect(listOpenPromises('u1', null, ownDm).map((p) => p.text)).toEqual(['send the linux build']);
+    const someoneElse: PromiseAudience = { dest: { kind: 'dm', userId: 'u2', channelId: 'dm-u2' }, privateNow: new Map() };
+    expect(listOpenPromises('u1', null, someoneElse)).toHaveLength(0);
+  });
+
   it(`stops showing open promises older than ${PROMISE_WINDOW_DAYS} days`, () => {
     const now = Date.now();
     addPromise({ userId: 'u1', guildId: null, channelId: null, text: 'ancient' }, now - (PROMISE_WINDOW_DAYS + 1) * DAY);

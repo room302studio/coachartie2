@@ -20,12 +20,11 @@
 
 import { logger } from '../../../shared/logger.js';
 import { delay } from '../../../shared/async.js';
-import { exec, execFile } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { RegisteredCapability } from '../registry.js';
 import { marked } from 'marked';
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
 // =====================================================================================
@@ -64,6 +63,35 @@ async function execInContainer(argv: string[], timeout: number = 30000) {
     ['exec', '-e', 'GITHUB_TOKEN', '-e', 'OPENAI_API_KEY', containerName, ...argv],
     { timeout, maxBuffer: 1024 * 1024 * 5, env: process.env }
   );
+}
+
+/**
+ * Run a shell command line inside the container: docker gets an argv array, and the command
+ * is one argument to the CONTAINER's bash. (EJ's review, 2026-12-10.) The four callers below
+ * used to build `docker exec … /bin/bash -c "<JSON-quoted command>"` as one string for the
+ * HOST shell, so `$(…)`, backticks and `$VAR` inside the command were expanded on the VPS
+ * before the container ever saw it, and `cwd` was pasted in unquoted.
+ */
+async function bashInContainer(
+  command: string,
+  options: { cwd?: string; secrets?: boolean; timeout?: number } = {}
+) {
+  const containerName = process.env.SANDBOX_CONTAINER_NAME || 'coachartie-sandbox';
+  const argv = ['exec'];
+  if (options.cwd) {
+    argv.push('-w', options.cwd);
+  }
+  if (options.secrets) {
+    // By NAME only: docker reads the values from this process's environment.
+    argv.push('-e', 'GITHUB_TOKEN', '-e', 'OPENAI_API_KEY');
+  }
+  argv.push(containerName, '/bin/bash', '-c', command);
+  const { stdout, stderr } = await execFileAsync('docker', argv, {
+    timeout: options.timeout ?? 30000,
+    maxBuffer: 1024 * 1024 * 5,
+    env: process.env,
+  });
+  return { stdout: String(stdout), stderr: String(stderr) };
 }
 
 // Helper to ensure tmux session exists
@@ -231,17 +259,9 @@ Use an explicit heredoc in your command instead.`;
           // Use default cwd
         }
 
-        const containerName = process.env.SANDBOX_CONTAINER_NAME || 'coachartie-sandbox';
-        // SECURITY: pass secrets by NAME only (-e VAR, no =value). Docker pulls
-        // the values from this process's env (passed as env below), so the token
-        // values never appear in the command string — which gets logged on failure.
-        const dockerCommand = `docker exec -w ${cwd} -e GITHUB_TOKEN -e OPENAI_API_KEY ${containerName} /bin/bash -c ${JSON.stringify(execCommand)}`;
-
-        const { stdout, stderr } = await execAsync(dockerCommand, {
-          timeout,
-          maxBuffer: 1024 * 1024 * 5,
-          env: process.env,
-        });
+        // SECURITY: secrets go by NAME only (-e VAR, no =value), and nothing passes through
+        // the host shell (bashInContainer above).
+        const { stdout, stderr } = await bashInContainer(execCommand, { cwd, secrets: true, timeout });
 
         // Truncate if needed
         const truncatedStdout = truncateOutput(stdout.trim());
@@ -441,14 +461,7 @@ interface EditParams {
 
 // Execute in sandbox container
 async function editExecInContainer(command: string, timeout: number = 30000) {
-  const containerName = process.env.SANDBOX_CONTAINER_NAME || 'coachartie-sandbox';
-  const dockerCommand = `docker exec ${containerName} /bin/bash -c ${JSON.stringify(command)}`;
-
-  return await execAsync(dockerCommand, {
-    timeout,
-    maxBuffer: 1024 * 1024 * 5,
-    env: process.env,
-  });
+  return await bashInContainer(command, { timeout });
 }
 
 // Read file with line numbers (like Claude Code's Read tool)
@@ -764,14 +777,7 @@ interface GitParams {
 
 // Execute in sandbox container
 async function gitExecInContainer(command: string, timeout: number = 30000) {
-  const containerName = process.env.SANDBOX_CONTAINER_NAME || 'coachartie-sandbox';
-  const dockerCommand = `docker exec -w /workspace ${containerName} /bin/bash -c ${JSON.stringify(command)}`;
-
-  return await execAsync(dockerCommand, {
-    timeout,
-    maxBuffer: 1024 * 1024 * 5,
-    env: process.env,
-  });
+  return await bashInContainer(command, { cwd: '/workspace', timeout });
 }
 
 // Truncate long output intelligently
@@ -977,14 +983,7 @@ interface SearchParams {
 
 // Execute in sandbox container
 async function searchExecInContainer(command: string, timeout: number = 30000) {
-  const containerName = process.env.SANDBOX_CONTAINER_NAME || 'coachartie-sandbox';
-  const dockerCommand = `docker exec ${containerName} /bin/bash -c ${JSON.stringify(command)}`;
-
-  return await execAsync(dockerCommand, {
-    timeout,
-    maxBuffer: 1024 * 1024 * 5,
-    env: process.env,
-  });
+  return await bashInContainer(command, { timeout });
 }
 
 // Find files by pattern (like Glob)
