@@ -102,7 +102,14 @@ async function writeAnswer(session: { sessionId: string; guildId: string; voiceC
     userId,
     undefined,
     process.env.CALL_MODEL || 'anthropic/claude-sonnet-5.5',
-    { guildId: session.guildId, maxTokens: 200, stepType: 'call_reply', reasoning: { enabled: false }, promptCache: '5m' }
+    {
+      guildId: session.guildId,
+      maxTokens: 800,
+      stepType: 'call_reply',
+      // Not `enabled: false`: Sonnet 5.5 refuses that with a 400. Low still answers in ~1 s.
+      reasoning: { effort: 'low' },
+      promptCache: '5m',
+    }
   );
 }
 
