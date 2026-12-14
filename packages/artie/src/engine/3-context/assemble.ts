@@ -53,7 +53,7 @@ import { selfNotesLine } from '../capabilities/core/memory.js';
 import { getJarTippedUsd } from '../budget/jar-earnings.js';
 import { getLastTimeFacts, lastTimeLine, promisesLine } from './sources/last-time.js';
 import { listOpenPromises, withApprovalStatus } from '../../shared/db/promise-store.js';
-import { issueRepoFor } from '../../shared/config/guilds.js';
+import { issueRepoFor, issueRepoLine } from '../../shared/config/guilds.js';
 import { audienceFor, destinationOfTurn } from '../privacy.js';
 
 // Guild ID to context path mapping (mirrors Discord guild-whitelist.ts)
@@ -588,7 +588,7 @@ Important:
       message.context?.parentChannelName ?? message.context?.channelName
     );
     if (issueRepo) {
-      const line = `GitHub issues raised here go to ${issueRepo}: use it as \`repo\`, never search for the repo.`;
+      const line = issueRepoLine(issueRepo);
       sources.push({
         name: 'issue_repo',
         priority: 88,
