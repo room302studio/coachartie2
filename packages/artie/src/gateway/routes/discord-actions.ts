@@ -6,6 +6,7 @@ import { ForumTraversalService } from '../watchers/github/forum-traversal.js';
 import { GitHubIntegrationService } from '../watchers/github/issue-sync.js';
 import { Client, AttachmentBuilder, PollLayoutType } from 'discord.js';
 import { mentionProxyRouter } from './mention-proxy-api.js';
+import { createThreadViaApi } from './discord-write.js';
 import { violatesOutputSafety } from '../4-reply/output-safety.js';
 import { readFileSync, writeFileSync, existsSync, appendFileSync } from 'fs';
 import { type ApiResult, sendResult } from '../../shared/api-result.js';
@@ -865,6 +866,13 @@ export function createApiRouter(discordClient: Client): Router {
   // Optional fileBase64 + fileName attach a file (same contract as /dm) —
   // added for the TTS capability to post voice notes.
   router.post('/channels/:channelId/messages', async (req: Request, res: Response) => sendResult(res, await sendChannelMessage(discordClient, req.params, req.body)));
+
+  // POST /api/channels/:channelId/threads {name, message?, messageId?} - start a public thread
+  // as Artie, never pinging. Room 302 and SB2 pre-alpha only (rules in discord-write.ts).
+  router.post('/channels/:channelId/threads', async (req: Request, res: Response) => {
+    const { name, message, messageId } = req.body ?? {};
+    sendResult(res, await createThreadViaApi(discordClient, req.params.channelId, { name, message, messageId }));
+  });
 
   // POST /api/channels/:channelId/polls - create a native Discord poll (rate-limited per channel)
   router.post('/channels/:channelId/polls', async (req: Request, res: Response) => sendResult(res, await createPoll(discordClient, req.params, req.body)));
