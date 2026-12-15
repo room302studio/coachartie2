@@ -6,6 +6,7 @@ vi.mock('../../../src/shared/blocklist.js', () => ({
 }));
 import {
   createThread,
+  createThreadViaApi,
   createForumPost,
   editOwnMessage,
   deleteOwnMessage,
@@ -133,6 +134,17 @@ describe('discord writes', () => {
     expect((await createThread(other.client, OTHER, HERE, { name: 'x', channelId: ELSEWHERE })).status).toBe(403);
     const room = fakeClient(ROOM302);
     expect((await createThread(room.client, ROOM302, HERE, { name: 'x', channelId: ELSEWHERE })).status).toBe(200);
+  });
+
+  it('the API route starts threads only in Room 302, never pinging', async () => {
+    const room = fakeClient(ROOM302);
+    const ok = await createThreadViaApi(room.client, HERE, { name: 'store art', message: '@everyone hi' });
+    expect(ok.status).toBe(200);
+    expect(room.sent[0].allowedMentions).toEqual({ parse: [] });
+    const other = fakeClient(OTHER);
+    expect((await createThreadViaApi(other.client, HERE, { name: 'x' })).status).toBe(403);
+    expect((await createThreadViaApi(room.client, '200000000000000099', { name: 'x' })).status).toBe(404);
+    expect((await createThreadViaApi(room.client, 'nope', { name: 'x' })).status).toBe(400);
   });
 
   it('never reaches a channel in another server', async () => {

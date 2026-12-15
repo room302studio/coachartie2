@@ -203,6 +203,33 @@ export async function createThread(
   }
 }
 
+/**
+ * POST /api/channels/:channelId/threads, for agents posting as Artie. There is no conversation
+ * channel, so the createThread rules leave only POST_GUILD_IDS (Room 302 and SB2 pre-alpha).
+ */
+export async function createThreadViaApi(
+  discordClient: Client,
+  channelId: string,
+  opts: Omit<ThreadOptions, 'channelId'>
+): Promise<Result> {
+  if (!SNOWFLAKE.test(String(channelId))) {
+    return fail(400, 'channelId must be a channel id');
+  }
+  try {
+    const ch = await discordClient.channels.fetch(channelId);
+    if (!ch || ch.isDMBased()) {
+      return fail(404, 'no such channel in a server');
+    }
+    return createThread(discordClient, ch.guildId, undefined, { ...opts, channelId });
+  } catch (error: unknown) {
+    const code = discordCode(error);
+    if (code === UNKNOWN_CHANNEL || code === MISSING_ACCESS) {
+      return fail(404, 'no such channel in a server');
+    }
+    return discordFailure('start a thread', error);
+  }
+}
+
 export interface PostOptions {
   forumId: string;
   title: string;
