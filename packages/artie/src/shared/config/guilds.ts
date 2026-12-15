@@ -300,6 +300,17 @@ export function issueRepoFor(guildId: string | null | undefined, channelName?: s
 }
 
 /**
+ * The context line naming where issues go. In a Subway Builder place it also names both games'
+ * repos (EJ, 2026-12-14: "make an issue for that for both sb1 and sb2" in the SB2 server; he
+ * filed SB2, then went looking for an SB1 repo and found a public stranger's tracker).
+ */
+export function issueRepoLine(issueRepo: string): string {
+  const line = `GitHub issues raised here go to ${issueRepo}: use it as \`repo\`, never search for the repo.`;
+  if (issueRepo !== SB_REPO && issueRepo !== SB2_REPO) return line;
+  return `${line} Subway Builder has two private repos: SB1 ("sb1", the released game) is ${SB_REPO}; SB2 ("sb2") is ${SB2_REPO}. An issue asked for sb1 or sb2 goes to that repo; "both" means one in each.`;
+}
+
+/**
  * Guilds where /scribe (voice meeting scribe) may run at all. EJ, 2026-10-26: "on the Room
  * 302 Studio he's approved" — every other guild, Subway Builder included, gets a polite
  * refusal. A single exported constant, so adding a guild later is a one-line change here
