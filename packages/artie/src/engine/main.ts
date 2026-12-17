@@ -11,6 +11,7 @@ import { logger } from '../shared/logger.js';
 import { parsePortWithFallback } from '../shared/config/ports.js';
 import { registerServiceWithDiscovery, serviceDiscovery } from './health/service-discovery.js';
 import { startMessageConsumer } from './1-intake/queue-worker.js';
+import { waitForRedis } from '../shared/queue/redis.js';
 // The express app, its middleware and every route (http.ts). main.ts only boots and listens.
 import { createEngineApp } from './http.js';
 import { stopCleanupInterval } from './routes/logs.js';
@@ -159,8 +160,10 @@ export async function startEngine(): Promise<EngineHandle> {
     logger.error('Scribe boot reconcile failed:', error);
   }
 
-  // Start queue workers first
+  // Start queue workers first. After a reboot Redis can lag Artie by a few seconds; without
+  // this wait the workers never start and every @mention times out (2026-12-15).
   console.log('👷 Starting queue workers...');
+  await waitForRedis();
   const incomingWorker = await startQueueWorkers();
 
   // Daily spend cap FIRST, before anything that can generate: it lifts a stale budget mute

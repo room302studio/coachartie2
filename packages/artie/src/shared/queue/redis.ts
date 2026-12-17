@@ -65,6 +65,23 @@ export const testRedisConnection = async (): Promise<boolean> => {
   }
 };
 
+/**
+ * Boot only: wait for Redis before the workers start. On 2026-12-15 a VPS reboot started Artie
+ * a few seconds before Redis was up; the message workers gave up for good ("API-only mode") and
+ * he went deaf for 43 hours while looking healthy. Gives up after `maxMs` (old behavior).
+ */
+export const waitForRedis = async (maxMs = 180_000, stepMs = 5_000): Promise<boolean> => {
+  const deadline = Date.now() + maxMs;
+  while (!(await testRedisConnection())) {
+    if (Date.now() >= deadline) {
+      return false;
+    }
+    logger.warn(`Redis not up yet — retrying in ${stepMs / 1000}s`);
+    await new Promise((resolve) => setTimeout(resolve, stepMs));
+  }
+  return true;
+};
+
 export const createRedisConnection = (): Redis => {
   if (redisConnection) {
     return redisConnection;
