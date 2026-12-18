@@ -32,24 +32,35 @@ export async function explainFailure(
   error: unknown,
   probe: () => Promise<QueueState | null> = probeQueue
 ): Promise<string> {
-  const text = typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+  let text = '';
+  if (typeof error === 'string') {
+    text = error;
+  } else if (error instanceof Error) {
+    text = error.message;
+  }
 
   const timeout = text.match(/timed out after \d+ attempts(?: \((\d+)ms\))?/);
   if (!timeout) {
-    return text && text.length < 200
-      ? `that broke on my end: ${text}`
-      : "that broke on my end and i can't tell you why yet. it's in my logs.";
+    if (text && text.length < 200) {
+      return `that broke on my end: ${text}`;
+    }
+    return "that broke on my end and i can't tell you why yet. it's in my logs.";
   }
 
-  const minutes = timeout[1] ? Math.max(1, Math.round(Number(timeout[1]) / 60000)) : null;
-  const waited = minutes ? `after ${minutes} min` : 'after a while';
+  let waited = 'after a while';
+  if (timeout[1]) {
+    waited = `after ${Math.max(1, Math.round(Number(timeout[1]) / 60000))} min`;
+  }
   const state = await probe();
 
   if (!state) {
     return `i can't answer right now: i can't reach my own message queue (redis isn't answering). EJ has to look at the server.`;
   }
   if (state.workers === 0) {
-    const line = state.waiting > 0 ? ` your message is stuck in line with ${state.waiting} others.` : '';
+    let line = '';
+    if (state.waiting > 0) {
+      line = ` your message is stuck in line with ${state.waiting} others.`;
+    }
     return `i can't answer right now: the part of me that does the thinking isn't running.${line} EJ has to restart me.`;
   }
   if (state.waiting >= BACKED_UP) {
