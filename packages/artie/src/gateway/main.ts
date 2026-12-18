@@ -80,6 +80,9 @@ const client = new Client({
   // SAFETY: never let Artie ping @everyone/@here or roles, no matter what text he posts.
   // Only user mentions resolve. (Users tricked him into echoing "@everyone" — this neuters it.)
   allowedMentions: { parse: ['users'] },
+  // If the message he's answering was deleted while he thought, post the answer anyway instead
+  // of throwing away the whole reply (EJ's @mention, 2026-12-18).
+  failIfNotExists: false,
 });
 
 // The raw-message debug log and GitHub-identity learning that used to be a second
