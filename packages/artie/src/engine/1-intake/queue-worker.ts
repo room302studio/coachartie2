@@ -13,6 +13,9 @@ import type { Worker } from 'bullmq';
 import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
 import { originColumns, originFor } from '../privacy.js';
 
+/** Past this the gateway has already given up on the reply (about 5 min), so don't generate. */
+const STALE_JOB_MS = 10 * 60_000;
+
 /**
  * Origin columns for a stored chat message: the channel it was said in, labeled as that
  * channel is right now (engine/privacy.ts). Readers that cross channels (last-time, the
@@ -180,6 +183,15 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
       // Passive Discord observation: stored above for history, never generated on (#88).
       if (shouldSkipPassiveGeneration(message)) {
         logger.info(`👁️ Passive Discord message ${message.id} stored — no generation`);
+        return;
+      }
+
+      // Stale after an outage: the asker was already told he couldn't answer, nobody is
+      // waiting on the reply, and a late run still spends money and can act (2026-12-17: a
+      // 14-hour-old job ran on Opus with tools). Stored above for history; never generated.
+      const ageMs = Date.now() - new Date(message.timestamp).getTime();
+      if (ageMs > STALE_JOB_MS) {
+        logger.warn(`🕰️ Dropping job ${job.id}: ${Math.round(ageMs / 60000)} min old, nobody is waiting`);
         return;
       }
 
