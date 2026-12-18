@@ -18,8 +18,8 @@ import {
 const CHANNEL = '1086329744762622023';
 
 function stripeReturns(sessions: unknown[]): void {
-  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-    new Response(JSON.stringify({ data: sessions, has_more: false }), { status: 200 })
+  vi.spyOn(globalThis, 'fetch').mockImplementation(
+    async () => new Response(JSON.stringify({ data: sessions, has_more: false }), { status: 200 })
   );
 }
 
