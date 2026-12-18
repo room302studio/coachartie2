@@ -11,13 +11,15 @@
  * no markdown) and 32 characters. Nothing else from Stripe's customer details is read or logged.
  *
  * Seen sessions live in `jar_thanks`, so a restart never thanks twice. Sessions without a
- * channel ref (tips from before this shipped, or the bare link shared elsewhere) are marked
- * seen and skipped.
+ * channel ref (tips from before this shipped, or the bare link shared elsewhere), or whose
+ * channel never showed the button (someone edited the url), are marked seen and skipped. A tip
+ * that lands during an outage longer than the 24 h lookback is never thanked.
  */
 
 import { logger } from '../../shared/logger.js';
 import { getSyncDb } from '../../shared/db/client.js';
 import * as gateway from '../../gateway/api.js';
+import { isJarChannel } from '../../shared/tip-jar-config.js';
 import { readKey, paymentLinkId } from './jar-earnings.js';
 
 const STRIPE_API = 'https://api.stripe.com/v1';
@@ -60,7 +62,8 @@ export function tipperName(fields: JarSession['custom_fields']): string | null {
 
 export function thanksLine(name: string | null): string {
   if (name) {
-    return `${name} just put something in my jar. thank you!`;
+    // Escape underscores so a name like _x_ doesn't render italic.
+    return `${name.replace(/_/g, '\\_')} just put something in my jar. thank you!`;
   }
   return 'someone just put something in my jar. thank you!';
 }
@@ -110,7 +113,7 @@ export async function thankNewTips(now: number = Date.now()): Promise<number> {
       continue;
     }
     const channelId = channelFromRef(session.client_reference_id);
-    if (!channelId) {
+    if (!channelId || !isJarChannel(channelId)) {
       continue;
     }
     try {

@@ -25,7 +25,7 @@ import { stripDeadLinks } from './link-check.js';
 import { applyControlTokens, scrubStreamingTokens } from './control-tokens.js';
 import { shouldCreateThread, generateThreadName } from './threads.js';
 import { slugify } from '../../shared/text.js';
-import { tipJarUrl } from '../../shared/tip-jar-config.js';
+import { tipJarUrl, markJarChannel } from '../../shared/tip-jar-config.js';
 import { decideJarButton, recordJarButtonShown } from './jar-button.js';
 import { explainFailure } from './explain-failure.js';
 
@@ -600,6 +600,7 @@ export async function processUserIntent(
                 rows.push(jarRow);
                 if (channelId) {
                   recordJarButtonShown(channelId);
+                  markJarChannel(channelId);
                 }
               }
 

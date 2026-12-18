@@ -8,6 +8,7 @@ vi.mock('../../../src/gateway/api.js', () => ({
 }));
 
 import { getSyncDb } from '../../../src/shared/db/client.js';
+import { markJarChannel } from '../../../src/shared/tip-jar-config.js';
 import {
   channelFromRef,
   tipperName,
@@ -56,6 +57,8 @@ describe('thankNewTips', () => {
     process.env.STRIPE_JAR_READ_KEY = 'rk_test_123';
     process.env.ARTIE_TIP_JAR_PAYMENT_LINK_ID = 'plink_test_abc';
     getSyncDb().exec('DROP TABLE IF EXISTS jar_thanks');
+    getSyncDb().exec('DROP TABLE IF EXISTS jar_button_channels');
+    markJarChannel(CHANNEL);
     h.send.mockReset().mockResolvedValue({ status: 200, body: {} });
   });
   afterEach(() => {
@@ -87,6 +90,16 @@ describe('thankNewTips', () => {
     ]);
     expect(await thankNewTips()).toBe(1);
     expect(h.send).toHaveBeenCalledWith(CHANNEL, { content: thanksLine(null) });
+  });
+
+  it('ignores a ref for a channel that never showed the button', async () => {
+    stripeReturns([{ id: 'cs_6', payment_status: 'paid', client_reference_id: '999999999999999999' }]);
+    expect(await thankNewTips()).toBe(0);
+    expect(h.send).not.toHaveBeenCalled();
+  });
+
+  it('escapes underscores in names', () => {
+    expect(thanksLine('_x_')).toBe('\\_x\\_ just put something in my jar. thank you!');
   });
 
   it('retries next poll when the gateway is down', async () => {
