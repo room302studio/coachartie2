@@ -89,6 +89,12 @@ describe('decideJarButton — the combined decision', () => {
     expect(decideJarButton(base)).not.toBeNull();
   });
 
+  it('tags the url with the channel so a tip can be thanked there', () => {
+    const row = decideJarButton(base) as any;
+    const url = new URL(row.components[0].url);
+    expect(url.searchParams.get('client_reference_id')).toBe(base.channelId);
+  });
+
   it('returns null when the url is not configured/invalid', () => {
     expect(decideJarButton({ ...base, url: null })).toBeNull();
   });

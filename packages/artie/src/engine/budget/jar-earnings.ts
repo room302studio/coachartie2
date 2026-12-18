@@ -22,7 +22,7 @@ const STRIPE_API = 'https://api.stripe.com/v1';
 const REFRESH_INTERVAL_MS = 15 * 60 * 1000;
 const PAGE_LIMIT = 100;
 
-function readKey(): string | null {
+export function readKey(): string | null {
   const key = process.env.STRIPE_JAR_READ_KEY;
   if (key && key.startsWith('rk_')) {
     return key;
@@ -30,7 +30,7 @@ function readKey(): string | null {
   return null;
 }
 
-function paymentLinkId(): string | null {
+export function paymentLinkId(): string | null {
   const id = process.env.ARTIE_TIP_JAR_PAYMENT_LINK_ID;
   if (id && id.startsWith('plink_')) {
     return id;

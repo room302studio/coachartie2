@@ -72,6 +72,12 @@ do not currently apply to donations and tips." So:
    configured, or configured but no successful read yet). `src/engine/3-context/assemble.ts`
    passes `await getJarTippedUsd()` through.
 
+6b. **`src/engine/budget/jar-thanks.ts`** (2026-12-18) — the button url carries
+   `client_reference_id=<channelId>`; channels that showed it go in `jar_button_channels`.
+   Every 2 min, same read key, it lists the last 24 h of paid sessions and posts one fixed
+   thank-you in that channel, naming the tipper only if they filled in the optional
+   "Discord name" field on the payment link. Dedupe in `jar_thanks`. No LLM, no amount.
+
 7. **`src/engine/bounty/bounty-scaffold.ts`** (new, inert) — typed placeholder for the
    intended flow once this can ship: a Discord Premium Apps consumable SKU at the same price
    as a Stripe equivalent (price parity), an entitlement check before any work starts, and a

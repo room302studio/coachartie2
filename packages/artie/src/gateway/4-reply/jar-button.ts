@@ -12,7 +12,10 @@
  * Taste rule (non-negotiable, EJ 2026-10-26): Artie NEVER pitches, asks for, or mentions
  * money/tips/the jar in chat — the live prompt forbids it, and nagging about credits got him
  * switched off in September. Visibility is ONLY this link button: style Link, a url, no
- * custom_id, no interaction, no LLM cost.
+ * custom_id, no interaction, no LLM cost. The one exception (EJ 2026-12-18): after a tip lands,
+ * he posts a fixed thank-you (engine/budget/jar-thanks.ts). Thanking is fine; asking never is.
+ *
+ * The url carries `client_reference_id=<channelId>` so jar-thanks knows where to say it.
  *
  * Every decision here is pure except the throttle's own Map, so stream-reply.ts's wiring
  * (one combined attachComponents call, after the suppressed-reply check) stays testable
@@ -141,5 +144,13 @@ export function decideJarButton(input: JarButtonInput): Record<string, unknown> 
   if (isJarButtonThrottled(input.channelId, now)) {
     return null;
   }
-  return buildJarButtonRow(input.url);
+  return buildJarButtonRow(withChannelRef(input.url, input.channelId));
+}
+
+/** The jar url tagged with the channel it was shown in. Stripe copies `client_reference_id`
+ *  onto the Checkout Session (letters, digits, - and _, up to 200 chars); a snowflake fits. */
+export function withChannelRef(url: string, channelId: string): string {
+  const tagged = new URL(url);
+  tagged.searchParams.set('client_reference_id', channelId);
+  return tagged.toString();
 }

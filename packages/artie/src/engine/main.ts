@@ -22,6 +22,7 @@ import { distressMonitor } from './health/distress.js';
 import { vitalsMonitor, simpleHealer } from './health/vitals.js';
 import { startDailyBudgetWatch } from './budget/daily-cap.js';
 import { startJarEarningsWatch } from './budget/jar-earnings.js';
+import { startJarThanksWatch } from './budget/jar-thanks.js';
 import { GlobalVariableStore } from './capabilities/variables.js';
 // Import the turn spine FIRST to trigger capability registration (its orchestrator
 // singleton runs the bootstrap at module load). Wave 3 left this path pointing at the
@@ -189,6 +190,7 @@ export async function startEngine(): Promise<EngineHandle> {
   // ARTIE_TIP_JAR_PAYMENT_LINK_ID are all set; see docs/notes/JAR-NOTES.md).
   console.log('🫙 Starting jar earnings watch...');
   startJarEarningsWatch();
+  startJarThanksWatch();
 
   // Start scheduler
   console.log('⏰ Starting scheduler...');
