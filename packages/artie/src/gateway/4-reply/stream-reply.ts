@@ -27,6 +27,7 @@ import { shouldCreateThread, generateThreadName } from './threads.js';
 import { slugify } from '../../shared/text.js';
 import { tipJarUrl } from '../../shared/tip-jar-config.js';
 import { decideJarButton, recordJarButtonShown } from './jar-button.js';
+import { explainFailure } from './explain-failure.js';
 
 export interface UserIntent {
   content: string;
@@ -665,15 +666,7 @@ export async function processUserIntent(
         }
 
         try {
-          // ENHANCED: User-friendly error messages while staying transparent
-          let userFriendlyError: string;
-          if (typeof error === 'string' && error.length < 100) {
-            userFriendlyError = `Something went wrong: ${error}`;
-          } else {
-            userFriendlyError = 'Something went wrong processing your request. The issue has been logged.';
-          }
-
-          await intent.respond(`❌ ${userFriendlyError}`);
+          await intent.respond(await explainFailure(error));
 
           telemetry.logEvent(
             'intent_failed',
