@@ -164,7 +164,21 @@ export async function startEngine(): Promise<EngineHandle> {
   // this wait the workers never start and every @mention times out (2026-12-15).
   console.log('👷 Starting queue workers...');
   await waitForRedis();
-  const incomingWorker = await startQueueWorkers();
+  let incomingWorker = await startQueueWorkers();
+  // Still no Redis after the wait: keep trying once a minute instead of running deaf.
+  let workerRetry: NodeJS.Timeout | null = null;
+  const retryWorkers = () => {
+    workerRetry = setTimeout(async () => {
+      incomingWorker = await startQueueWorkers();
+      if (!incomingWorker) {
+        retryWorkers();
+      }
+    }, 60_000);
+    workerRetry.unref();
+  };
+  if (!incomingWorker) {
+    retryWorkers();
+  }
 
   // Daily spend cap FIRST, before anything that can generate: it lifts a stale budget mute
   // from a previous ET day and trips the mute if today's spend is already over the cap.
@@ -201,7 +215,9 @@ export async function startEngine(): Promise<EngineHandle> {
 
   return {
     server,
-    incomingWorker,
+    get incomingWorker() {
+      return incomingWorker;
+    },
     async stop() {
       // Reverse of start: HTTP server, monitors, scheduler, the INCOMING worker, then the
       // in-process state that flushes on the way out.
@@ -221,6 +237,9 @@ export async function startEngine(): Promise<EngineHandle> {
       }
       await schedulerService.close();
 
+      if (workerRetry) {
+        clearTimeout(workerRetry);
+      }
       if (incomingWorker) {
         logger.info('Closing the INCOMING_MESSAGES worker...');
         await incomingWorker.close();
