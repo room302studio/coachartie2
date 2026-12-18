@@ -65,6 +65,7 @@ import { handleApprovalButton } from './on-approval-click.js';
 import { APPROVAL_BUTTON_PREFIX } from '../../shared/approval-buttons.js';
 import { handleFiledCloseButton } from './on-filed-close-click.js';
 import { FILED_CLOSE_PREFIX } from '../../shared/filed-issue-buttons.js';
+import { handleWeeklyWinnersButton } from './on-weekly-winners-click.js';
 
 // Routed from the same registry register-commands.ts publishes (commands/registry.ts).
 const commands = new Map<string, any>(globalCommands.map((c) => [c.data.name, c]));
@@ -272,6 +273,9 @@ async function handleButtonInteraction(interaction: ButtonInteraction) {
   if (interaction.customId.startsWith(FILED_CLOSE_PREFIX)) {
     if (await handleFiledCloseButton(interaction)) return;
   }
+
+  // "Post in this channel" under a /weekly-winners preview (wkw:post:<token>): owner only.
+  if (await handleWeeklyWinnersButton(interaction)) return;
 
   // Forum-behavior "Not helpful" buttons (bhv:dismiss:<postId>).
   if (interaction.customId.startsWith(BEHAVIOR_BUTTON_PREFIX)) {

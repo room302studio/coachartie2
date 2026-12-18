@@ -17,6 +17,8 @@ import { listWatchesCommand } from './list-watches.js';
 import { pairingCommand } from './pairing.js';
 import { optOutCommand, optInCommand } from './privacy.js';
 import { scribeCommand } from './scribe.js';
+import { linkCommand, unlinkCommand } from './link.js';
+import { weeklyWinnersCommand } from './weekly-winners.js';
 
 /**
  * THE list of global slash commands. The interaction handler routes from it and
@@ -49,4 +51,7 @@ export const globalCommands: SlashCommand[] = [
   optOutCommand,
   optInCommand,
   scribeCommand,
+  linkCommand,
+  unlinkCommand,
+  weeklyWinnersCommand,
 ] as SlashCommand[];
