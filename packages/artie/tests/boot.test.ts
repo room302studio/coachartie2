@@ -84,6 +84,7 @@ vi.mock('../src/shared/queue/redis.js', async (importOriginal) => {
   return {
     ...actual,
     testRedisConnection: async () => true,
+    waitForRedis: async () => true,
     createRedisConnection: () => fakes.inert,
     getRedis: () => fakes.inert,
     createQueue: (name: string) => fakes.make(name),

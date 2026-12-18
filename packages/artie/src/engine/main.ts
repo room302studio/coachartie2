@@ -11,6 +11,7 @@ import { logger } from '../shared/logger.js';
 import { parsePortWithFallback } from '../shared/config/ports.js';
 import { registerServiceWithDiscovery, serviceDiscovery } from './health/service-discovery.js';
 import { startMessageConsumer } from './1-intake/queue-worker.js';
+import { waitForRedis } from '../shared/queue/redis.js';
 // The express app, its middleware and every route (http.ts). main.ts only boots and listens.
 import { createEngineApp } from './http.js';
 import { stopCleanupInterval } from './routes/logs.js';
@@ -159,9 +160,25 @@ export async function startEngine(): Promise<EngineHandle> {
     logger.error('Scribe boot reconcile failed:', error);
   }
 
-  // Start queue workers first
+  // Start queue workers first. After a reboot Redis can lag Artie by a few seconds; without
+  // this wait the workers never start and every @mention times out (2026-12-15).
   console.log('👷 Starting queue workers...');
-  const incomingWorker = await startQueueWorkers();
+  await waitForRedis();
+  let incomingWorker = await startQueueWorkers();
+  // Still no Redis after the wait: keep trying once a minute instead of running deaf.
+  let workerRetry: NodeJS.Timeout | null = null;
+  const retryWorkers = () => {
+    workerRetry = setTimeout(async () => {
+      incomingWorker = await startQueueWorkers();
+      if (!incomingWorker) {
+        retryWorkers();
+      }
+    }, 60_000);
+    workerRetry.unref();
+  };
+  if (!incomingWorker) {
+    retryWorkers();
+  }
 
   // Daily spend cap FIRST, before anything that can generate: it lifts a stale budget mute
   // from a previous ET day and trips the mute if today's spend is already over the cap.
@@ -198,7 +215,9 @@ export async function startEngine(): Promise<EngineHandle> {
 
   return {
     server,
-    incomingWorker,
+    get incomingWorker() {
+      return incomingWorker;
+    },
     async stop() {
       // Reverse of start: HTTP server, monitors, scheduler, the INCOMING worker, then the
       // in-process state that flushes on the way out.
@@ -218,6 +237,9 @@ export async function startEngine(): Promise<EngineHandle> {
       }
       await schedulerService.close();
 
+      if (workerRetry) {
+        clearTimeout(workerRetry);
+      }
       if (incomingWorker) {
         logger.info('Closing the INCOMING_MESSAGES worker...');
         await incomingWorker.close();
