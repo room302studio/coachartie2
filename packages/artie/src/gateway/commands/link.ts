@@ -5,7 +5,8 @@ import { isLinkConfigured, linkStatus, redeemCode, unlinkDiscord } from './sb-li
 
 export const NOT_CONFIGURED = "Discord linking isn't configured yet.";
 export const UNREACHABLE = "Couldn't reach the license server, try again in a minute.";
-export const HOW_TO = 'In the game, open Settings, Link Discord, and type /link with the code it shows.';
+export const HOW_TO =
+  'In the game, open Settings, Link Discord, and type /link with the code it shows.';
 
 function str(value: unknown): string {
   if (typeof value === 'string') {
@@ -40,7 +41,10 @@ export const linkCommand = {
     .setName('link')
     .setDescription('Link your Discord account to your Subway Builder license')
     .addStringOption((o) =>
-      o.setName('code').setDescription('The code shown in the game under Link Discord')
+      o
+        .setName('code')
+        .setDescription('The code shown in the game under Link Discord')
+        .setMaxLength(32)
     ),
 
   async execute(interaction: ChatInputCommandInteraction) {
@@ -55,7 +59,7 @@ export const linkCommand = {
         return interaction.editReply(describeStatus(status));
       }
       const r = await redeemCode(
-        code.trim().slice(0, 64),
+        code.trim().slice(0, 32),
         interaction.user.id,
         interaction.user.username.slice(0, 64)
       );
@@ -71,11 +75,15 @@ export const linkCommand = {
           'Linked. Set a leaderboard name in the game so we can find you on the board.'
         );
       }
-      if (r.status === 404 || r.status === 410) {
+      // 404 unknown, 410 expired, 429 too many wrong codes: the server's text is for the player.
+      if (r.status === 404 || r.status === 410 || r.status === 429) {
         const text = str(r.body.error);
         if (text) {
           return interaction.editReply(text);
         }
+      }
+      if (r.status === 400) {
+        return interaction.editReply('That code is not valid');
       }
       logger.warn(`/link: license server answered ${r.status}`);
       return interaction.editReply(UNREACHABLE);
