@@ -27,7 +27,7 @@ import {
   truncate,
 } from './cards.js';
 import {
-  ALL_STATE_EMOJI,
+  type Anchor,
   BriefGate,
   STATE_REACTIONS,
   getAnchor,
@@ -94,12 +94,11 @@ export class GitHubDiscordPoster {
       if (!message) {
         return;
       }
+      // The anchor wears at most one state: the one recorded last time. Unicode reactions are
+      // keyed by the emoji itself.
       const me = this.client.user?.id;
-      for (const reaction of message.reactions.cache.values()) {
-        const name = reaction.emoji.name ?? '';
-        if (me && ALL_STATE_EMOJI.has(name) && reaction.me) {
-          await reaction.users.remove(me);
-        }
+      if (me && anchor.state) {
+        await message.reactions.cache.get(anchor.state)?.users.remove(me);
       }
       await message.react(emoji);
       setAnchorState(event.repo, number, event.channelId, emoji);
@@ -124,12 +123,12 @@ export class GitHubDiscordPoster {
     const first = events[0].event;
     const channelId = first.channelId;
     let number: number | undefined;
-    let anchor = null;
+    let anchor: Anchor | null = null;
     if (anchorEvent) {
       number = numberOf(anchorEvent);
     }
-    if (anchorEvent && number !== undefined) {
-      anchor = getAnchor(anchorEvent.repo, number, channelId);
+    if (number !== undefined) {
+      anchor = getAnchor(first.repo, number, channelId);
     }
     const route = routeFor(first.type, anchor !== null);
     const mentions = collectMentions(events);

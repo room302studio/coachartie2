@@ -27,7 +27,6 @@ export const STATE_REACTIONS: Partial<Record<GitHubEventType, string>> = {
   pr_closed: '⚫',
   issue_closed: '✅',
 };
-export const ALL_STATE_EMOJI: ReadonlySet<string> = new Set(Object.values(STATE_REACTIONS));
 
 export type Route = 'top' | 'thread' | 'reply';
 
