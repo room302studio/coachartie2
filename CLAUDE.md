@@ -14,6 +14,12 @@ this is the short version for an agent working here.
   `4-reply`), plus `commands/`, `routes/`, `watchers/`, `voice/`.
 - `src/shared/`: DB, config, logger, paths, queue, small helpers. Imports neither side.
 - `tests/` mirrors `src/`. Put a test next to the path of the file it tests.
+- `packages/artie/{skills,agents,rules}`: Artie's own, in Claude Code's file shapes, so either
+  side can read the other's. `skills/<name>/SKILL.md` (name, description, body);
+  `agents/<name>.md` (persona prompts, e.g. `yard-artie.md`); `rules/rules-<area>.md`, one
+  `## slug` section per rule, a short plain instruction with no quotes or name tags (this repo
+  is public). Rule files with `guild: <id>` frontmatter load only in that guild. Rules reach
+  every prompt (`engine/3-context/sources/rules.ts`); a new one is a PR, not a DB row.
 
 Words: a **capability** is something Artie can do; a **tool** is only the wire format (the
 `tools` schema and `tool_calls`) and MCP tools.

@@ -85,7 +85,7 @@ greet/wave/introduce) is merged per F1 (merge zero-use tools, don't delete):
   tool" and diagnose already exists for "is something wrong" checks.
   `tests/engine/tool-aliases.test.ts` pins `hello-world:{greet,wave,introduce}` →
   `diagnose:ping` end-to-end, including actually running it.
-- The `SKILL.md` file at `packages/artie/src/engine/tools/skills/library/hello-world/`
+- The `SKILL.md` file at `packages/artie/skills/hello-world/` (moved from `src/engine/tools/skills/library/` 2026-12-19)
   **was not deleted** — F1 says merge, not delete. Instead, `skills/registry.ts` now skips
   auto-registering any discovered skill whose name already has a `TOOL_ALIASES` entry, so the
   file stays on disk but doesn't occupy its own roster slot.

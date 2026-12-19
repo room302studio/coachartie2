@@ -216,19 +216,22 @@ export function getLogsDir(): string {
 }
 
 /**
- * The skills hierarchy search order, highest priority first. Preserves
- * `skill-loader.ts`'s three functionally-distinct entries (its old list of five included two
- * duplicates/dead entries: `PACKAGE_ROOT/skills` is byte-identical to `cwd/skills` when cwd is
- * `packages/capabilities`, and the dist-copy fallback (`__dirname/../../skills`) never has
- * anything under it since nothing copies skills into `dist/`) — checking a directory twice, or
- * checking one that's never populated, changes no observed resolution, so collapsing to the
- * three real candidates here is not a behavior change.
+ * The skills search order, highest priority first: the repo's `packages/artie/skills` (the
+ * bundled skills moved there from `engine/capabilities/skills/library` on 2026-12-19), then the
+ * user's `~/.coachartie/skills`.
  */
 export const SKILLS_DIRS: readonly string[] = [
   join(REPO_ROOT, 'packages/artie/skills'),
   join(process.env.HOME || '', '.coachartie/skills'),
-  join(REPO_ROOT, 'packages/artie/src/engine/capabilities/skills/library'),
 ];
+
+/**
+ * Artie's skills, agents and rules sit side by side in `packages/artie/`, in the same file
+ * shapes Claude Code uses: `skills/<name>/SKILL.md`, `agents/<name>.md` (frontmatter + prompt),
+ * and `rules/rules-<area>.md` (one `## slug` section per rule).
+ */
+export const AGENTS_DIR = join(REPO_ROOT, 'packages/artie/agents');
+export const RULES_DIR = join(REPO_ROOT, 'packages/artie/rules');
 
 /**
  * The guild-prompt file search order `engine/3-context/assemble.ts` walks, in order: the

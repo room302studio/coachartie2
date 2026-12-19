@@ -155,7 +155,7 @@ function capabilityFiles(): string[] {
 /**
  * Files in capability category folders that register-all.ts does not import: they hold code a
  * capability uses, not a capability. Each rule names why. The helper shapes are *-client,
- * *-fetch, *-format, *-runtime, harness/**, skills/library/**; the rest are named one by one.
+ * *-fetch, *-format, *-runtime, harness/**; the rest are named one by one.
  */
 const CAPABILITY_HELPERS: Array<{ why: string; match: (p: string) => boolean }> = [
   { why: '*-client.ts: API client a capability calls', match: (p) => p.endsWith('-client.ts') },
@@ -163,7 +163,6 @@ const CAPABILITY_HELPERS: Array<{ why: string; match: (p: string) => boolean }> 
   { why: '*-format.ts: output formatting', match: (p) => p.endsWith('-format.ts') },
   { why: '*-runtime.ts: runtime a capability drives', match: (p) => p.endsWith('-runtime.ts') },
   { why: 'research harness', match: (p) => p.startsWith('engine/capabilities/research/harness/') },
-  { why: 'skill library (SKILL.md + scripts)', match: (p) => p.startsWith('engine/capabilities/skills/library/') },
   {
     why: 'email drafting mode, routed from run-turn',
     match: (p) => p === 'engine/capabilities/people/email-drafting.ts',

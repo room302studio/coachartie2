@@ -526,23 +526,25 @@ describe('leak path: stores with no origin (goals, tasks, profiles, reminder lis
   });
 });
 
+/** Rules as a packages/artie/rules file would give them. */
+async function rulesFile(markdown: string) {
+  const { parseRules } = await import('../../../src/engine/3-context/sources/rules.js');
+  return parseRules(markdown);
+}
+
 describe('leak path: learned guild rules', () => {
-  it('rules distilled from every channel of the guild stay out of a public prompt', async () => {
-    db.run(`DELETE FROM learned_rules`);
-    db.run(
-      `INSERT INTO learned_rules (rule_type, scope_id, rule_text, source_tag, confidence, is_active) VALUES ('guild', ?, ?, 'tone', 0.9, 1)`,
-      [ROOM_302, 'Do not bring up the gecko lawsuit']
-    );
+  it('guild rules stay out of a public prompt', async () => {
+    const rules = await rulesFile(`---\nguild: ${ROOM_302}\n---\n\n## no-gecko\nDo not bring up the gecko lawsuit\n`);
     const { addLearnedRules } = await import('../../../src/engine/3-context/sources/memories.js');
     const inPublic: any[] = [];
-    await addLearnedRules(message(BOB, PUBLIC), inPublic);
+    await addLearnedRules(message(BOB, PUBLIC), inPublic, rules);
     expect(JSON.stringify(inPublic)).not.toContain('gecko');
     const inPrivate: any[] = [];
-    await addLearnedRules(message(BOB, PRIVATE), inPrivate);
+    await addLearnedRules(message(BOB, PRIVATE), inPrivate, rules);
     expect(JSON.stringify(inPrivate)).toContain('gecko');
     // They carry no origin, so between private groups they are staff's.
     const inTeam: any[] = [];
-    await addLearnedRules(message(BOB, TEAM), inTeam);
+    await addLearnedRules(message(BOB, TEAM), inTeam, rules);
     expect(JSON.stringify(inTeam)).not.toContain('gecko');
   });
 });
@@ -665,15 +667,11 @@ describe('reaction feedback, old saved tool results, system rules, more stores',
     expect(await scopedOutputsFor(ALICE, SB_GUILD, 'sbg-anything')).toEqual({ plan: 'route 7' });
     expect(await scopedOutputsFor(ALICE, null, `dm-${ALICE}`)).toEqual({ plan: 'dm note' });
 
-    db.run(`DELETE FROM learned_rules`);
-    db.run(
-      `INSERT INTO learned_rules (rule_type, scope_id, rule_text, source_tag, confidence, is_active) VALUES ('system', NULL, ?, 'tone', 0.9, 1)`,
-      ['Keep it short about the egret']
-    );
+    const rules = await rulesFile('## egret\nKeep it short about the egret\n');
     const { addLearnedRules } = await import('../../../src/engine/3-context/sources/memories.js');
     const rulesFor = async (m: any) => {
       const sources: any[] = [];
-      await addLearnedRules(m, sources);
+      await addLearnedRules(m, sources, rules);
       return JSON.stringify(sources);
     };
     const elsewhere: any = message(BOB, 'sbg-anything');
@@ -687,20 +685,15 @@ describe('reaction feedback, old saved tool results, system rules, more stores',
     expect(await rulesFor(ownerDm)).toContain('egret');
   });
 
-  it('system-wide learned rules load everywhere (static guidance); guild-scope rules stay gated', async () => {
-    db.run(`DELETE FROM learned_rules`);
-    db.run(
-      `INSERT INTO learned_rules (rule_type, scope_id, rule_text, source_tag, confidence, is_active) VALUES ('system', NULL, ?, 'tone', 0.9, 1)`,
-      ['Keep replies short about the osprey']
-    );
-    db.run(
-      `INSERT INTO learned_rules (rule_type, scope_id, rule_text, source_tag, confidence, is_active) VALUES ('guild', ?, ?, 'tone', 0.9, 1)`,
-      [ROOM_302, 'Never mention the heron buyout again']
-    );
+  it('rules with no guild load everywhere; guild rules stay gated', async () => {
+    const rules = [
+      ...(await rulesFile('## osprey\nKeep replies short about the osprey\n')),
+      ...(await rulesFile(`---\nguild: ${ROOM_302}\n---\n## heron\nNever mention the heron buyout again\n`)),
+    ];
     const { addLearnedRules } = await import('../../../src/engine/3-context/sources/memories.js');
     const rulesIn = async (channelId: string) => {
       const sources: any[] = [];
-      await addLearnedRules(message(BOB, channelId), sources);
+      await addLearnedRules(message(BOB, channelId), sources, rules);
       return JSON.stringify(sources);
     };
     for (const channel of [PUBLIC, TEAM, PRIVATE]) {
