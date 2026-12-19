@@ -34,8 +34,10 @@ const ORG_CONFIGS: OrgWatchConfig[] = [
     defaultChannelId: '1467952594671632647', // #subwaybuilder-engineering
     channelMappings: {
       'metro-maker4': '1467952594671632647', // #subwaybuilder-engineering
-      'sb-unity': '1560347074715979816', // #subwaybuilder-2 (SB2 runs on it; that's where the team talks about it)
-      'subway-builder-2': '1560347074715979816', // #subwaybuilder-2
+      // SB2's feed, like #subwaybuilder-engineering is SB1's; #subwaybuilder-2 is the team's chat.
+      // The live rows were moved here by hand on 2026-12-07; this makes a rebuild agree.
+      'sb-unity': '1565387787484790886', // #sb2-engineering (SB2 runs on it)
+      'subway-builder-2': '1565387787484790886', // #sb2-engineering
       sbat: '1480985884676587620', // #subwaybuilder-sbat
     },
   },
