@@ -333,9 +333,6 @@ export class GitHubPollerService extends EventEmitter {
           await this.incrementPollErrors(watch.repo);
         }
       }
-
-      // Signal end of poll cycle (for digest mode)
-      this.emit('poll-cycle-end');
     } finally {
       this.isPolling = false;
     }

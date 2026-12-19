@@ -64,7 +64,10 @@ No destructive change without a backup and EJ's explicit yes.
 - `shared/config/guilds.ts`: per-guild channels, personas, moderation, `ambientMode`. Room 302
   Studio, Subway Builder, and the Subway Builder 2 alpha.
 - GitHub to Discord: `gateway/watchers/github/` polls (`poller.ts` → `event-batcher.ts` →
-  `poster.ts` → `cards.ts`, one card shape, no emoji); `engine/jobs/github-headline.ts` writes
+  `poster.ts` → `cards.ts`, one card shape, no emoji in the card itself). `pr-threads.ts`
+  routes: the first card per PR/issue is its anchor, follow-ups thread under it, merges reply to
+  it, the anchor wears one state reaction (👀 🔁 ✅ 🟣 ⚫), and a channel past 5 top-level posts
+  an hour gets one brief; `engine/jobs/github-headline.ts` writes
   the one-line headlines; `engine/jobs/github-push/github-webhook.ts` takes the inbound webhook.
 
 ## Proactive
