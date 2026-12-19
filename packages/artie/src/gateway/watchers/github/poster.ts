@@ -123,8 +123,11 @@ export class GitHubDiscordPoster {
   private async route(events: ProcessedEvent[], anchorEvent: GitHubSyncEvent | null): Promise<void> {
     const first = events[0].event;
     const channelId = first.channelId;
-    const number = anchorEvent ? numberOf(anchorEvent) : undefined;
+    let number: number | undefined;
     let anchor = null;
+    if (anchorEvent) {
+      number = numberOf(anchorEvent);
+    }
     if (anchorEvent && number !== undefined) {
       anchor = getAnchor(anchorEvent.repo, number, channelId);
     }

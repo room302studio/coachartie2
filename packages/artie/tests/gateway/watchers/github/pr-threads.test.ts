@@ -28,12 +28,11 @@ function ev(type: GitHubEventType, prNumber = 7, mention = false): ProcessedEven
     data: { prNumber, prTitle: 'Make the feed quieter', prUrl: `https://github.com/${REPO}/pull/${prNumber}` },
     timestamp: new Date().toISOString(),
   };
-  return {
-    event,
-    shouldPost: true,
-    mentions: mention ? [{ type: 'user', id: '42', reason: 'review' }] : [],
-    priority: 1,
-  };
+  const processed: ProcessedEvent = { event, shouldPost: true, mentions: [], priority: 1 };
+  if (mention) {
+    processed.mentions.push({ type: 'user', id: '42', reason: 'review' });
+  }
+  return processed;
 }
 
 /** A fake Discord: one channel, messages that can start threads, reply and react. */
