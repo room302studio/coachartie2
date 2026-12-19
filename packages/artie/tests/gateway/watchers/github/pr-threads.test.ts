@@ -25,7 +25,12 @@ function ev(type: GitHubEventType, prNumber = 7, mention = false): ProcessedEven
     repo: REPO,
     channelId: CH,
     guildId: 'g',
-    data: { prNumber, prTitle: 'Make the feed quieter', prUrl: `https://github.com/${REPO}/pull/${prNumber}` },
+    data: {
+      prNumber,
+      prTitle: 'Make the feed quieter',
+      prBody: 'Threads follow-ups under the first card so the channel reads one line per PR. '.repeat(3),
+      prUrl: `https://github.com/${REPO}/pull/${prNumber}`,
+    },
     timestamp: new Date().toISOString(),
   };
   const processed: ProcessedEvent = { event, shouldPost: true, mentions: [], priority: 1 };

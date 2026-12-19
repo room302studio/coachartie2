@@ -64,7 +64,7 @@ describe('GitHub sync cursors (G2)', () => {
 function pendingService(postBatch: (b: unknown) => Promise<void>): any {
   const svc: any = new watchLoop.GitHubSyncService({} as Client);
   svc.processor = new batcher.GitHubEventProcessor({ batchWindowMs: 60 * 60 * 1000 });
-  svc.poster = { postBatch };
+  svc.poster = { postBatch, flushBriefs: async () => undefined };
   return svc;
 }
 
