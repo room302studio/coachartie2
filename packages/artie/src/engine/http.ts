@@ -93,6 +93,7 @@ export function createEngineApp(deps: Partial<EngineDeps> = {}): Express {
           req.path.startsWith('/api/sbat') ||
           req.path === '/sms/inbound' ||
           req.path === '/voice/answer' ||
+          req.path === '/voice/relay-done' ||
           req.path === '/voice/turn'),
     ])
   );

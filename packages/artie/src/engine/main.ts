@@ -33,6 +33,7 @@ import { capabilityRegistry } from './capabilities/registry.js';
 import { openRouterModelsService } from './4-generate/model-catalog.js';
 import { memoryStore } from './memory/store.js';
 import { endCrashedScribeSessions } from '../shared/db/scribe-store.js';
+import { attachVoiceRelay, closeVoiceRelay } from './routes/voice-relay.js';
 
 export interface EngineHandle {
   /** The :47324 server, listening. */
@@ -214,6 +215,8 @@ export async function startEngine(): Promise<EngineHandle> {
   console.log(`🎲 Selected port: ${PORT}`);
 
   const server = await listen(PORT, stats);
+  // Phone calls stream over a websocket on the same port (routes/voice-relay.ts).
+  const voiceRelay = attachVoiceRelay(server);
 
   return {
     server,
@@ -224,6 +227,7 @@ export async function startEngine(): Promise<EngineHandle> {
       // Reverse of start: HTTP server, monitors, scheduler, the INCOMING worker, then the
       // in-process state that flushes on the way out.
       logger.info('Closing the engine HTTP server...');
+      closeVoiceRelay(voiceRelay);
       await new Promise<void>((resolve) => server.close(() => resolve()));
 
       logger.info('Stopping distress monitor...');

@@ -1,10 +1,11 @@
 import express, { Router, type Request, type Response } from 'express';
 import { logger } from '../../shared/logger.js';
-import { canonicalUserId, findByPhone } from '../../shared/identity.js';
+import { canonicalUserId, findByPhone, type Person } from '../../shared/identity.js';
 import { stripCapabilityXML } from '../../shared/clean-llm-output.js';
 import { engineDeps } from '../deps.js';
 import { submitTurn } from '../1-intake/turns.js';
 import { signatureOk } from './sms-inbound.js';
+import { expectCall, relayEndedCleanly, relayGreeting, relaySocketUrl, relayVoice } from './voice-relay.js';
 
 /**
  * Phone calls Artie places to a linked person (scripts/call-person.ts). Twilio does the
@@ -66,6 +67,25 @@ function calledPerson(params: Record<string, string>) {
 export const voiceRouter: ReturnType<typeof Router> = Router();
 const form = express.urlencoded({ extended: false, limit: '20kb' });
 
+/**
+ * The fast path (voice-relay.ts): Twilio streams speech both ways over a socket. The <Connect>
+ * action fires when that ends; a crash mid-call falls back to the Gather loop below.
+ */
+function relay(person: Person, socketUrl: string, doneUrl: string): string {
+  const attrs = [
+    `url="${esc(socketUrl)}"`,
+    `welcomeGreeting="${esc(relayGreeting(person))}"`,
+    'welcomeGreetingInterruptible="any"',
+    'ttsProvider="ElevenLabs"',
+    `voice="${esc(relayVoice())}"`,
+    'transcriptionProvider="Deepgram"',
+    'speechModel="nova-3-general"',
+    'interruptible="any"',
+    'language="en-US"',
+  ];
+  return `<Connect action="${esc(doneUrl)}"><ConversationRelay ${attrs.join(' ')}/></Connect>`;
+}
+
 voiceRouter.post('/answer', form, (req, res) => {
   const params = verified(req, res, '/voice/answer');
   if (!params) return;
@@ -75,7 +95,31 @@ voiceRouter.post('/answer', form, (req, res) => {
     reply(res, '<Hangup/>');
     return;
   }
+  const doneUrl = absolute('/voice/relay-done');
+  if (process.env.VOICE_RELAY !== 'off' && doneUrl && params.CallSid) {
+    const socketUrl = relaySocketUrl(expectCall(params.CallSid, person));
+    if (socketUrl) {
+      reply(res, relay(person, socketUrl, doneUrl));
+      return;
+    }
+  }
   reply(res, listen(turnUrl, `Hi ${person.name}, it's Coach Artie. What's up?`));
+});
+
+voiceRouter.post('/relay-done', form, (req, res) => {
+  const params = verified(req, res, '/voice/relay-done');
+  if (!params) return;
+  const person = calledPerson(params);
+  const turnUrl = absolute('/voice/turn');
+  const live = params.CallStatus === 'in-progress';
+  // Artie's own `end` carries handoffData; a dropped socket doesn't.
+  const clean = relayEndedCleanly(params.CallSid ?? '') || Boolean(params.HandoffData);
+  if (!person || !turnUrl || !live || clean) {
+    reply(res, '<Hangup/>');
+    return;
+  }
+  logger.error(`Voice relay: ${person.name}'s fast line broke mid-call, falling back to Gather`);
+  reply(res, listen(turnUrl, "Sorry, my line glitched. I'm still here. What were you saying?"));
 });
 
 voiceRouter.post('/turn', form, async (req, res) => {

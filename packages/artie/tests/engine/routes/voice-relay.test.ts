@@ -1,0 +1,168 @@
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import { WebSocket } from 'ws';
+
+// The model streams a fixed reply, a word at a time, and honors the stop signal.
+const generate = vi.fn(
+  async (
+    _messages: unknown,
+    _userId: string,
+    _partial: unknown,
+    _messageId: unknown,
+    _model: string,
+    options: { onToken?: (t: string) => void; stop?: AbortSignal }
+  ) => {
+    let said = '';
+    for (const word of ['Hey ', '**EJ**', ', ', 'all good.']) {
+      if (options.stop?.aborted) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      options.onToken?.(word);
+      said += word;
+    }
+    return said;
+  }
+);
+
+vi.mock('../../../src/engine/4-generate/openrouter.js', () => ({
+  openRouterService: { generateFromMessageChainStreaming: generate },
+}));
+vi.mock('../../../src/engine/3-context/prompt-store.js', () => ({
+  promptStore: { getPrompt: async () => ({ content: 'You are Coach Artie.' }) },
+}));
+vi.mock('../../../src/engine/memory/recall.js', () => ({
+  MemoryRecaller: class {
+    async getMemoryContext() {
+      return { content: '' };
+    }
+  },
+}));
+vi.mock('../../../src/engine/privacy.js', () => ({ destinationFor: () => ({ kind: 'dm' }) }));
+
+const { attachVoiceRelay, closeVoiceRelay, expectCall } = await import(
+  '../../../src/engine/routes/voice-relay.js'
+);
+const { twilioSignature } = await import('../../../src/engine/routes/sms-inbound.js');
+
+const TOKEN = 'test-auth-token';
+const PUBLIC = 'https://artie.example/sms/inbound';
+let server: http.Server;
+let relay: ReturnType<typeof attachVoiceRelay>;
+let port = 0;
+
+beforeAll(async () => {
+  process.env.TWILIO_AUTH_TOKEN = TOKEN;
+  process.env.SMS_WEBHOOK_URL = PUBLIC;
+  server = http.createServer();
+  relay = attachVoiceRelay(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  port = (server.address() as AddressInfo).port;
+});
+
+afterAll(async () => {
+  closeVoiceRelay(relay);
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+/** A socket the way Twilio opens it: the call's key in the URL, signed over the public wss URL. */
+function connect(key: string, signature?: string): WebSocket {
+  const sig = signature ?? twilioSignature(TOKEN, `wss://artie.example/voice/relay?k=${key}`, {});
+  return new WebSocket(`ws://127.0.0.1:${port}/voice/relay?k=${key}`, {
+    headers: { 'x-twilio-signature': sig },
+  });
+}
+
+async function opened(ws: WebSocket): Promise<void> {
+  await new Promise((resolve) => ws.on('open', resolve));
+}
+
+function collect(ws: WebSocket): Array<Record<string, unknown>> {
+  const got: Array<Record<string, unknown>> = [];
+  ws.on('message', (raw) => got.push(JSON.parse(raw.toString())));
+  return got;
+}
+
+async function until(check: () => boolean): Promise<void> {
+  for (let i = 0; i < 500 && !check(); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+const person = { id: 'u1', name: 'EJ', discordUserId: 'u1', discordHandle: null, phone: '+15550001111' };
+
+describe('voice relay', () => {
+  it('refuses an upgrade without a valid Twilio signature', async () => {
+    const ws = connect('anything', 'bogus');
+    const failed = await new Promise<boolean>((resolve) => {
+      ws.on('open', () => resolve(false));
+      ws.on('error', () => resolve(true));
+    });
+    expect(failed).toBe(true);
+  });
+
+  it('closes a signed socket for a call it never answered', async () => {
+    const ws = connect('made-up-key');
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-unknown' }));
+    await new Promise((resolve) => ws.on('close', resolve));
+    expect(ws.readyState).toBe(WebSocket.CLOSED);
+  });
+
+  it('lets a call connect once: a replayed socket for the same call is closed', async () => {
+    const key = expectCall('CA-once', person);
+    const first = connect(key);
+    await opened(first);
+    first.send(JSON.stringify({ type: 'setup', callSid: 'CA-once' }));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const replay = connect(key);
+    await opened(replay);
+    replay.send(JSON.stringify({ type: 'setup', callSid: 'CA-once' }));
+    await new Promise((resolve) => replay.on('close', resolve));
+    expect(first.readyState).toBe(WebSocket.OPEN);
+    first.close();
+  });
+
+  it('streams the reply word by word, without markdown, then marks it last', async () => {
+    const key = expectCall('CA-1', person);
+    const ws = connect(key);
+    const got = collect(ws);
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-1' }));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'how are you', last: true }));
+    await until(() => got.some((m) => m.last === true));
+    const tokens = got.filter((m) => m.type === 'text' && m.last === false).map((m) => m.token);
+    expect(tokens).toEqual(['Hey ', 'EJ', ', ', 'all good.']);
+    expect(got[got.length - 1]).toEqual({ type: 'text', token: '', last: true });
+    ws.close();
+  });
+
+  it('hangs up after a goodbye at the end, but not on "bye" mid-sentence', async () => {
+    const key = expectCall('CA-bye', person);
+    const ws = connect(key);
+    const got = collect(ws);
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-bye' }));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: "don't say bye yet, one more thing", last: true }));
+    await until(() => got.some((m) => m.last === true));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'ok cool, talk soon!', last: true }));
+    await until(() => got.some((m) => m.type === 'end'));
+    expect(got.filter((m) => m.type === 'end')).toHaveLength(1);
+    ws.close();
+  }, 10_000);
+
+  it('stops writing when the caller talks over it', async () => {
+    const key = expectCall('CA-2', person);
+    const ws = connect(key);
+    const got = collect(ws);
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-2' }));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'tell me a story', last: true }));
+    await until(() => got.length > 0);
+    ws.send(JSON.stringify({ type: 'interrupt', utteranceUntilInterrupt: 'Hey' }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const words = got.filter((m) => m.type === 'text' && m.last === false);
+    expect(words.length).toBeLessThan(4);
+    expect(got.some((m) => m.last === true)).toBe(false);
+    ws.close();
+  });
+});
