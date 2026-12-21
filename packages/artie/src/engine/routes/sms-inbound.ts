@@ -4,6 +4,7 @@ import { logger } from '../../shared/logger.js';
 import { canonicalUserId, findByPhone } from '../../shared/identity.js';
 import { createRedisConnection } from '../../shared/queue/redis.js';
 import { isOk } from '../../shared/api-result.js';
+import { artieVCard } from '../../shared/contact-card.js';
 import { engineDeps } from '../deps.js';
 import { submitTurn } from '../1-intake/turns.js';
 
@@ -121,6 +122,17 @@ async function handleInbound(req: Request, res: Response): Promise<void> {
 }
 
 export const smsRouter: ReturnType<typeof Router> = Router();
+
+// Artie's contact card. Public on purpose: Twilio fetches it as MMS media, and it holds only
+// what he'd tell anyone (his number, name and picture).
+smsRouter.get('/artie.vcf', (_req: Request, res: Response) => {
+  const card = artieVCard();
+  if (!card) {
+    res.status(404).end();
+    return;
+  }
+  res.type('text/vcard').set('Content-Disposition', 'inline; filename="coach-artie.vcf"').send(card);
+});
 
 smsRouter.post('/inbound', express.urlencoded({ extended: false, limit: '20kb' }), (req, res) => {
   handleInbound(req, res).catch((error) => {

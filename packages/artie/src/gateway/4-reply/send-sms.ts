@@ -19,7 +19,7 @@ const SMS_CHUNK = 1500;
 const MAX_PARTS = 3;
 const SENT_TTL_SEC = 600;
 
-async function twilioSend(to: string, body: string): Promise<void> {
+async function twilioSend(to: string, body: string, mediaUrl?: string): Promise<void> {
   const sid = process.env.TWILIO_ACCOUNT_SID;
   const token = process.env.TWILIO_AUTH_TOKEN;
   const from = process.env.TWILIO_FROM_NUMBER;
@@ -32,12 +32,31 @@ async function twilioSend(to: string, body: string): Promise<void> {
       Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`,
       'Content-Type': 'application/x-www-form-urlencoded',
     },
-    body: new URLSearchParams({ To: to, From: from, Body: body }),
+    body: cardParams(to, from, body, mediaUrl),
     signal: AbortSignal.timeout(15000),
   });
   if (!resp.ok) {
     throw new Error(`Twilio send failed: HTTP ${resp.status}`);
   }
+}
+
+function cardParams(to: string, from: string, body: string, mediaUrl?: string): URLSearchParams {
+  const params = new URLSearchParams({ To: to, From: from, Body: body });
+  if (mediaUrl) params.set('MediaUrl', mediaUrl);
+  return params;
+}
+
+/** Artie's contact card URL, on the same public host Twilio already calls. Null if unset. */
+function cardUrl(): string | null {
+  const hook = process.env.SMS_WEBHOOK_URL;
+  if (!hook) return null;
+  return new URL('/sms/artie.vcf', hook).toString();
+}
+
+/** True the first time we text this number, so each person gets the card once. */
+async function claimCard(phone: string): Promise<boolean> {
+  const result = await createRedisConnection().set(`sms-card:${phone}`, '1', 'NX');
+  return result === 'OK';
 }
 
 /** True the first time a reply is claimed, so a retried job never texts twice. */
@@ -86,14 +105,20 @@ export async function startSmsConsumer(): Promise<Worker<OutgoingMessage> | null
       }
     }
 
+    // The first text a person ever gets from Artie carries his contact card.
+    let card: string | null = null;
+    if (cardUrl() && (await claimCard(to))) card = cardUrl();
+
     try {
       const parts = chunks.slice(0, MAX_PARTS);
       for (const part of parts) {
-        await twilioSend(to, part);
+        await twilioSend(to, part, card ?? undefined);
+        card = null;
       }
       logger.info(`📱 SMS sent to ${person.name} (${parts.length} of ${chunks.length} parts)`);
     } catch (error) {
       if (reply.inReplyTo) await createRedisConnection().del(`sms-sent:${reply.inReplyTo}`);
+      if (card) await createRedisConnection().del(`sms-card:${to}`);
       throw error;
     }
   });
