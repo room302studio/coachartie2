@@ -5,7 +5,7 @@ import { stripCapabilityXML } from '../../shared/clean-llm-output.js';
 import { engineDeps } from '../deps.js';
 import { submitTurn } from '../1-intake/turns.js';
 import { signatureOk } from './sms-inbound.js';
-import { expectCall, relayEndedCleanly, relayGreeting, relaySocketUrl, relayVoice } from './voice-relay.js';
+import { expectCall, relayEndedCleanly, relaySocketUrl, relayVoice } from './voice-relay.js';
 
 /**
  * Phone calls Artie places to a linked person (scripts/call-person.ts). Twilio does the
@@ -73,9 +73,9 @@ const form = express.urlencoded({ extended: false, limit: '20kb' });
  */
 function relay(person: Person, socketUrl: string, doneUrl: string): string {
   const attrs = [
+    // No welcomeGreeting: it played the instant the line connected, over their "hello?".
+    // Artie answers their hello instead (voice-relay.ts HELLO_WAIT_MS).
     `url="${esc(socketUrl)}"`,
-    `welcomeGreeting="${esc(relayGreeting(person))}"`,
-    'welcomeGreetingInterruptible="any"',
     'ttsProvider="ElevenLabs"',
     `voice="${esc(relayVoice())}"`,
     'transcriptionProvider="Deepgram"',

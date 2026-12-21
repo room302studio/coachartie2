@@ -40,6 +40,9 @@ const IDLE_END_MS = 2 * 60_000;
 const MAX_CALL_MS = 20 * 60_000;
 const EXPECT_TTL_MS = 5 * 60_000;
 const RETRY_HANGUP_MS = 2_000;
+// People answer with "hello?", so Artie waits for it (EJ, 2026-12-21: "it didn't wait for me to
+// answer to start speaking"). If they pick up and stay quiet this long, he says hello first.
+const HELLO_WAIT_MS = 2_500;
 // Only a goodbye at the end of what they said ("ok, talk soon!"), not "don't hang up yet".
 const GOODBYE = /\b(good ?bye|bye( bye| now)?|talk (to you )?(soon|later)|gotta go)[\s.!,]*$/i;
 
@@ -77,7 +80,7 @@ export function relayEndedCleanly(callSid: string): boolean {
   return endedByArtie.delete(callSid);
 }
 
-/** What Twilio says the instant the call connects, before the socket is even open. */
+/** What Artie says if they pick up and say nothing. */
 export function relayGreeting(person: Person): string {
   return `Hey ${person.name}! It's Artie.`;
 }
@@ -166,7 +169,7 @@ async function systemPrompt(person: Person, userId: string): Promise<string> {
   if (persona) parts.push(stripUserMessagePlaceholder(persona.content));
   parts.push(RULES);
   parts.push(
-    `You called ${person.name}. It is ${nowInNewYork()} in New York. The call opened with you saying "${relayGreeting(person)}", so don't greet them again.`
+    `You called ${person.name}; they just picked up. It is ${nowInNewYork()} in New York. If you haven't said hello yet, open with a quick hello that says it's you, Artie, then why you're calling or a question. Never greet twice.`
   );
   if (memory?.content) parts.push(`What you remember that may help:\n${memory.content}`);
   return parts.join('\n\n');
@@ -184,6 +187,7 @@ class Call {
   private idle: NodeJS.Timeout | null = null;
   private cap: NodeJS.Timeout | null = null;
   private goodbye: NodeJS.Timeout | null = null;
+  private hello: NodeJS.Timeout | null = null;
   private noSetup: NodeJS.Timeout;
   private callSid = '';
   private person: Person | null = null;
@@ -218,8 +222,20 @@ class Call {
       return RULES;
     });
     this.cap = setTimeout(() => this.hangUp('call hit the length cap'), MAX_CALL_MS);
+    this.hello = setTimeout(() => this.sayHello(), HELLO_WAIT_MS);
     this.touch();
     logger.warn(`Voice relay: ${call.person.name} connected`);
+  }
+
+  /** They picked up and said nothing: Artie opens. */
+  private sayHello(): void {
+    this.hello = null;
+    if (!this.person || this.turns.length > 0 || this.speaking) return;
+    const greeting = relayGreeting(this.person);
+    send(this.ws, { type: 'text', token: greeting, last: true });
+    // As a user turn too: the history has to start with one, and the model sees it greeted.
+    this.turns.push({ role: 'user', content: '(picked up the phone and said nothing yet)' });
+    this.turns.push({ role: 'assistant', content: greeting });
   }
 
   async prompt(said: string): Promise<void> {
@@ -227,6 +243,10 @@ class Call {
     const text = said.trim();
     if (!text) return;
     this.touch();
+    if (this.hello) {
+      clearTimeout(this.hello); // they spoke first; the model answers their hello
+      this.hello = null;
+    }
     if (this.goodbye) {
       clearTimeout(this.goodbye); // "bye... oh wait, one more thing"
       this.goodbye = null;
@@ -312,7 +332,7 @@ class Call {
   close(): void {
     this.stopSpeaking();
     clearTimeout(this.noSetup);
-    for (const timer of [this.idle, this.cap, this.goodbye]) {
+    for (const timer of [this.idle, this.cap, this.goodbye, this.hello]) {
       if (timer) clearTimeout(timer);
     }
     if (this.person) logger.warn(`Voice relay: ${this.person.name} call ended (${this.turns.length} turns)`);
