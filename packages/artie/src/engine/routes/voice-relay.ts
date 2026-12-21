@@ -8,7 +8,8 @@ import { openRouterService } from '../4-generate/openrouter.js';
 import { promptStore } from '../3-context/prompt-store.js';
 import { stripUserMessagePlaceholder } from '../3-context/prompt-cache.js';
 import { MemoryRecaller } from '../memory/recall.js';
-import { destinationFor } from '../privacy.js';
+import { SEES_EVERYTHING, type Destination } from '../privacy.js';
+import { isOwner } from '../../shared/config/owner.js';
 import { signatureOk } from './sms-inbound.js';
 
 /**
@@ -43,6 +44,10 @@ const RETRY_HANGUP_MS = 2_000;
 // People answer with "hello?", so Artie waits for it (EJ, 2026-12-21: "it didn't wait for me to
 // answer to start speaking"). If they pick up and stay quiet this long, he says hello first.
 const HELLO_WAIT_MS = 2_500;
+// Memory recall measured 30-40 ms; past this the answer goes without it rather than late.
+const RECALL_BUDGET_MS = 300;
+// Memories once at the start and again on each turn: first word still 0.67-0.76 s (2026-12-21).
+const MEMORY_TOKENS = 600;
 // Only a goodbye at the end of what they said ("ok, talk soon!"), not "don't hang up yet".
 const GOODBYE = /\b(good ?bye|bye( bye| now)?|talk (to you )?(soon|later)|gotta go)[\s.!,]*$/i;
 
@@ -155,15 +160,30 @@ function nowInNewYork(): string {
   });
 }
 
+/**
+ * A call Artie placed to a linked person's own number is a private one-on-one, like a DM.
+ * destinationFor({ userId }) has no DM channel to go on, so for EJ it fails closed to "nobody"
+ * and every memory was filtered out (EJ, 2026-12-21: "he still can't access his memories").
+ */
+export function callDestination(userId: string): Destination {
+  if (isOwner(userId)) return SEES_EVERYTHING;
+  return { kind: 'dm', userId, channelId: null };
+}
+
+/** What Artie remembers about this, or '' if nothing comes back fast enough. */
+async function remember(query: string, userId: string): Promise<string> {
+  const recall = new MemoryRecaller()
+    .getMemoryContext(query, userId, { dest: callDestination(userId), maxTokens: MEMORY_TOKENS })
+    .then((memory) => String(memory?.content ?? ''))
+    .catch(() => '');
+  const late = new Promise<string>((resolve) => setTimeout(() => resolve(''), RECALL_BUDGET_MS));
+  return Promise.race([recall, late]);
+}
+
 async function systemPrompt(person: Person, userId: string): Promise<string> {
   const [persona, memory] = await Promise.all([
     promptStore.getPrompt('PROMPT_SYSTEM').catch(() => null),
-    new MemoryRecaller()
-      .getMemoryContext(`phone call with ${person.name}`, userId, {
-        dest: destinationFor({ userId }),
-        maxTokens: 600,
-      })
-      .catch(() => null),
+    remember(`${person.name}: what's going on with them lately`, userId),
   ]);
   const parts: string[] = [];
   if (persona) parts.push(stripUserMessagePlaceholder(persona.content));
@@ -171,7 +191,7 @@ async function systemPrompt(person: Person, userId: string): Promise<string> {
   parts.push(
     `You called ${person.name}; they just picked up. It is ${nowInNewYork()} in New York. If you haven't said hello yet, open with a quick hello that says it's you, Artie, then why you're calling or a question. Never greet twice.`
   );
-  if (memory?.content) parts.push(`What you remember that may help:\n${memory.content}`);
+  if (memory) parts.push(`What you remember about them:\n${memory}`);
   return parts.join('\n\n');
 }
 
@@ -259,12 +279,24 @@ class Call {
     this.partial = '';
     const started = Date.now();
     let firstTokenMs = 0;
+    let recallMs = 0;
     let spoken = '';
     try {
-      const system = await this.system;
+      // Recall on what they just said (30-40 ms measured), alongside the system prompt.
+      const [system, memory] = await Promise.all([this.system, remember(text, this.userId)]);
+      recallMs = Date.now() - started;
       if (controller.signal.aborted) return;
       const history = this.turns.slice(-HISTORY_TURNS);
-      const messages = [{ role: 'system' as const, content: system ?? RULES }, ...history];
+      // The memories ride on this turn only, so the stored history (and the cached prefix) stay clean.
+      let latest = history[history.length - 1];
+      if (memory) {
+        latest = { role: 'user', content: `[What you remember that may help, if relevant:\n${memory}]\n\n${text}` };
+      }
+      const messages = [
+        { role: 'system' as const, content: system ?? RULES },
+        ...history.slice(0, -1),
+        latest,
+      ];
       spoken = await openRouterService.generateFromMessageChainStreaming(
         messages,
         this.userId,
@@ -301,7 +333,7 @@ class Call {
     send(this.ws, { type: 'text', token: '', last: true });
     this.turns.push({ role: 'assistant', content: spoken.trim() });
     logger.warn(
-      `Voice relay: ${this.person.name} heard the first word in ${firstTokenMs} ms (${spoken.length} chars, ${Date.now() - started} ms total)`
+      `Voice relay: ${this.person.name} heard the first word in ${firstTokenMs} ms (memory ${recallMs} ms, ${spoken.length} chars, ${Date.now() - started} ms total)`
     );
     if (GOODBYE.test(text)) {
       // Let the goodbye finish playing first: ending the session cuts the audio.

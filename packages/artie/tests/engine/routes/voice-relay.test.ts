@@ -32,16 +32,18 @@ vi.mock('../../../src/engine/3-context/prompt-store.js', () => ({
 }));
 vi.mock('../../../src/engine/memory/recall.js', () => ({
   MemoryRecaller: class {
-    async getMemoryContext() {
+    async getMemoryContext(query: string) {
+      if (query.includes('week of peace')) return { content: 'EJ is taking a week of peace.' };
       return { content: '' };
     }
   },
 }));
-vi.mock('../../../src/engine/privacy.js', () => ({ destinationFor: () => ({ kind: 'dm' }) }));
+vi.mock('../../../src/engine/privacy.js', () => ({ SEES_EVERYTHING: { kind: 'owner-dm' } }));
 
-const { attachVoiceRelay, closeVoiceRelay, expectCall } = await import(
+const { attachVoiceRelay, closeVoiceRelay, expectCall, callDestination } = await import(
   '../../../src/engine/routes/voice-relay.js'
 );
+const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
 const { twilioSignature } = await import('../../../src/engine/routes/sms-inbound.js');
 
 const TOKEN = 'test-auth-token';
@@ -90,7 +92,33 @@ async function until(check: () => boolean): Promise<void> {
 
 const person = { id: 'u1', name: 'EJ', discordUserId: 'u1', discordHandle: null, phone: '+15550001111' };
 
+describe('callDestination', () => {
+  // A call Artie dialed is a private one-on-one: EJ's memories come along, other people get their own DM's.
+  it('reads a call with EJ as his DM, anyone else as theirs', () => {
+    expect(callDestination(OWNER_USER_ID)).toEqual({ kind: 'owner-dm' });
+    expect(callDestination('person-1')).toEqual({ kind: 'dm', userId: 'person-1', channelId: null });
+  });
+});
+
 describe('voice relay', () => {
+  it('hands what it remembers about this turn to the model, without storing it', async () => {
+    generate.mockClear();
+    const key = expectCall('CA-mem', person);
+    const ws = connect(key);
+    const got = collect(ws);
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-mem' }));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'how is my week of peace going', last: true }));
+    await until(() => got.some((m) => m.last === true));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'cool', last: true }));
+    await until(() => generate.mock.calls.length === 2);
+    const first = generate.mock.calls[0][0] as Array<{ content: string }>;
+    const second = generate.mock.calls[1][0] as Array<{ content: string }>;
+    expect(first[first.length - 1].content).toContain('EJ is taking a week of peace.');
+    expect(second[1].content).toBe('how is my week of peace going');
+    ws.close();
+  });
+
   it('refuses an upgrade without a valid Twilio signature', async () => {
     const ws = connect('anything', 'bogus');
     const failed = await new Promise<boolean>((resolve) => {
