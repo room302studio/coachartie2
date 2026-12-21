@@ -14,6 +14,7 @@ import { setupInteractionHandler } from './1-receive/on-interaction.js';
 import { setupReactionHandler } from './1-receive/on-reaction.js';
 import { setupBehaviorSignals } from './behaviors/signals.js';
 import { startResponseConsumer } from './4-reply/send-queued-replies.js';
+import { startSmsConsumer } from './4-reply/send-sms.js';
 import { writeFileSync } from 'fs';
 import { telemetry } from './telemetry.js';
 import { healthServer } from './health.js';
@@ -388,6 +389,7 @@ export async function startGateway(): Promise<GatewayHandle> {
     // Start queue consumer for responses
     console.log('🚀 Starting queue consumer...');
     const pushWorker = await startResponseConsumer(client);
+    const smsWorker = await startSmsConsumer();
 
     // Login to Discord
     console.log('🔐 Attempting Discord login...');
@@ -438,6 +440,7 @@ export async function startGateway(): Promise<GatewayHandle> {
         stopAutoScribe();
         if (statusTimer) clearInterval(statusTimer);
         if (pushWorker) await pushWorker.close();
+        if (smsWorker) await smsWorker.close();
         await client.destroy();
         logger.info('✅ Gateway stopped');
       },
