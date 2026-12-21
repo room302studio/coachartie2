@@ -95,12 +95,13 @@ voiceRouter.post('/answer', form, (req, res) => {
     reply(res, '<Hangup/>');
     return;
   }
-  const socketUrl = relaySocketUrl();
   const doneUrl = absolute('/voice/relay-done');
-  if (process.env.VOICE_RELAY !== 'off' && socketUrl && doneUrl && params.CallSid) {
-    expectCall(params.CallSid, person);
-    reply(res, relay(person, socketUrl, doneUrl));
-    return;
+  if (process.env.VOICE_RELAY !== 'off' && doneUrl && params.CallSid) {
+    const socketUrl = relaySocketUrl(expectCall(params.CallSid, person));
+    if (socketUrl) {
+      reply(res, relay(person, socketUrl, doneUrl));
+      return;
+    }
   }
   reply(res, listen(turnUrl, `Hi ${person.name}, it's Coach Artie. What's up?`));
 });
@@ -111,7 +112,9 @@ voiceRouter.post('/relay-done', form, (req, res) => {
   const person = calledPerson(params);
   const turnUrl = absolute('/voice/turn');
   const live = params.CallStatus === 'in-progress';
-  if (!person || !turnUrl || !live || relayEndedCleanly(params.CallSid ?? '')) {
+  // Artie's own `end` carries handoffData; a dropped socket doesn't.
+  const clean = relayEndedCleanly(params.CallSid ?? '') || Boolean(params.HandoffData);
+  if (!person || !turnUrl || !live || clean) {
     reply(res, '<Hangup/>');
     return;
   }

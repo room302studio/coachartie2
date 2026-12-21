@@ -287,9 +287,9 @@ class OpenRouterService {
    * picks a model that can't turn it off and 400s ("Reasoning is mandatory…", 31× on
    * 2026-10-23). Retry that one case at low effort, hidden, instead of burning a fallback.
    */
-  private async createCompletion(params: Record<string, any>): Promise<any> {
+  private async createCompletion(params: Record<string, any>, signal?: AbortSignal): Promise<any> {
     try {
-      return await this.client.chat.completions.create(params as never);
+      return await this.client.chat.completions.create(params as never, { signal });
     } catch (error) {
       const msg = getErrorMessage(error);
       if (params.reasoning?.effort !== 'none' || !/reasoning is mandatory/i.test(msg)) throw error;
@@ -298,7 +298,7 @@ class OpenRouterService {
       return this.client.chat.completions.create({
         ...params,
         reasoning: { effort: 'low', exclude: true },
-      } as never);
+      } as never, { signal });
     }
   }
 
@@ -1539,7 +1539,7 @@ class OpenRouterService {
           stream: true, // Enable streaming
           stream_options: { include_usage: true }, // Request usage data in stream
           ...extraBody,
-        });
+        }, options?.stop);
         let servedModel: string | undefined; // the concrete model, reported on each chunk
         let reportedCost: number | undefined; // usage accounting, final chunk
 
@@ -1688,6 +1688,11 @@ class OpenRouterService {
           `✅ Streaming completed for user ${userId} using ${billedModel} (${usage.total_tokens} tokens, $${estimatedCost.toFixed(4)})`
         );
         logger.info(`🔄 Rotated to next model: ${this.getCurrentModel()}`);
+        // A spoken reply that hit the cap simply ends where it stopped; nothing can be taken back.
+        if (finishReason === 'length' && options?.onToken) {
+          logger.warn(`✂️ ${model}: spoken reply hit max_tokens=${maxTokens}`);
+          return fullResponse.trim();
+        }
         if (finishReason === 'length') {
           // XML/streaming rollback path (no same-model retry here; that lives in generateTurn).
           // Nothing shown yet: fail over to the next model. Paragraphs already streamed can't
@@ -1704,6 +1709,11 @@ class OpenRouterService {
         }
         return fullResponse.trim();
       } catch (error: unknown) {
+        // The caller stopped it (a phone caller talked over Artie or hung up): not a failure,
+        // and no other model should start.
+        if (options?.stop?.aborted) {
+          return '';
+        }
         const errorMessage = getErrorMessage(error);
         const errorStatus = (error as { status?: number }).status;
 

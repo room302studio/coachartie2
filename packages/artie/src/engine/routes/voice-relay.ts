@@ -1,5 +1,6 @@
 import type { IncomingMessage, Server } from 'http';
 import type { Duplex } from 'stream';
+import { randomBytes } from 'crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { logger } from '../../shared/logger.js';
 import { canonicalUserId, type Person } from '../../shared/identity.js';
@@ -14,12 +15,13 @@ import { signatureOk } from './sms-inbound.js';
  * Live phone calls over Twilio ConversationRelay. Twilio does the ears and the mouth
  * (Deepgram speech-to-text, ElevenLabs voice, barge-in); this socket only gets finished
  * sentences and streams Artie's words back as the model writes them, so he starts talking
- * about half a second after you stop. The old Gather path (voice-call.ts) waited for a whole
+ * well under a second after you stop. The old Gather path (voice-call.ts) waited for a whole
  * engine turn and then a whole Polly read, which is the 1990s delay EJ rated a C-.
  *
- * Two locks: Twilio's signature on the upgrade, and the call has to be one /voice/answer
- * accepted (an outbound call Artie placed to a linked person). No tools run from a call:
- * speech-to-text mishears, and nobody typed anything.
+ * Locks: Twilio's signature on the upgrade, and a one-time key in the socket URL that
+ * /voice/answer minted for that call (an outbound call Artie placed to a linked person). The
+ * key makes every signature unique and is spent on setup, so a captured header can't reopen
+ * a call. No tools run from a call: speech-to-text mishears, and nobody typed anything.
  *
  * Env: VOICE_MODEL and VOICE_REASONING (default Opus 5, thinking off), VOICE_RELAY_VOICE
  * (Twilio's ElevenLabs voice string), VOICE_RELAY=off for the old Gather loop.
@@ -33,10 +35,13 @@ const DEFAULT_MODEL = 'anthropic/claude-opus-5';
 // Artie's own ElevenLabs voice (capabilities/speech.ts), on the v4 model Twilio calls fastest.
 const DEFAULT_VOICE = 'khYwAWwYSjlxlcrwGQ16-v4';
 const HISTORY_TURNS = 24;
+const SETUP_WAIT_MS = 10_000;
 const IDLE_END_MS = 2 * 60_000;
 const MAX_CALL_MS = 20 * 60_000;
-const EXPECT_TTL_MS = 2 * 60 * 60_000;
-const GOODBYE = /\b(good ?bye|bye bye|bye now|talk (to you )?(soon|later)|hang(ing)? up|gotta go)\b/i;
+const EXPECT_TTL_MS = 5 * 60_000;
+const RETRY_HANGUP_MS = 2_000;
+// Only a goodbye at the end of what they said ("ok, talk soon!"), not "don't hang up yet".
+const GOODBYE = /\b(good ?bye|bye( bye| now)?|talk (to you )?(soon|later)|gotta go)[\s.!,]*$/i;
 
 const RULES = `You are on a live phone call. Everything you write is spoken aloud the moment you write it.
 - Talk like a person on the phone: one or two short sentences, under about 30 words, then let them talk. Go longer only if they ask for a story or detail.
@@ -47,28 +52,29 @@ const RULES = `You are on a live phone call. Everything you write is spoken alou
 
 interface ExpectedCall {
   person: Person;
+  key: string;
   at: number;
 }
 
-/** Calls /voice/answer accepted, by CallSid. A socket for any other call is refused. */
+/** Calls /voice/answer accepted and not yet connected, by CallSid. */
 const expected = new Map<string, ExpectedCall>();
-/** Calls whose relay Artie ended on purpose, so the action callback knows a clean end from a crash. */
+/** Calls whose relay Artie ended on purpose, so the action callback can tell that from a drop. */
 const endedByArtie = new Set<string>();
 
-export function expectCall(callSid: string, person: Person): void {
+/** Accept a call: returns the one-time key its socket URL must carry. */
+export function expectCall(callSid: string, person: Person): string {
   const now = Date.now();
   for (const [sid, call] of expected) {
-    if (now - call.at > EXPECT_TTL_MS) {
-      expected.delete(sid);
-      endedByArtie.delete(sid);
-    }
+    if (now - call.at > EXPECT_TTL_MS) expected.delete(sid);
   }
-  expected.set(callSid, { person, at: now });
+  const key = randomBytes(16).toString('hex');
+  expected.set(callSid, { person, key, at: now });
+  return key;
 }
 
-/** True when the relay for this call ended because Artie hung up (or the caller did). */
+/** True when Artie ended this call's relay himself (goodbye, idle, the length cap). */
 export function relayEndedCleanly(callSid: string): boolean {
-  return endedByArtie.has(callSid);
+  return endedByArtie.delete(callSid);
 }
 
 /** What Twilio says the instant the call connects, before the socket is even open. */
@@ -101,25 +107,29 @@ export function relayVoice(): string {
   return process.env.VOICE_RELAY_VOICE || DEFAULT_VOICE;
 }
 
-/** The wss:// URL Twilio connects to, on the same public host as the webhooks. */
-export function relaySocketUrl(): string | null {
+/** The wss:// URL for one call, on the same public host as the webhooks. */
+export function relaySocketUrl(key: string): string | null {
   const hook = process.env.SMS_WEBHOOK_URL;
   if (!hook) return null;
   const url = new URL(PATH, hook);
   url.protocol = 'wss:';
+  url.searchParams.set('k', key);
   return url.toString();
 }
 
 /** Twilio signs the upgrade like a webhook with no params. Which scheme it signs isn't documented, so either passes. */
 function upgradeSigned(req: IncomingMessage): boolean {
   const token = process.env.TWILIO_AUTH_TOKEN;
-  const base = relaySocketUrl();
+  const hook = process.env.SMS_WEBHOOK_URL;
   const header = req.headers['x-twilio-signature'];
-  if (!token || !base || typeof header !== 'string') return false;
-  const path = req.url ?? PATH;
-  const wss = new URL(path, base).toString();
-  const https = wss.replace(/^wss:/, 'https:');
+  if (!token || !hook || typeof header !== 'string') return false;
+  const https = new URL(req.url ?? PATH, hook).toString();
+  const wss = https.replace(/^https?:/, 'wss:');
   return signatureOk(token, wss, {}, header) || signatureOk(token, https, {}, header);
+}
+
+function socketKey(req: IncomingMessage): string {
+  return new URL(req.url ?? PATH, 'http://local').searchParams.get('k') ?? '';
 }
 
 /** Strip what a voice can't say. Applied per token, so only single characters. */
@@ -164,26 +174,41 @@ async function systemPrompt(person: Person, userId: string): Promise<string> {
 
 type Turn = { role: 'user' | 'assistant'; content: string };
 
-/** One phone call: the conversation so far and the reply being spoken, if any. */
+/** One phone call: the conversation so far and the reply being written, if any. */
 class Call {
   private turns: Turn[] = [];
   private system: Promise<string> | null = null;
   private speaking: AbortController | null = null;
+  /** What the reply being written has sent so far. */
+  private partial = '';
   private idle: NodeJS.Timeout | null = null;
   private cap: NodeJS.Timeout | null = null;
+  private goodbye: NodeJS.Timeout | null = null;
+  private noSetup: NodeJS.Timeout;
   private callSid = '';
   private person: Person | null = null;
   private userId = '';
 
-  constructor(private ws: WebSocket) {}
+  constructor(
+    private ws: WebSocket,
+    private key: string
+  ) {
+    this.noSetup = setTimeout(() => {
+      logger.warn('Voice relay: no setup within 10 s, closed');
+      ws.close();
+    }, SETUP_WAIT_MS);
+  }
 
   setup(callSid: string): void {
+    if (this.callSid) return; // a call binds once
+    clearTimeout(this.noSetup);
     const call = expected.get(callSid);
-    if (!call) {
+    if (!call || call.key !== this.key) {
       logger.warn('Voice relay: setup for a call /voice/answer never accepted, closed');
       this.ws.close();
       return;
     }
+    expected.delete(callSid); // one socket per call, ever
     this.callSid = callSid;
     this.person = call.person;
     this.userId = canonicalUserId(call.person);
@@ -202,17 +227,22 @@ class Call {
     const text = said.trim();
     if (!text) return;
     this.touch();
-    this.stopSpeaking();
+    if (this.goodbye) {
+      clearTimeout(this.goodbye); // "bye... oh wait, one more thing"
+      this.goodbye = null;
+    }
+    this.takeOver();
     this.turns.push({ role: 'user', content: text });
 
     const controller = new AbortController();
     this.speaking = controller;
+    this.partial = '';
     const started = Date.now();
     let firstTokenMs = 0;
     let spoken = '';
-    let sent = '';
     try {
       const system = await this.system;
+      if (controller.signal.aborted) return;
       const history = this.turns.slice(-HISTORY_TURNS);
       const messages = [{ role: 'system' as const, content: system ?? RULES }, ...history];
       spoken = await openRouterService.generateFromMessageChainStreaming(
@@ -231,21 +261,23 @@ class Call {
             const token = speakable(delta);
             if (!token) return;
             if (!firstTokenMs) firstTokenMs = Date.now() - started;
-            sent += token;
+            this.partial += token;
             send(this.ws, { type: 'text', token, last: false });
           },
         }
       );
     } catch (error) {
+      if (controller.signal.aborted) return;
       logger.error('Voice relay: reply failed:', error);
-      spoken = sent;
-      if (!controller.signal.aborted && !firstTokenMs) {
+      spoken = this.partial;
+      if (!firstTokenMs) {
         spoken = 'Sorry, I lost my train of thought there. Say that again?';
         send(this.ws, { type: 'text', token: spoken, last: false });
       }
     }
-    if (controller.signal.aborted) return; // interrupt() already kept what was heard
+    if (controller.signal.aborted) return; // interrupt() or the next prompt kept what was heard
     this.speaking = null;
+    this.partial = '';
     send(this.ws, { type: 'text', token: '', last: true });
     this.turns.push({ role: 'assistant', content: spoken.trim() });
     logger.warn(
@@ -254,7 +286,7 @@ class Call {
     if (GOODBYE.test(text)) {
       // Let the goodbye finish playing first: ending the session cuts the audio.
       const speakMs = 800 + spoken.length * 70;
-      setTimeout(() => this.hangUp('goodbye'), speakMs);
+      this.goodbye = setTimeout(() => this.hangUp('goodbye'), speakMs);
     }
   }
 
@@ -279,11 +311,22 @@ class Call {
 
   close(): void {
     this.stopSpeaking();
-    if (this.idle) clearTimeout(this.idle);
-    if (this.cap) clearTimeout(this.cap);
-    // The caller hanging up is a clean end too; only a dropped socket mid-call isn't.
-    if (this.callSid) endedByArtie.add(this.callSid);
+    clearTimeout(this.noSetup);
+    for (const timer of [this.idle, this.cap, this.goodbye]) {
+      if (timer) clearTimeout(timer);
+    }
     if (this.person) logger.warn(`Voice relay: ${this.person.name} call ended (${this.turns.length} turns)`);
+  }
+
+  /** A new prompt while a reply is still being written: close that reply where it stopped. */
+  private takeOver(): void {
+    if (!this.speaking) return;
+    const said = this.partial.trim();
+    this.stopSpeaking();
+    if (said) {
+      send(this.ws, { type: 'text', token: '', last: true });
+      this.turns.push({ role: 'assistant', content: `${said}...` });
+    }
   }
 
   private stopSpeaking(): void {
@@ -291,6 +334,7 @@ class Call {
       this.speaking.abort();
       this.speaking = null;
     }
+    this.partial = '';
   }
 
   private touch(): void {
@@ -299,15 +343,19 @@ class Call {
   }
 
   private hangUp(why: string): void {
-    if (this.speaking) return; // never cut a sentence off; the next reply's goodbye check runs again
+    if (this.speaking) {
+      // Never cut a sentence off; try again once it's written.
+      setTimeout(() => this.hangUp(why), RETRY_HANGUP_MS);
+      return;
+    }
     logger.warn(`Voice relay: hanging up (${why})`);
     if (this.callSid) endedByArtie.add(this.callSid);
     send(this.ws, { type: 'end', handoffData: JSON.stringify({ reason: why }) });
   }
 }
 
-function handle(ws: WebSocket): void {
-  const call = new Call(ws);
+function handle(ws: WebSocket, req: IncomingMessage): void {
+  const call = new Call(ws, socketKey(req));
   ws.on('message', (raw) => {
     let message: Record<string, unknown>;
     try {

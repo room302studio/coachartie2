@@ -64,14 +64,16 @@ afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
-function connect(signature: string | null): WebSocket {
-  const headers: Record<string, string> = {};
-  if (signature) headers['x-twilio-signature'] = signature;
-  return new WebSocket(`ws://127.0.0.1:${port}/voice/relay`, { headers });
+/** A socket the way Twilio opens it: the call's key in the URL, signed over the public wss URL. */
+function connect(key: string, signature?: string): WebSocket {
+  const sig = signature ?? twilioSignature(TOKEN, `wss://artie.example/voice/relay?k=${key}`, {});
+  return new WebSocket(`ws://127.0.0.1:${port}/voice/relay?k=${key}`, {
+    headers: { 'x-twilio-signature': sig },
+  });
 }
 
-function signed(): string {
-  return twilioSignature(TOKEN, 'wss://artie.example/voice/relay', {});
+async function opened(ws: WebSocket): Promise<void> {
+  await new Promise((resolve) => ws.on('open', resolve));
 }
 
 function collect(ws: WebSocket): Array<Record<string, unknown>> {
@@ -81,7 +83,7 @@ function collect(ws: WebSocket): Array<Record<string, unknown>> {
 }
 
 async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) {
+  for (let i = 0; i < 500 && !check(); i++) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
@@ -90,7 +92,7 @@ const person = { id: 'u1', name: 'EJ', discordUserId: 'u1', discordHandle: null,
 
 describe('voice relay', () => {
   it('refuses an upgrade without a valid Twilio signature', async () => {
-    const ws = connect('bogus');
+    const ws = connect('anything', 'bogus');
     const failed = await new Promise<boolean>((resolve) => {
       ws.on('open', () => resolve(false));
       ws.on('error', () => resolve(true));
@@ -99,18 +101,32 @@ describe('voice relay', () => {
   });
 
   it('closes a signed socket for a call it never answered', async () => {
-    const ws = connect(signed());
-    await new Promise((resolve) => ws.on('open', resolve));
+    const ws = connect('made-up-key');
+    await opened(ws);
     ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-unknown' }));
     await new Promise((resolve) => ws.on('close', resolve));
     expect(ws.readyState).toBe(WebSocket.CLOSED);
   });
 
+  it('lets a call connect once: a replayed socket for the same call is closed', async () => {
+    const key = expectCall('CA-once', person);
+    const first = connect(key);
+    await opened(first);
+    first.send(JSON.stringify({ type: 'setup', callSid: 'CA-once' }));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const replay = connect(key);
+    await opened(replay);
+    replay.send(JSON.stringify({ type: 'setup', callSid: 'CA-once' }));
+    await new Promise((resolve) => replay.on('close', resolve));
+    expect(first.readyState).toBe(WebSocket.OPEN);
+    first.close();
+  });
+
   it('streams the reply word by word, without markdown, then marks it last', async () => {
-    expectCall('CA-1', person);
-    const ws = connect(signed());
+    const key = expectCall('CA-1', person);
+    const ws = connect(key);
     const got = collect(ws);
-    await new Promise((resolve) => ws.on('open', resolve));
+    await opened(ws);
     ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-1' }));
     ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'how are you', last: true }));
     await until(() => got.some((m) => m.last === true));
@@ -120,11 +136,25 @@ describe('voice relay', () => {
     ws.close();
   });
 
-  it('stops writing when the caller talks over it', async () => {
-    expectCall('CA-2', person);
-    const ws = connect(signed());
+  it('hangs up after a goodbye at the end, but not on "bye" mid-sentence', async () => {
+    const key = expectCall('CA-bye', person);
+    const ws = connect(key);
     const got = collect(ws);
-    await new Promise((resolve) => ws.on('open', resolve));
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-bye' }));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: "don't say bye yet, one more thing", last: true }));
+    await until(() => got.some((m) => m.last === true));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'ok cool, talk soon!', last: true }));
+    await until(() => got.some((m) => m.type === 'end'));
+    expect(got.filter((m) => m.type === 'end')).toHaveLength(1);
+    ws.close();
+  }, 10_000);
+
+  it('stops writing when the caller talks over it', async () => {
+    const key = expectCall('CA-2', person);
+    const ws = connect(key);
+    const got = collect(ws);
+    await opened(ws);
     ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-2' }));
     ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'tell me a story', last: true }));
     await until(() => got.length > 0);
