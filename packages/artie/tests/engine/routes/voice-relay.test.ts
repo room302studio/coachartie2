@@ -136,6 +136,19 @@ describe('voice relay', () => {
     ws.close();
   });
 
+  it('waits for their hello, and only greets first when they stay quiet', async () => {
+    const key = expectCall('CA-hello', person);
+    const ws = connect(key);
+    const got = collect(ws);
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-hello' }));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(got).toHaveLength(0); // nothing over their "hello?"
+    await until(() => got.length > 0);
+    expect(got[0]).toEqual({ type: 'text', token: "Hey EJ! It's Artie.", last: true });
+    ws.close();
+  }, 10_000);
+
   it('hangs up after a goodbye at the end, but not on "bye" mid-sentence', async () => {
     const key = expectCall('CA-bye', person);
     const ws = connect(key);
