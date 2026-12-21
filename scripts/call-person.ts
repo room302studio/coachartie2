@@ -37,21 +37,29 @@ if (!person || !person.phone) {
   process.exit(1);
 }
 
-const resp = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, {
-  method: 'POST',
-  headers: {
-    Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`,
-    'Content-Type': 'application/x-www-form-urlencoded',
-  },
-  body: new URLSearchParams({
-    To: person.phone,
-    From: from,
-    Url: new URL('/voice/answer', hook).toString(),
-    Method: 'POST',
-  }),
-});
-if (!resp.ok) {
-  console.error(`Twilio said HTTP ${resp.status}`);
-  process.exit(1);
+// No top-level await: tsx runs a .ts file outside the package as CommonJS.
+async function placeCall(to: string, callerName: string): Promise<void> {
+  const resp = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: new URLSearchParams({
+      To: to,
+      From: from as string,
+      Url: new URL('/voice/answer', hook).toString(),
+      Method: 'POST',
+    }),
+  });
+  if (!resp.ok) {
+    console.error(`Twilio said HTTP ${resp.status}`);
+    process.exit(1);
+  }
+  console.log(`calling ${callerName} (ends ${to.slice(-4)})`);
 }
-console.log(`calling ${person.name} (ends ${person.phone.slice(-4)})`);
+
+placeCall(person.phone, person.name).catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

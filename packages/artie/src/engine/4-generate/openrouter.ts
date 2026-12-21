@@ -1390,6 +1390,12 @@ class OpenRouterService {
       reasoning?: Record<string, unknown>;
       rotationKey?: string; // sticky rotation per conversation (see stickyRotationIndex)
       stepType?: string; // Cost attribution: 'response' | 'observational_learning' | 'capability' | 'planning'
+      // Every raw delta as it arrives (phone calls speak them). Once one has gone out, a failure
+      // throws instead of restarting on another model: the words were already heard.
+      onToken?: (delta: string) => void;
+      // Aborted = stop reading and close the stream (the caller interrupted). What came so far is
+      // returned and billed like a finished reply.
+      stop?: AbortSignal;
     }
   ): Promise<string> {
     if (messages.length === 0) {
@@ -1462,6 +1468,7 @@ class OpenRouterService {
       `🤖 Starting streaming generation for user ${userId} ${generationMode}`
     );
 
+    let tokensSent = false;
     for (let i = 0; i < modelsToTry.length; i++) {
       let modelSpec: string;
       if (useSpecificModel) {
@@ -1543,6 +1550,8 @@ class OpenRouterService {
         // Process streaming chunks - send new paragraphs as they complete
         let finishReason: string | null | undefined;
         for await (const chunk of completion) {
+          // Breaking out of the loop closes the HTTP stream, so an interrupted reply stops costing.
+          if (options?.stop?.aborted) break;
           if (chunk.model) servedModel = chunk.model;
           if (chunk.choices[0]?.finish_reason) {
             finishReason = chunk.choices[0].finish_reason;
@@ -1550,6 +1559,10 @@ class OpenRouterService {
           const delta = chunk.choices[0]?.delta?.content;
           if (delta) {
             fullResponse += delta;
+            if (options?.onToken) {
+              tokensSent = true;
+              options.onToken(delta);
+            }
 
             // Check for completed paragraphs (double newline indicates paragraph end)
             if (delta.includes('\n\n') && onPartialResponse) {
@@ -1707,6 +1720,11 @@ class OpenRouterService {
           errorMessage.includes('billing') ||
           errorMessage.includes('quota') ||
           errorStatus === 402;
+
+        // Words already spoken can't be restarted by another model.
+        if (tokensSent) {
+          throw new Error(`❌ LLM ERROR mid-stream: ${errorMessage.substring(0, 200)}`);
+        }
 
         const isLastModel = i === modelsToTry.length - 1;
 

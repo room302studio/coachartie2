@@ -1,0 +1,361 @@
+import type { IncomingMessage, Server } from 'http';
+import type { Duplex } from 'stream';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { logger } from '../../shared/logger.js';
+import { canonicalUserId, type Person } from '../../shared/identity.js';
+import { openRouterService } from '../4-generate/openrouter.js';
+import { promptStore } from '../3-context/prompt-store.js';
+import { stripUserMessagePlaceholder } from '../3-context/prompt-cache.js';
+import { MemoryRecaller } from '../memory/recall.js';
+import { destinationFor } from '../privacy.js';
+import { signatureOk } from './sms-inbound.js';
+
+/**
+ * Live phone calls over Twilio ConversationRelay. Twilio does the ears and the mouth
+ * (Deepgram speech-to-text, ElevenLabs voice, barge-in); this socket only gets finished
+ * sentences and streams Artie's words back as the model writes them, so he starts talking
+ * about half a second after you stop. The old Gather path (voice-call.ts) waited for a whole
+ * engine turn and then a whole Polly read, which is the 1990s delay EJ rated a C-.
+ *
+ * Two locks: Twilio's signature on the upgrade, and the call has to be one /voice/answer
+ * accepted (an outbound call Artie placed to a linked person). No tools run from a call:
+ * speech-to-text mishears, and nobody typed anything.
+ *
+ * Env: VOICE_MODEL and VOICE_REASONING (default Opus 5, thinking off), VOICE_RELAY_VOICE
+ * (Twilio's ElevenLabs voice string), VOICE_RELAY=off for the old Gather loop.
+ */
+
+const PATH = '/voice/relay';
+// Measured 2026-12-21 through OpenRouter, thinking off: a steady 0.7 s to the first word and
+// the best lines. Sonnet 5.5 can't turn thinking off and stalled 2.5-3 s on some turns; Haiku
+// 5.5 is 0.45 s but blander.
+const DEFAULT_MODEL = 'anthropic/claude-opus-5';
+// Artie's own ElevenLabs voice (capabilities/speech.ts), on the v4 model Twilio calls fastest.
+const DEFAULT_VOICE = 'khYwAWwYSjlxlcrwGQ16-v4';
+const HISTORY_TURNS = 24;
+const IDLE_END_MS = 2 * 60_000;
+const MAX_CALL_MS = 20 * 60_000;
+const EXPECT_TTL_MS = 2 * 60 * 60_000;
+const GOODBYE = /\b(good ?bye|bye bye|bye now|talk (to you )?(soon|later)|hang(ing)? up|gotta go)\b/i;
+
+const RULES = `You are on a live phone call. Everything you write is spoken aloud the moment you write it.
+- Talk like a person on the phone: one or two short sentences, under about 30 words, then let them talk. Go longer only if they ask for a story or detail.
+- Never use lists, markdown, emoji, links, stage directions or anything that can't be said out loud. Say numbers and times the way people say them.
+- Just talk. Nothing you say here runs a tool or takes an action, so never claim you looked something up or did something. Don't bring that up on your own; only if they ask you to do something, tell them to text it to you and you'll take care of it.
+- The words you hear came from speech-to-text and can be wrong; if something sounds garbled, ask.
+- If they say goodbye, say a short warm goodbye.`;
+
+interface ExpectedCall {
+  person: Person;
+  at: number;
+}
+
+/** Calls /voice/answer accepted, by CallSid. A socket for any other call is refused. */
+const expected = new Map<string, ExpectedCall>();
+/** Calls whose relay Artie ended on purpose, so the action callback knows a clean end from a crash. */
+const endedByArtie = new Set<string>();
+
+export function expectCall(callSid: string, person: Person): void {
+  const now = Date.now();
+  for (const [sid, call] of expected) {
+    if (now - call.at > EXPECT_TTL_MS) {
+      expected.delete(sid);
+      endedByArtie.delete(sid);
+    }
+  }
+  expected.set(callSid, { person, at: now });
+}
+
+/** True when the relay for this call ended because Artie hung up (or the caller did). */
+export function relayEndedCleanly(callSid: string): boolean {
+  return endedByArtie.has(callSid);
+}
+
+/** What Twilio says the instant the call connects, before the socket is even open. */
+export function relayGreeting(person: Person): string {
+  return `Hey ${person.name}! It's Artie.`;
+}
+
+export function relayModel(): string {
+  return process.env.VOICE_MODEL || DEFAULT_MODEL;
+}
+
+/**
+ * OpenRouter's reasoning setting for the call model, as JSON. Thinking off by default: it
+ * happens before the first word, and on a phone that is dead air. Sonnet 5.5 can't turn it off
+ * (400), so pair that model with {"effort":"low"}.
+ */
+export function relayReasoning(): Record<string, unknown> {
+  const raw = process.env.VOICE_REASONING;
+  if (raw) {
+    try {
+      return JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      logger.warn('Voice relay: VOICE_REASONING is not JSON, using thinking off');
+    }
+  }
+  return { enabled: false };
+}
+
+export function relayVoice(): string {
+  return process.env.VOICE_RELAY_VOICE || DEFAULT_VOICE;
+}
+
+/** The wss:// URL Twilio connects to, on the same public host as the webhooks. */
+export function relaySocketUrl(): string | null {
+  const hook = process.env.SMS_WEBHOOK_URL;
+  if (!hook) return null;
+  const url = new URL(PATH, hook);
+  url.protocol = 'wss:';
+  return url.toString();
+}
+
+/** Twilio signs the upgrade like a webhook with no params. Which scheme it signs isn't documented, so either passes. */
+function upgradeSigned(req: IncomingMessage): boolean {
+  const token = process.env.TWILIO_AUTH_TOKEN;
+  const base = relaySocketUrl();
+  const header = req.headers['x-twilio-signature'];
+  if (!token || !base || typeof header !== 'string') return false;
+  const path = req.url ?? PATH;
+  const wss = new URL(path, base).toString();
+  const https = wss.replace(/^wss:/, 'https:');
+  return signatureOk(token, wss, {}, header) || signatureOk(token, https, {}, header);
+}
+
+/** Strip what a voice can't say. Applied per token, so only single characters. */
+function speakable(token: string): string {
+  return token.replace(/[*_`#~|]/g, '');
+}
+
+function send(ws: WebSocket, message: Record<string, unknown>): void {
+  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
+}
+
+function nowInNewYork(): string {
+  return new Date().toLocaleString('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+async function systemPrompt(person: Person, userId: string): Promise<string> {
+  const [persona, memory] = await Promise.all([
+    promptStore.getPrompt('PROMPT_SYSTEM').catch(() => null),
+    new MemoryRecaller()
+      .getMemoryContext(`phone call with ${person.name}`, userId, {
+        dest: destinationFor({ userId }),
+        maxTokens: 600,
+      })
+      .catch(() => null),
+  ]);
+  const parts: string[] = [];
+  if (persona) parts.push(stripUserMessagePlaceholder(persona.content));
+  parts.push(RULES);
+  parts.push(
+    `You called ${person.name}. It is ${nowInNewYork()} in New York. The call opened with you saying "${relayGreeting(person)}", so don't greet them again.`
+  );
+  if (memory?.content) parts.push(`What you remember that may help:\n${memory.content}`);
+  return parts.join('\n\n');
+}
+
+type Turn = { role: 'user' | 'assistant'; content: string };
+
+/** One phone call: the conversation so far and the reply being spoken, if any. */
+class Call {
+  private turns: Turn[] = [];
+  private system: Promise<string> | null = null;
+  private speaking: AbortController | null = null;
+  private idle: NodeJS.Timeout | null = null;
+  private cap: NodeJS.Timeout | null = null;
+  private callSid = '';
+  private person: Person | null = null;
+  private userId = '';
+
+  constructor(private ws: WebSocket) {}
+
+  setup(callSid: string): void {
+    const call = expected.get(callSid);
+    if (!call) {
+      logger.warn('Voice relay: setup for a call /voice/answer never accepted, closed');
+      this.ws.close();
+      return;
+    }
+    this.callSid = callSid;
+    this.person = call.person;
+    this.userId = canonicalUserId(call.person);
+    // Loads while the greeting plays, so the first answer doesn't wait on it.
+    this.system = systemPrompt(call.person, this.userId).catch((error) => {
+      logger.error('Voice relay: prompt load failed, using the bare rules:', error);
+      return RULES;
+    });
+    this.cap = setTimeout(() => this.hangUp('call hit the length cap'), MAX_CALL_MS);
+    this.touch();
+    logger.warn(`Voice relay: ${call.person.name} connected`);
+  }
+
+  async prompt(said: string): Promise<void> {
+    if (!this.person) return;
+    const text = said.trim();
+    if (!text) return;
+    this.touch();
+    this.stopSpeaking();
+    this.turns.push({ role: 'user', content: text });
+
+    const controller = new AbortController();
+    this.speaking = controller;
+    const started = Date.now();
+    let firstTokenMs = 0;
+    let spoken = '';
+    let sent = '';
+    try {
+      const system = await this.system;
+      const history = this.turns.slice(-HISTORY_TURNS);
+      const messages = [{ role: 'system' as const, content: system ?? RULES }, ...history];
+      spoken = await openRouterService.generateFromMessageChainStreaming(
+        messages,
+        this.userId,
+        undefined,
+        undefined,
+        relayModel(),
+        {
+          maxTokens: 400,
+          reasoning: relayReasoning(),
+          stepType: 'voice_call',
+          stop: controller.signal,
+          onToken: (delta) => {
+            if (controller.signal.aborted) return;
+            const token = speakable(delta);
+            if (!token) return;
+            if (!firstTokenMs) firstTokenMs = Date.now() - started;
+            sent += token;
+            send(this.ws, { type: 'text', token, last: false });
+          },
+        }
+      );
+    } catch (error) {
+      logger.error('Voice relay: reply failed:', error);
+      spoken = sent;
+      if (!controller.signal.aborted && !firstTokenMs) {
+        spoken = 'Sorry, I lost my train of thought there. Say that again?';
+        send(this.ws, { type: 'text', token: spoken, last: false });
+      }
+    }
+    if (controller.signal.aborted) return; // interrupt() already kept what was heard
+    this.speaking = null;
+    send(this.ws, { type: 'text', token: '', last: true });
+    this.turns.push({ role: 'assistant', content: spoken.trim() });
+    logger.warn(
+      `Voice relay: ${this.person.name} heard the first word in ${firstTokenMs} ms (${spoken.length} chars, ${Date.now() - started} ms total)`
+    );
+    if (GOODBYE.test(text)) {
+      // Let the goodbye finish playing first: ending the session cuts the audio.
+      const speakMs = 800 + spoken.length * 70;
+      setTimeout(() => this.hangUp('goodbye'), speakMs);
+    }
+  }
+
+  /**
+   * The caller talked over Artie: stop writing, and remember only the part they heard. The
+   * model usually finishes writing long before the voice finishes saying it, so most
+   * interrupts trim a reply already stored.
+   */
+  interrupt(heard: string): void {
+    const wasWriting = this.speaking !== null;
+    this.stopSpeaking();
+    const words = heard.trim();
+    if (!words) return;
+    const kept = `${words}...`;
+    const last = this.turns[this.turns.length - 1];
+    if (wasWriting) {
+      this.turns.push({ role: 'assistant', content: kept });
+    } else if (last && last.role === 'assistant') {
+      last.content = kept;
+    }
+  }
+
+  close(): void {
+    this.stopSpeaking();
+    if (this.idle) clearTimeout(this.idle);
+    if (this.cap) clearTimeout(this.cap);
+    // The caller hanging up is a clean end too; only a dropped socket mid-call isn't.
+    if (this.callSid) endedByArtie.add(this.callSid);
+    if (this.person) logger.warn(`Voice relay: ${this.person.name} call ended (${this.turns.length} turns)`);
+  }
+
+  private stopSpeaking(): void {
+    if (this.speaking) {
+      this.speaking.abort();
+      this.speaking = null;
+    }
+  }
+
+  private touch(): void {
+    if (this.idle) clearTimeout(this.idle);
+    this.idle = setTimeout(() => this.hangUp('two quiet minutes'), IDLE_END_MS);
+  }
+
+  private hangUp(why: string): void {
+    if (this.speaking) return; // never cut a sentence off; the next reply's goodbye check runs again
+    logger.warn(`Voice relay: hanging up (${why})`);
+    if (this.callSid) endedByArtie.add(this.callSid);
+    send(this.ws, { type: 'end', handoffData: JSON.stringify({ reason: why }) });
+  }
+}
+
+function handle(ws: WebSocket): void {
+  const call = new Call(ws);
+  ws.on('message', (raw) => {
+    let message: Record<string, unknown>;
+    try {
+      message = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+    if (message.type === 'setup') {
+      call.setup(String(message.callSid ?? ''));
+    } else if (message.type === 'prompt') {
+      // With partialPrompts off every prompt is final, but honor `last` if it ever isn't.
+      if (message.last === false) return;
+      call.prompt(String(message.voicePrompt ?? '')).catch((error) => {
+        logger.error('Voice relay: prompt crashed:', error);
+      });
+    } else if (message.type === 'interrupt') {
+      call.interrupt(String(message.utteranceUntilInterrupt ?? ''));
+    } else if (message.type === 'error') {
+      logger.warn(`Voice relay: Twilio reported ${String(message.description ?? 'an error')}`);
+    }
+  });
+  ws.on('close', () => call.close());
+  ws.on('error', (error) => logger.warn('Voice relay socket error:', error));
+}
+
+/** Serve /voice/relay on the engine's HTTP server. Returns the socket server so shutdown can close it. */
+export function attachVoiceRelay(server: Server): WebSocketServer {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  wss.on('connection', handle);
+  server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    const path = (req.url ?? '').split('?')[0];
+    if (path !== PATH) {
+      socket.destroy();
+      return;
+    }
+    if (!upgradeSigned(req)) {
+      logger.warn('Voice relay: upgrade without a valid Twilio signature, refused');
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  });
+  return wss;
+}
+
+/** Close every live call socket (engine shutdown). */
+export function closeVoiceRelay(wss: WebSocketServer): void {
+  for (const client of wss.clients) client.terminate();
+  wss.close();
+}
