@@ -13,6 +13,7 @@ import { observabilityRouter } from './routes/observability.js';
 import { securityRouter } from './routes/security.js';
 import { sbatRouter } from './routes/sbat-email-tickets.js';
 import { smsRouter } from './routes/sms-inbound.js';
+import { voiceRouter } from './routes/voice-call.js';
 import { capabilitiesRouter } from './routes/capability-registry.js';
 import { observeRouter } from './routes/observe.js';
 import { channelDigestRouter } from './routes/channel-digest.js';
@@ -90,7 +91,9 @@ export function createEngineApp(deps: Partial<EngineDeps> = {}): Express {
         req.method === 'POST' &&
         (req.path === '/github/webhook' ||
           req.path.startsWith('/api/sbat') ||
-          req.path === '/sms/inbound'),
+          req.path === '/sms/inbound' ||
+          req.path === '/voice/answer' ||
+          req.path === '/voice/turn'),
     ])
   );
 
@@ -122,6 +125,7 @@ export function createEngineApp(deps: Partial<EngineDeps> = {}): Express {
   app.use('/api', observabilityRouter); // traces, experiments, analytics
   app.use('/api/sbat', sbatRouter); // SBAT inbound email tickets
   app.use('/sms', smsRouter); // Twilio inbound texts
+  app.use('/voice', voiceRouter); // phone calls Artie places
   app.use('/logs', logsRouter);
 
   // The routes that used to be inline in main.ts, mounted where they were registered (after
