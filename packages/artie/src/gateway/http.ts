@@ -3,9 +3,7 @@ import { logger } from '../shared/logger.js';
 import { createApiRouter } from './routes/discord-actions.js';
 import { setupModerationApi } from './routes/moderation.js';
 import { requireApiToken } from '../shared/require-api-token.js';
-import { mountLegalPages } from './routes/legal-pages.js';
-import { mountSmsInbound } from './routes/sms-inbound.js';
-import { Client } from 'discord.js';
+import { mountLegalPages } from './routes/legal-pages.js';import { Client } from 'discord.js';
 
 interface GatewayAppDeps {
   /** The live Discord client. Without one the app serves only the legal pages (as before login). */
@@ -36,9 +34,6 @@ export function createGatewayApp(deps: GatewayAppDeps): Express {
 
   // Public legal pages (Discord app verification links to them). Must come before the gate.
   mountLegalPages(app);
-
-  // Twilio's inbound-text webhook. Public: its signature check replaces the token.
-  mountSmsInbound(app);
 
   // Every route needs the token unless called directly from this box (see middleware).
   app.use(requireApiToken());

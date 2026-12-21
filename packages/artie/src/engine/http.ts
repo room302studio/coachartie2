@@ -12,6 +12,7 @@ import { logsRouter } from './routes/logs.js';
 import { observabilityRouter } from './routes/observability.js';
 import { securityRouter } from './routes/security.js';
 import { sbatRouter } from './routes/sbat-email-tickets.js';
+import { smsRouter } from './routes/sms-inbound.js';
 import { capabilitiesRouter } from './routes/capability-registry.js';
 import { observeRouter } from './routes/observe.js';
 import { channelDigestRouter } from './routes/channel-digest.js';
@@ -85,7 +86,10 @@ export function createEngineApp(deps: Partial<EngineDeps> = {}): Express {
           req.path === '/health/live'),
       (req) => req.method === 'GET' && req.path === '/github/health',
       (req) =>
-        req.method === 'POST' && (req.path === '/github/webhook' || req.path.startsWith('/api/sbat')),
+        req.method === 'POST' &&
+        (req.path === '/github/webhook' ||
+          req.path.startsWith('/api/sbat') ||
+          req.path === '/sms/inbound'),
     ])
   );
 
@@ -116,6 +120,7 @@ export function createEngineApp(deps: Partial<EngineDeps> = {}): Express {
   app.use('/api/models', modelsRouter);
   app.use('/api', observabilityRouter); // traces, experiments, analytics
   app.use('/api/sbat', sbatRouter); // SBAT inbound email tickets
+  app.use('/sms', smsRouter); // Twilio inbound texts
   app.use('/logs', logsRouter);
 
   // The routes that used to be inline in main.ts, mounted where they were registered (after

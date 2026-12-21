@@ -1,12 +1,15 @@
 import crypto from 'crypto';
-import express, { type Express, type Request, type Response } from 'express';
+import express, { Router, type Request, type Response } from 'express';
 import { logger } from '../../shared/logger.js';
 import { canonicalUserId, findByPhone } from '../../shared/identity.js';
 import { createRedisConnection } from '../../shared/queue/redis.js';
-import * as engine from '../../engine/api.js';
+import { isOk } from '../../shared/api-result.js';
+import { engineDeps } from '../deps.js';
+import { submitTurn } from '../1-intake/turns.js';
 
 /**
- * Twilio's inbound-text webhook. Public (mounted before the token gate), so the Twilio
+ * Twilio's inbound-text webhook (POST /sms/inbound, public through the api.artie tunnel).
+ * The engine's token gate lets this one path through (engine/http.ts), so the Twilio
  * signature is the only door. Texts from numbers nobody linked get no reply and no turn.
  * The reply is not TwiML: the turn is queued and the OUTGOING_SMS worker texts it back.
  *
@@ -98,13 +101,16 @@ async function handleInbound(req: Request, res: Response): Promise<void> {
   }
 
   try {
-    const result = await engine.submitTurn({
-      message: body,
-      userId: canonicalUserId(person),
-      source: 'sms',
-      context: { platform: 'sms', phoneNumber: person.phone, personName: person.name },
-    });
-    if (!engine.isOk(result)) {
+    const result = await submitTurn(
+      {
+        message: body,
+        userId: canonicalUserId(person),
+        source: 'sms',
+        context: { platform: 'sms', phoneNumber: person.phone, personName: person.name },
+      },
+      { deps: engineDeps(req) }
+    );
+    if (!isOk(result)) {
       logger.error(`SMS inbound: engine refused the turn (${result.status})`);
       return;
     }
@@ -114,16 +120,11 @@ async function handleInbound(req: Request, res: Response): Promise<void> {
   }
 }
 
-/** Mount before requireApiToken(): the Twilio signature replaces the token for this one route. */
-export function mountSmsInbound(app: Express): void {
-  app.post(
-    '/sms/inbound',
-    express.urlencoded({ extended: false, limit: '20kb' }),
-    (req: Request, res: Response) => {
-      handleInbound(req, res).catch((error) => {
-        logger.error('SMS inbound failed:', error);
-        if (!res.headersSent) res.status(500).end();
-      });
-    }
-  );
-}
+export const smsRouter: ReturnType<typeof Router> = Router();
+
+smsRouter.post('/inbound', express.urlencoded({ extended: false, limit: '20kb' }), (req, res) => {
+  handleInbound(req, res).catch((error) => {
+    logger.error('SMS inbound failed:', error);
+    if (!res.headersSent) res.status(500).end();
+  });
+});
