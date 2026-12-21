@@ -1,0 +1,129 @@
+import crypto from 'crypto';
+import express, { type Express, type Request, type Response } from 'express';
+import { logger } from '../../shared/logger.js';
+import { canonicalUserId, findByPhone } from '../../shared/identity.js';
+import { createRedisConnection } from '../../shared/queue/redis.js';
+import * as engine from '../../engine/api.js';
+
+/**
+ * Twilio's inbound-text webhook. Public (mounted before the token gate), so the Twilio
+ * signature is the only door. Texts from numbers nobody linked get no reply and no turn.
+ * The reply is not TwiML: the turn is queued and the OUTGOING_SMS worker texts it back.
+ *
+ * Env: TWILIO_AUTH_TOKEN (signs requests), SMS_WEBHOOK_URL (the exact URL set in the Twilio
+ * console, which is what Twilio signs, so it must not be rebuilt from forwarded headers).
+ */
+
+const MAX_BODY_CHARS = 1600;
+const PER_NUMBER_PER_HOUR = 20;
+const HOUR_MS = 60 * 60 * 1000;
+const SEEN_TTL_SEC = 24 * 60 * 60;
+
+const EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>';
+
+const hits = new Map<string, number[]>();
+
+/** Twilio's scheme: HMAC-SHA1 of the URL plus every POST param (sorted by name) as name+value. */
+export function twilioSignature(authToken: string, url: string, params: Record<string, string>): string {
+  let data = url;
+  for (const key of Object.keys(params).sort()) {
+    data += key + params[key];
+  }
+  return crypto.createHmac('sha1', authToken).update(data).digest('base64');
+}
+
+function signatureOk(authToken: string, url: string, params: Record<string, string>, header: string): boolean {
+  const expected = Buffer.from(twilioSignature(authToken, url, params));
+  const given = Buffer.from(header);
+  if (expected.length !== given.length) return false;
+  return crypto.timingSafeEqual(expected, given);
+}
+
+/** Twilio signatures carry no timestamp, so a captured request replays forever without this. */
+async function seenBefore(sid: string): Promise<boolean> {
+  const result = await createRedisConnection().set(`sms-seen:${sid}`, '1', 'EX', SEEN_TTL_SEC, 'NX');
+  return result !== 'OK';
+}
+
+function overLimit(phone: string): boolean {
+  const now = Date.now();
+  const recent = (hits.get(phone) ?? []).filter((at) => now - at < HOUR_MS);
+  recent.push(now);
+  hits.set(phone, recent);
+  return recent.length > PER_NUMBER_PER_HOUR;
+}
+
+function last4(phone: string): string {
+  return phone.slice(-4);
+}
+
+function twiml(res: Response): void {
+  res.status(200).type('text/xml').send(EMPTY_TWIML);
+}
+
+async function handleInbound(req: Request, res: Response): Promise<void> {
+  const authToken = process.env.TWILIO_AUTH_TOKEN;
+  const webhookUrl = process.env.SMS_WEBHOOK_URL;
+  if (!authToken || !webhookUrl) {
+    logger.error('SMS inbound: TWILIO_AUTH_TOKEN or SMS_WEBHOOK_URL is not set');
+    res.status(503).end();
+    return;
+  }
+
+  const params = req.body as Record<string, string>;
+  const header = req.header('x-twilio-signature') ?? '';
+  if (!signatureOk(authToken, webhookUrl, params, header)) {
+    logger.warn('SMS inbound: bad Twilio signature, dropped');
+    res.status(403).end();
+    return;
+  }
+
+  // Valid from here on. Always answer 200 fast so Twilio doesn't retry.
+  twiml(res);
+
+  const sid = params.MessageSid ?? '';
+  const from = params.From ?? '';
+  const body = (params.Body ?? '').trim().slice(0, MAX_BODY_CHARS);
+  if (!sid || !from || !body) return;
+  if (await seenBefore(sid)) return;
+
+  const person = findByPhone(from);
+  if (!person) {
+    logger.warn(`SMS inbound: unlinked number ending ${last4(from)}, ignored`);
+    return;
+  }
+  if (overLimit(from)) {
+    logger.warn(`SMS inbound: ${person.name} over ${PER_NUMBER_PER_HOUR}/hour, ignored`);
+    return;
+  }
+
+  try {
+    const result = await engine.submitTurn({
+      message: body,
+      userId: canonicalUserId(person),
+      source: 'sms',
+      context: { platform: 'sms', phoneNumber: person.phone, personName: person.name },
+    });
+    if (!engine.isOk(result)) {
+      logger.error(`SMS inbound: engine refused the turn (${result.status})`);
+      return;
+    }
+    logger.info(`SMS inbound: ${person.name} → turn queued`);
+  } catch (error) {
+    logger.error('SMS inbound: could not queue the turn:', error);
+  }
+}
+
+/** Mount before requireApiToken(): the Twilio signature replaces the token for this one route. */
+export function mountSmsInbound(app: Express): void {
+  app.post(
+    '/sms/inbound',
+    express.urlencoded({ extended: false, limit: '20kb' }),
+    (req: Request, res: Response) => {
+      handleInbound(req, res).catch((error) => {
+        logger.error('SMS inbound failed:', error);
+        if (!res.headersSent) res.status(500).end();
+      });
+    }
+  );
+}

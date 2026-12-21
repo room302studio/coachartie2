@@ -1,0 +1,100 @@
+import type { Worker } from 'bullmq';
+import { createRedisConnection, createWorker, testRedisConnection } from '../../shared/queue/redis.js';
+import { QUEUES } from '../../shared/queue/names.js';
+import type { OutgoingMessage } from '../../shared/queue/types.js';
+import { logger } from '../../shared/logger.js';
+import { stripCapabilityXML } from '../../shared/clean-llm-output.js';
+import { findByPhone } from '../../shared/identity.js';
+import { chunkMessage } from './chunks.js';
+import { isSilent, stripSilentMarkers } from './control-tokens.js';
+
+/**
+ * The OUTGOING_SMS worker: texts Artie's replies through Twilio's REST API. Only linked
+ * people (shared/identity.ts) can be texted, so a stray job can't send to a stranger or run up
+ * the bill, and a reply is capped at a few parts. Env: TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN,
+ * TWILIO_FROM_NUMBER.
+ */
+
+const SMS_CHUNK = 1500;
+const MAX_PARTS = 3;
+const SENT_TTL_SEC = 600;
+
+async function twilioSend(to: string, body: string): Promise<void> {
+  const sid = process.env.TWILIO_ACCOUNT_SID;
+  const token = process.env.TWILIO_AUTH_TOKEN;
+  const from = process.env.TWILIO_FROM_NUMBER;
+  if (!sid || !token || !from) {
+    throw new Error('TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN or TWILIO_FROM_NUMBER is not set');
+  }
+  const resp = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: new URLSearchParams({ To: to, From: from, Body: body }),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!resp.ok) {
+    throw new Error(`Twilio send failed: HTTP ${resp.status}`);
+  }
+}
+
+/** True the first time a reply is claimed, so a retried job never texts twice. */
+async function claimReply(inReplyTo: string): Promise<boolean> {
+  const result = await createRedisConnection().set(`sms-sent:${inReplyTo}`, '1', 'EX', SENT_TTL_SEC, 'NX');
+  return result === 'OK';
+}
+
+export async function startSmsConsumer(): Promise<Worker<OutgoingMessage> | null> {
+  const redisOk = await testRedisConnection();
+  if (!redisOk) {
+    logger.warn('⚠️ SMS response consumer: Redis unavailable - queue disabled');
+    return null;
+  }
+  if (!process.env.TWILIO_ACCOUNT_SID || !process.env.TWILIO_AUTH_TOKEN || !process.env.TWILIO_FROM_NUMBER) {
+    logger.warn('⚠️ SMS response consumer: Twilio env not set - texting is off');
+    return null;
+  }
+
+  logger.info('✅ SMS response consumer: starting worker');
+  return createWorker<OutgoingMessage, void>(QUEUES.OUTGOING_SMS, async (job) => {
+    const reply = job.data;
+    const to = reply.metadata?.phoneNumber;
+    if (!to) throw new Error('SMS job has no phoneNumber');
+
+    const person = findByPhone(to);
+    if (!person) {
+      logger.warn(`SMS send refused: number ending ${to.slice(-4)} is not a linked person`);
+      return;
+    }
+
+    const raw = reply.message ?? '';
+    if (isSilent(raw)) {
+      logger.warn('🤫 [SILENT] SMS suppressed');
+      return;
+    }
+    const clean = stripCapabilityXML(stripSilentMarkers(raw)).trim();
+    const chunks = chunkMessage(clean, SMS_CHUNK);
+    if (!chunks) return;
+
+    if (reply.inReplyTo) {
+      const first = await claimReply(reply.inReplyTo);
+      if (!first) {
+        logger.warn(`🛑 Duplicate SMS suppressed for ${reply.inReplyTo}`);
+        return;
+      }
+    }
+
+    try {
+      const parts = chunks.slice(0, MAX_PARTS);
+      for (const part of parts) {
+        await twilioSend(to, part);
+      }
+      logger.info(`📱 SMS sent to ${person.name} (${parts.length} of ${chunks.length} parts)`);
+    } catch (error) {
+      if (reply.inReplyTo) await createRedisConnection().del(`sms-sent:${reply.inReplyTo}`);
+      throw error;
+    }
+  });
+}

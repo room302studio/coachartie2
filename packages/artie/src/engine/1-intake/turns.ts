@@ -19,9 +19,12 @@ const router: Router = Router();
 /**
  * Map source string to canonical source type.
  */
-function getMessageSource(source: string): 'discord' | 'slack' | 'api' {
+function getMessageSource(source: string): 'discord' | 'slack' | 'sms' | 'api' {
   if (source === 'discord') {
     return 'discord';
+  }
+  if (source === 'sms') {
+    return 'sms';
   }
   if (source === 'slack') {
     return 'slack';
@@ -405,6 +408,11 @@ export async function submitTurn(
 
     // Create message object for processing
     const messageSource = getMessageSource(source);
+    // A text is answered by text, to the number it came from (set only by the SMS route).
+    let respondTo: IncomingMessage['respondTo'] = { type: 'api' as const, apiResponseId: messageId };
+    if (messageSource === 'sms' && typeof context?.phoneNumber === 'string') {
+      respondTo = { type: 'sms' as const, phoneNumber: context.phoneNumber };
+    }
     const incomingMessage: IncomingMessage = {
       id: messageId,
       timestamp: new Date(),
@@ -413,10 +421,7 @@ export async function submitTurn(
       userId,
       message: message.trim(),
       context: context || {}, // Pass platform context (Discord/Slack) through
-      respondTo: {
-        type: 'api' as const,
-        apiResponseId: messageId,
-      },
+      respondTo,
     };
 
     logger.info(`📦 Created incomingMessage object:`, {
