@@ -35,7 +35,7 @@ export function twilioSignature(authToken: string, url: string, params: Record<s
   return crypto.createHmac('sha1', authToken).update(data).digest('base64');
 }
 
-function signatureOk(authToken: string, url: string, params: Record<string, string>, header: string): boolean {
+export function signatureOk(authToken: string, url: string, params: Record<string, string>, header: string): boolean {
   const expected = Buffer.from(twilioSignature(authToken, url, params));
   const given = Buffer.from(header);
   if (expected.length !== given.length) return false;
