@@ -22,6 +22,7 @@ import { NATIVE_TOOL_MAX_ITERATIONS, PER_REQUEST_TIMEOUT_MS } from '../5-tool-lo
 import { isOwner } from '../../shared/config/owner.js';
 import { capabilityRegistry, resolveCapabilityAlias } from '../capabilities/registry.js';
 import { getErrorMessage } from '../../shared/errors.js';
+import { historyChannelId } from '../../shared/sms-history.js';
 
 /** Per-turn options handed to every openRouterService call in this turn. */
 interface TurnGenerationOptions {
@@ -368,7 +369,7 @@ class ReplyGenerator {
         {
           source: message.source,
           capabilityContext: capabilityNames, // Pass capability names to enable capability learnings
-          channelId: message.context?.channelId,
+          channelId: historyChannelId(message),
           // Pass Discord channel history - source of truth for DMs (includes webhook/n8n messages)
           discordChannelHistory: message.context?.channelHistory,
           // Pass full Discord context for guild knowledge, proactive answering, etc.

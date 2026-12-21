@@ -11,7 +11,41 @@ import { jobTracker } from './job-tracker.js';
 import { shouldSkipPassiveGeneration } from './passive-observation.js';
 import type { Worker } from 'bullmq';
 import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
-import { originColumns, originFor } from '../privacy.js';
+import { originColumns, originFor, privateOrigin } from '../privacy.js';
+import { smsChannelKey } from '../../shared/sms-history.js';
+
+/**
+ * Store one text (or Artie's reply to it) for conversation history. Always private origin,
+ * written directly rather than looked up: a text must never be readable from a public channel.
+ */
+async function storeSmsRow(
+  message: IncomingMessage,
+  row: { value: string; userId: string; role: string | null; relatedId: string | null; metadata: string | null }
+): Promise<void> {
+  try {
+    ensureOriginColumns('messages');
+    const channelKey = smsChannelKey(message.userId);
+    const { database } = await import('../memory/sync-db.js');
+    await database.run(
+      `
+        INSERT INTO messages (value, user_id, message_type, channel_id, guild_id, metadata, role, related_message_id,
+                              created_at, origin_privacy, origin_guild_id, origin_channel_id, origin_group)
+        VALUES (?, ?, 'sms', ?, NULL, ?, ?, ?, datetime('now'), ?, ?, ?, ?)
+      `,
+      [
+        row.value,
+        row.userId,
+        channelKey,
+        row.metadata,
+        row.role,
+        row.relatedId,
+        ...originColumns(privateOrigin(null, channelKey)),
+      ]
+    );
+  } catch (dbError) {
+    logger.warn('Failed to store SMS message for history:', dbError);
+  }
+}
 
 /** Past this the gateway has already given up on the reply (about 5 min), so don't generate. */
 const STALE_JOB_MS = 10 * 60_000;
@@ -180,6 +214,16 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
         }
       }
 
+      if (message.source === 'sms') {
+        await storeSmsRow(message, {
+          value: message.message,
+          userId: message.userId,
+          role: null,
+          relatedId: null,
+          metadata: JSON.stringify({ messageId: message.id }),
+        });
+      }
+
       // Passive Discord observation: stored above for history, never generated on (#88).
       if (shouldSkipPassiveGeneration(message)) {
         logger.info(`👁️ Passive Discord message ${message.id} stored — no generation`);
@@ -326,6 +370,16 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
 
         await outgoingQueue.add('send-response', outgoingMessage);
         logger.info(`Response queued for ${message.respondTo.type} (${message.id})`);
+
+        if (message.source === 'sms') {
+          await storeSmsRow(message, {
+            value: response,
+            userId: 'artie',
+            role: 'assistant',
+            relatedId: message.id,
+            metadata: null,
+          });
+        }
 
         // Store Artie's response in the messages table (for Discord messages)
         if (
