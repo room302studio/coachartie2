@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { twilioSignature } from '../../src/gateway/routes/sms-inbound.js';
+import { twilioSignature } from '../../../src/engine/routes/sms-inbound.js';
 
 // The one boundary here: the Twilio signature is the only door into the public route.
 // The expected value is Twilio's documented example (HMAC-SHA1 over URL + sorted params).
