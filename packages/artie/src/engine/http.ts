@@ -87,6 +87,7 @@ export function createEngineApp(deps: Partial<EngineDeps> = {}): Express {
           req.path === '/health/live'),
       (req) => req.method === 'GET' && req.path === '/github/health',
       (req) => req.method === 'GET' && req.path === '/sms/artie.vcf',
+      (req) => req.method === 'GET' && /^\/sms\/media\/[0-9a-f]{32}$/.test(req.path),
       (req) =>
         req.method === 'POST' &&
         (req.path === '/github/webhook' ||

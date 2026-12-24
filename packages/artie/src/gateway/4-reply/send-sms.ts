@@ -5,6 +5,8 @@ import type { OutgoingMessage } from '../../shared/queue/types.js';
 import { logger } from '../../shared/logger.js';
 import { stripCapabilityXML } from '../../shared/clean-llm-output.js';
 import { findByPhone } from '../../shared/identity.js';
+import { hostImage } from '../../shared/sms-media.js';
+import * as engine from '../../engine/api.js';
 import { chunkMessage } from './chunks.js';
 import { isSilent, stripSilentMarkers } from './control-tokens.js';
 
@@ -19,7 +21,7 @@ const SMS_CHUNK = 1500;
 const MAX_PARTS = 3;
 const SENT_TTL_SEC = 600;
 
-async function twilioSend(to: string, body: string, mediaUrl?: string): Promise<void> {
+async function twilioSend(to: string, body: string, media: string[]): Promise<void> {
   const sid = process.env.TWILIO_ACCOUNT_SID;
   const token = process.env.TWILIO_AUTH_TOKEN;
   const from = process.env.TWILIO_FROM_NUMBER;
@@ -32,7 +34,7 @@ async function twilioSend(to: string, body: string, mediaUrl?: string): Promise<
       Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`,
       'Content-Type': 'application/x-www-form-urlencoded',
     },
-    body: cardParams(to, from, body, mediaUrl),
+    body: messageParams(to, from, body, media),
     signal: AbortSignal.timeout(15000),
   });
   if (!resp.ok) {
@@ -40,10 +42,31 @@ async function twilioSend(to: string, body: string, mediaUrl?: string): Promise<
   }
 }
 
-function cardParams(to: string, from: string, body: string, mediaUrl?: string): URLSearchParams {
+function messageParams(to: string, from: string, body: string, media: string[]): URLSearchParams {
   const params = new URLSearchParams({ To: to, From: from, Body: body });
-  if (mediaUrl) params.set('MediaUrl', mediaUrl);
+  for (const url of media) {
+    params.append('MediaUrl', url);
+  }
   return params;
+}
+
+/**
+ * Images a turn made (image_gen queues them for the turn, the way Discord picks them up),
+ * hosted at short-lived public URLs so Twilio can send them as MMS. Without this the reply
+ * said "here's the picture" and no picture came.
+ */
+async function imageUrlsFor(turnId: string): Promise<string[]> {
+  const hook = process.env.SMS_WEBHOOK_URL;
+  if (!hook) return [];
+  const result = await engine.pendingAttachments(turnId);
+  const files: Array<{ filename?: string; data?: string }> = result.body?.attachments ?? [];
+  const urls: string[] = [];
+  for (const file of files) {
+    if (!file.data || !file.filename) continue;
+    const id = hostImage(Buffer.from(file.data, 'base64'), file.filename);
+    if (id) urls.push(new URL(`/sms/media/${id}`, hook).toString());
+  }
+  return urls;
 }
 
 /** Artie's contact card URL, on the same public host Twilio already calls. Null if unset. */
@@ -105,14 +128,19 @@ export async function startSmsConsumer(): Promise<Worker<OutgoingMessage> | null
       }
     }
 
-    // The first text a person ever gets from Artie carries his contact card.
+    // The first text a person ever gets from Artie carries his contact card, and any
+    // pictures the turn drew ride on the first part.
     let card: string | null = null;
     if (cardUrl() && (await claimCard(to))) card = cardUrl();
+    let media: string[] = [];
+    if (card) media.push(card);
+    if (reply.inReplyTo) media = media.concat(await imageUrlsFor(reply.inReplyTo));
 
     try {
       const parts = chunks.slice(0, MAX_PARTS);
       for (const part of parts) {
-        await twilioSend(to, part, card ?? undefined);
+        await twilioSend(to, part, media);
+        media = [];
         card = null;
       }
       logger.info(`📱 SMS sent to ${person.name} (${parts.length} of ${chunks.length} parts)`);

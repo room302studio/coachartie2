@@ -5,6 +5,7 @@ import { canonicalUserId, findByPhone } from '../../shared/identity.js';
 import { createRedisConnection } from '../../shared/queue/redis.js';
 import { isOk } from '../../shared/api-result.js';
 import { artieVCard } from '../../shared/contact-card.js';
+import { hostedImage } from '../../shared/sms-media.js';
 import { engineDeps } from '../deps.js';
 import { submitTurn } from '../1-intake/turns.js';
 
@@ -122,6 +123,16 @@ async function handleInbound(req: Request, res: Response): Promise<void> {
 }
 
 export const smsRouter: ReturnType<typeof Router> = Router();
+
+// A picture Artie is texting: Twilio fetches it here. The random id is the only key.
+smsRouter.get('/media/:id', (req: Request, res: Response) => {
+  const image = hostedImage(String(req.params.id));
+  if (!image) {
+    res.status(404).end();
+    return;
+  }
+  res.type(image.type).set('Cache-Control', 'private, max-age=600').send(image.buffer);
+});
 
 // Artie's contact card. Public on purpose: Twilio fetches it as MMS media, and it holds only
 // what he'd tell anyone (his number, name and picture).
