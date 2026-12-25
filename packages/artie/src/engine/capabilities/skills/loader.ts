@@ -4,10 +4,9 @@
  * Loads skills from SKILL.md files in the OpenClaw format and converts
  * them to Coach Artie's RegisteredCapability format.
  *
- * Skill Loading Hierarchy (same as OpenClaw):
- * 1. Workspace skills - ./skills/ (highest priority)
+ * Skill Loading Hierarchy (paths.ts SKILLS_DIRS):
+ * 1. Repo skills - packages/artie/skills/ (highest priority)
  * 2. User skills - ~/.coachartie/skills/
- * 3. Bundled skills - ./bundled-skills/ (lowest priority)
  *
  * SKILL.md Format:
  * ```markdown
@@ -36,10 +35,7 @@ import { join } from 'path';
 import { execSync } from 'child_process';
 import type { RegisteredCapability, CapabilityContext } from '../registry.js';
 
-// Skill loading paths (OpenClaw-compatible hierarchy). Routed through paths.ts's SKILLS_DIRS
-// (wave 2) — see that export's doc comment for why the old 5-entry list (two of which were
-// dead: a cwd/PACKAGE_ROOT duplicate and a dist-copy fallback nothing ever populates) collapses
-// to these 3 without changing which directory wins.
+// Skill loading paths, highest priority first (paths.ts SKILLS_DIRS).
 const SKILL_PATHS = [
   ...SKILLS_DIRS,
 ];

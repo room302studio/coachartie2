@@ -1,8 +1,8 @@
 /**
  * Learned rules reader.
  *
- * Active rows in learned_rules are still read into prompts (3-context/sources/memories.ts) and
- * counted by routes/reflection.ts. The writer side (daily consolidation, weekly review,
+ * Only routes/reflection.ts reads learned_rules now. Prompts load packages/artie/rules instead
+ * (3-context/sources/rules.ts, 2026-12-19); the active rows were carried over there as slugs. The writer side (daily consolidation, weekly review,
  * emergency reflection, ENABLE_REFLECTION_CONSOLIDATION) is gone; existing rows and the
  * learned_rules / learned_rules_history tables stay as they are.
  */

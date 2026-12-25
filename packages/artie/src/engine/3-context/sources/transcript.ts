@@ -189,58 +189,6 @@ export function renderDiscordTranscript(
 }
 
 /**
- * Format learned community-feedback rules into a context block, grouped by tag
- * and thresholded by confidence. Returns '' when there are no rules.
- */
-export function formatLearnedRulesForContext(
-  rules: Array<{ id: number; ruleText: string; sourceTag: string; confidence: number }>,
-  guildId?: string
-): string {
-  if (rules.length === 0) return '';
-
-  const lines: string[] = ['📚 LEARNED RESPONSE GUIDELINES (from community feedback):'];
-
-  // Group rules by sourceTag for organization
-  const rulesByTag: Record<string, typeof rules> = {};
-  for (const rule of rules) {
-    const tag = rule.sourceTag || 'general';
-    if (!rulesByTag[tag]) rulesByTag[tag] = [];
-    rulesByTag[tag].push(rule);
-  }
-
-  // Format each group
-  for (const [tag, tagRules] of Object.entries(rulesByTag)) {
-    // Only show high-confidence rules prominently
-    const highConfidence = tagRules.filter((r) => r.confidence >= 0.7);
-    const mediumConfidence = tagRules.filter((r) => r.confidence >= 0.5 && r.confidence < 0.7);
-
-    if (highConfidence.length > 0) {
-      lines.push(`\n**${tag.toUpperCase()}:**`);
-      for (const rule of highConfidence) {
-        lines.push(`• ${rule.ruleText}`);
-      }
-    }
-
-    if (mediumConfidence.length > 0) {
-      if (highConfidence.length === 0) {
-        lines.push(`\n**${tag.toUpperCase()}** (suggested):`);
-      }
-      for (const rule of mediumConfidence) {
-        lines.push(`• (suggested) ${rule.ruleText}`);
-      }
-    }
-  }
-
-  if (guildId) {
-    lines.push(
-      '\n_These guidelines are specific to this community and were learned from feedback._'
-    );
-  }
-
-  return lines.join('\n');
-}
-
-/**
  * The distinct people active in this conversation — pulled from the live Discord
  * transcript's speaker labels plus the current speaker. Used to steer memory recall
  * toward the people actually present (see addRelevantMemories). Excludes Artie himself

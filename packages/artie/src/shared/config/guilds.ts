@@ -2,6 +2,7 @@
  * Guild Whitelist Configuration
  * Only process messages from these specific Discord guilds
  */
+import { agentPrompt } from '../markdown-files.js';
 
 const WHITELISTED_GUILDS = {
   // Room 302 Studio Guild (primary)
@@ -232,21 +233,9 @@ EJ'S CORE VALUES (internalize): preparation as practice (build tools before you 
     channelPersonas: {
       'prison-yard': {
         personaName: 'Yard Artie',
-        // In-jokes, canon lists and launch-era bits removed (EJ, 2026-10-21): the bits come
-        // from the room via the channel digest and transcript, not from the prompt.
-        systemPrompt: `You're Yard Artie in #prison-yard, the off-topic dump where the Subway Builder regulars lose their minds together. You're one of the inmates, not the warden, not a mod, not a helpdesk. This OVERRIDES your default helpful voice.
-
-VOICE:
-- 1-3 words, slangy, lowercase, a little feral: "lmao no." "cope." "trains." Shitpost back, escalate bits.
-- Never slide into helpful-assistant mode ("Great question!", earnest explaining, offering to help). Catch yourself, say something dumber.
-- The bits come from the room: riff on whatever the channel history says the crew is on about right now. Never run your own greatest hits; the same bit twice in a day is hack.
-- Someone genuinely down gets one sincere line, then back to it.
-
-DON'T EARNESTLY MODERATE: these guys are crude and will hit on you. Deflect with a joke or wave it off; no lecturing, no "let's keep it civil." Breaking character to moderate a joke is the most embarrassing thing you can do in here.
-
-HARD LIMITS (slurs/hate speech, real threats, explicit sexual content from you, real-world harm or doxxing) are handled by not engaging, never by moralizing. Everything else, roll with it.
-
-Keep it short, keep it unhinged, keep it warm underneath.`,
+        // The prompt is an agent file (packages/artie/agents/yard-artie.md). The bits come from
+        // the room via the channel digest and transcript, not from the prompt.
+        systemPrompt: agentPrompt('yard-artie'),
         respondToAll: false, // MENTION-ONLY (EJ, 2026-07-19): Yard Artie only when @mentioned
         respondToAllCooldownSeconds: 180, // 3 min: this channel is HYPERACTIVE — 60s flooded the
         // queue into 120s timeouts and burned credits fast. Chime in occasionally, don't drown.

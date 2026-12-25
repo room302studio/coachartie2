@@ -139,11 +139,11 @@ describe('SKILLS_DIRS', () => {
   // packages/artie/src/engine/tools/skills/library (engine/capabilities/ since 2026-11-24). The
   // first entry was already a dead/nonexistent directory before this wave and stays dead, just
   // renamed to match — this is the one deliberate SKILLS_DIRS change the wave spec calls for.
-  it('is the three real candidates, highest priority first', () => {
+  // 2026-12-19: the bundled skills moved to packages/artie/skills, beside agents/ and rules/.
+  it('is the repo skills folder, then the user one', () => {
     expect(SKILLS_DIRS).toEqual([
       join(REPO_ROOT, 'packages/artie/skills'),
       join(process.env.HOME || '', '.coachartie/skills'),
-      join(REPO_ROOT, 'packages/artie/src/engine/capabilities/skills/library'),
     ]);
   });
 });
