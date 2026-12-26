@@ -9,7 +9,7 @@ import { logger } from '../../../shared/logger.js';
 import { parseModelJson } from '../../../shared/model-json.js';
 import type { JsonOutputSpec } from '../../../shared/structured-output.js';
 import type { ScribeUtterance } from '../../../shared/db/scribe-store.js';
-import { BOTH_GAMES } from '../../../shared/config/guilds.js';
+import { followedReposWithIssues } from '../../followed-repos.js';
 import { getErrorMessage } from '../../../shared/errors.js';
 import { openRouterService } from '../../4-generate/openrouter.js';
 import type { ScribeProposal, ScribeSummaryResult } from './types.js';
@@ -30,10 +30,10 @@ export function buildTranscriptBlock(utterances: ScribeUtterance[]): string {
   return `…(earlier lines truncated)…\n${joined.slice(-MAX_TRANSCRIPT_CHARS)}`;
 }
 
-export function buildSummaryPrompt(transcript: string): string {
+export function buildSummaryPrompt(transcript: string, repos: string): string {
   return `You just listened to a meeting in Discord voice chat and have a speaker-attributed transcript. Propose any GitHub issue changes that came out of it. The meeting's summary is written separately.
 
-${BOTH_GAMES}
+${repos}
 
 TRANSCRIPT:
 ${transcript}
@@ -48,7 +48,7 @@ Return JSON only, this exact shape:
 
 "proposals": only for things someone explicitly asked to be filed or updated as a GitHub issue, or a clear bug/feature that came up as actionable work — not every topic discussed. Empty array is normal and expected for a meeting that didn't produce any. "update" adds "body" as a comment on that issue, and requires a real issue number mentioned in the transcript; if unsure whether something is a create or an update, use "create". Keep "body" to a few sentences: what, why, and who asked for it.
 
-"repo": decide it for each item on its own, since one meeting often covers both games. Use everything said around it. If you can't tell which game it is, or it belongs to some other project whose repo nobody named, use null: a person will sort it, and that is better than a guess.`;
+"repo": decide it for each item on its own, since one meeting often covers several projects. Use everything said around it. If you can't tell which repo it is, use null: a person will sort it, and that is better than a guess.`;
 }
 
 const SCRIBE_SUMMARY_OUTPUT: JsonOutputSpec = {
@@ -278,8 +278,9 @@ export async function generateScribeSummary(args: {
   // The summary is already written: a failed proposal call must not cost the meeting its notes.
   let proposals: ScribeProposal[] = [];
   try {
+    const repos = await followedReposWithIssues(args.guildId);
     const raw = await openRouterService.generateFromMessageChain(
-      [{ role: 'user', content: buildSummaryPrompt(buildTranscriptBlock(args.utterances)) }],
+      [{ role: 'user', content: buildSummaryPrompt(buildTranscriptBlock(args.utterances), repos) }],
       args.userId,
       args.sessionId,
       summaryModel(),

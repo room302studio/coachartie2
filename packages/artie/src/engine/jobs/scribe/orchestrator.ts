@@ -248,7 +248,7 @@ async function summarizeAndFinish(
   }
   let unsureNote = '';
   if (unsure.length > 0) {
-    unsureNote = `\n\nI couldn't tell which game these are for, so I didn't propose them. Tell me SB1 or SB2:\n${unsure.map((t) => `- ${t}`).join('\n')}`;
+    unsureNote = `\n\nI couldn't tell which repo these belong to, so I didn't propose them. Tell me where they go:\n${unsure.map((t) => `- ${t}`).join('\n')}`;
   }
   const fullText = `📝 **Scribe summary**\n\n${summaryText}${cappedNote}${unsureNote}${approvalsNote}`;
 

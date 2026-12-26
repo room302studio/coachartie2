@@ -2,7 +2,6 @@
  * Guild Whitelist Configuration
  * Only process messages from these specific Discord guilds
  */
-import type { Destination } from '../channel-privacy.js';
 
 const WHITELISTED_GUILDS = {
   // Room 302 Studio Guild (primary)
@@ -91,6 +90,11 @@ export interface GuildConfig {
   ambientMode?: 'gated' | 'never';
   /** The GitHub repo ("owner/name") issues raised in this guild go to (see issueRepoFor). */
   issueRepo?: string;
+  /**
+   * Repos people here talk about that no channel here gets a feed of (a watch row would post
+   * cards). Named to everyone in the guild, so never a private repo in a public server.
+   */
+  knownRepos?: string[];
   /**
    * Per-channel issue repos, keyed by channel name (lowercase, no # or emoji). A named channel
    * wins over the guild's issueRepo. Names, not ids: these are the channels people call by name.
@@ -264,6 +268,7 @@ Keep it short, keep it unhinged, keep it warm underneath.`,
     type: 'working',
     name: 'Subway Builder 2 - pre-Alpha Testing',
     issueRepo: SB2_REPO,
+    knownRepos: [SB2_REPO, SB_REPO],
     observationChannels: [],
     proactiveAnswering: false,
     proactiveChannels: [],
@@ -300,39 +305,9 @@ export function issueRepoFor(guildId: string | null | undefined, channelName?: s
   return config.issueRepo ?? null;
 }
 
-/**
- * What the two games are: the one description every model call that has to tell them apart
- * reads (chat via gamesLine, meeting notes via scribe/summary.ts). Studio places only.
- */
-export const BOTH_GAMES = `The studio makes two games, each with its own private repo.
-- SB1, "Subway Builder": the released game, versions 1.x. Repo ${SB_REPO}. The sb_changelog tool and the FAQ cover only this one.
-- SB2, "Subway Builder 2": the next game, a new codebase, not released, in private alpha testing. Repo ${SB2_REPO}.
-People say "the game" or "the beta" for either one, so go by what they are describing, not the words. An issue number means nothing without its repo: both repos use the same numbers. Old notes about a "next game", or a Unity version, are not SB2 as it is now.`;
-
 /** Where issues raised in this place go. */
 export function issueRepoLine(issueRepo: string): string {
   return `GitHub issues raised here go to ${issueRepo}: use it as \`repo\`, never search for the repo.`;
-}
-
-/**
- * What a reply landing here is told about the games. The team's own places (EJ's DM, Room 302's
- * private groups, the SB2 alpha) hear about both. The public server hears only about the
- * released game, and everywhere else (other DMs, Room 302's public channels) hears nothing.
- */
-export function gamesLine(dest: Destination): string | null {
-  const studio = GUILD_CONFIGS.room_302_studio;
-  const both = `${BOTH_GAMES}\nAn issue asked for sb1 or sb2 goes to that repo; "both" means one in each. If it could be either game and it matters, ask which.`;
-  if (dest.kind === 'owner-dm') return both;
-  if (dest.kind !== 'guild') return null;
-  if (dest.guildId === GUILD_CONFIGS.subwaybuilder.id) {
-    return 'The game here is Subway Builder: released, versions 1.x. Its release notes are in sb_changelog.';
-  }
-  if (dest.guildId === GUILD_CONFIGS.sb2_alpha.id) {
-    return `"The game" here is SB2 unless someone names SB1. ${both}`;
-  }
-  const inTeamGroup = Object.hasOwn(studio.privacy?.groups ?? {}, dest.group ?? '');
-  if (dest.guildId === studio.id && dest.label === 'private' && inTeamGroup) return both;
-  return null;
 }
 
 /**
