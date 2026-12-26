@@ -13,7 +13,9 @@ function events(run: string): Array<{ event: string; detail: string }> {
 }
 
 describe('call log', () => {
-  beforeAll(() => initializeDb());
+  beforeAll(() => {
+    initializeDb();
+  });
 
   it('keeps the steps of a run in order', () => {
     logCall('r1', 'u1', 'dialed', { callSid: 'CA1' });
