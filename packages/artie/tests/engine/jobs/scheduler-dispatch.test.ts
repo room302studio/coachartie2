@@ -4,6 +4,7 @@
  * reminder into the unknown branch. No Redis: the service's queues are swapped for fakes.
  */
 import { describe, it, expect, vi } from 'vitest';
+import { canonicalUserId, linkPerson } from '../../../src/shared/identity.js';
 import { logger } from '../../../src/shared/logger.js';
 import {
   RETIRED_JOB_NAMES,
@@ -26,11 +27,11 @@ function fakeQueue() {
 function serviceWithFakes() {
   const svc = new SchedulerService();
   const discord = fakeQueue();
-  const incoming = fakeQueue();
+  const sms = fakeQueue();
   const s = svc as any;
   s.discordQueue = discord;
-  s.incomingQueue = incoming;
-  return { svc, s, discord, incoming };
+  s.smsQueue = sms;
+  return { svc, s, discord, sms };
 }
 
 describe('resolveJobType', () => {
@@ -59,34 +60,26 @@ describe('resolveJobType', () => {
   });
 });
 
-describe('channel privacy: a reminder runs as the DM it is delivered to', () => {
-  it("the replayed turn carries the person's real DM channel; none when it can't be found", async () => {
-    const { registerGatewayClient } = await import('../../../src/gateway/api.js');
-    const { s, incoming } = serviceWithFakes();
-    registerGatewayClient({
-      users: { fetch: async (id: string) => ({ dmChannel: { id: `dm-of-${id}` } }) },
-      channels: { cache: new Map() },
-      guilds: { cache: new Map() },
-    } as never);
-    try {
-      await s.executeScheduledJob({
-        name: 'reminder-1',
-        data: { type: 'user-reminder', message: 'stretch', userId: 'u-1', reminderType: 'one-time' },
-      });
-    } finally {
-      registerGatewayClient(null);
-    }
-    expect((incoming.added[0].data as any).context.channelId).toBe('dm-of-u-1');
-    // Gateway down: no channel, so the turn stays fail-closed.
-    await s.executeScheduledJob({
-      name: 'reminder-2',
-      data: { type: 'user-reminder', message: 'stretch', userId: 'u-1', reminderType: 'one-time' },
-    });
-    expect((incoming.added[1].data as any).context.channelId).toBeUndefined();
-  });
-});
-
 describe('executeScheduledJob', () => {
+  it('a reminder for someone known only by phone is a text, not a DM to nobody', async () => {
+    const { s, discord, sms } = serviceWithFakes();
+    const friend = linkPerson({ name: 'Sam', phone: '+15550107788' });
+    await s.executeScheduledJob({
+      name: 'reminder-1',
+      data: {
+        type: 'user-reminder',
+        message: 'send the cut',
+        userId: canonicalUserId(friend),
+        reminderType: 'one-time',
+      },
+    });
+    expect(discord.added).toHaveLength(0);
+    expect(sms.added[0].data).toMatchObject({
+      message: '⏰ Reminder: send the cut',
+      metadata: { phoneNumber: '+15550107788' },
+    });
+  });
+
   it('a reminder-<ts> job DMs the person who set it', async () => {
     const { s, discord } = serviceWithFakes();
     await s.executeScheduledJob({

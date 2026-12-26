@@ -44,7 +44,7 @@ visible "…".
 **Scope and decisions (EJ):**
 - The voice is Opus. The only swap is at runway-critical (11-17). Daily pressure never swaps models.
 - Brownout governs the main reply only. Background calls (reflection, digests, headlines,
-  preflight, vision) run until the daily mute (EJ 11-17: leave them alone). Reflection
+  vision) run until the daily mute (EJ 11-17: leave them alone). Reflection
   context is never trimmed.
 - `DAILY_BUDGET_USD=3` stays as the hard stop. Real spend is about $0.30–0.50/day, so it only
   trips on a runaway, which is its job. The OpenRouter key's $25/month limit is the
@@ -240,8 +240,7 @@ Deploy values (`.env.production` — also delete the duplicate FAST_MODEL / MANA
 
 | Role | Setting | Why |
 |---|---|---|
-| His voice | `SMART_MODEL=anthropic/claude-opus-5.5` | pinned — creativity/flavor (Sonnet 5 only at runway-critical via brownoutRoute) |
-| Simple one-liners | `SIMPLE_CHAT_MODEL=auto:medium:anthropic/*` | current Anthropic model, voice-adjacent |
+| His voice, every message | `SMART_MODEL=anthropic/claude-opus-5.5` | pinned — creativity/flavor (Sonnet 5 only at runway-critical via brownoutRoute). `SIMPLE_CHAT_MODEL` is no longer read |
 | Planning / reasoning | `MANAGER_MODEL=auto:high` | was pinned to an old opus-4.7 |
 | Background chores | `BACKGROUND_MODEL=auto:low` | grunt work: cheapest capable |
 | Speak gate | `PROACTIVE_JUDGMENT_MODEL=auto:low` | yes/no JSON judgment |

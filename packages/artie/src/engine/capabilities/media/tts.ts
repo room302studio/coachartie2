@@ -87,7 +87,7 @@ const BULLETIN_WORDS = '80-100';
 // straight from the DB (getSyncDb) with a byte-identical code fallback. The DB row's
 // content already has MAX_TTS_CHARS (2000) baked in as a literal; the fallback
 // interpolates ${MAX_TTS_CHARS} to the same value, so both render identically.
-const TTS_CAPABILITY_DESCRIPTION_FALLBACK = `Speak (or SING) out loud: post an mp3 in the current channel. When someone asks you to "make a voice note", "do a vibe report", "say it out loud", "sing", "radio bit", or anything audio — JUST CALL THIS. Do not explain that you can't, do not ask for a channel, do not refuse.
+const TTS_CAPABILITY_DESCRIPTION_FALLBACK = `Speak, SING or RAP out loud: post an mp3 in the current channel. When someone asks you to "make a voice note", "do a vibe report", "say it out loud", "sing", "rap", "radio bit", or anything audio — JUST CALL THIS. Do not explain that you can't, do not ask for a channel, do not refuse.
 
 Actions:
 - vibe_report: a ~30-second info-dense radio bulletin about this channel/guild right now. The bulletin writes ITSELF from live data — you don't write the text. Params: voice (optional), angle (optional short steer).

@@ -1,9 +1,9 @@
 /**
  * Relay Capability
  *
- * When someone asks Artie to pass a message along ("tell EJ the deploy is green"),
- * he stacks it here instead of interrupting. Pending relays are drained into the
- * recipient's morning briefing.
+ * When someone asks Artie to pass a message along ("tell EJ the deploy is green"), it is
+ * stored here, and the gateway's five-minute loop (gateway/watchers/ej-asks-loop.ts) DMs it to
+ * the owner, outside quiet hours. A morning briefing that runs first carries it instead.
  *
  * Sender identity comes from the capability context, not from params — the LLM can
  * be talked into claiming anything, but ctx.userId is what actually sent the message.
@@ -13,6 +13,9 @@ import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { getDb } from '../../shared/db/client.js';
+import { findByUserId } from '../../shared/identity.js';
+import { easternHour } from '../../shared/eastern-day.js';
+import { isSmsChannelKey } from '../../shared/sms-history.js';
 import { relays } from '../../shared/db/schema.js';
 import type { Relay } from '../../shared/db/schema.js';
 import {
@@ -27,6 +30,18 @@ const DEFAULT_RECIPIENT = process.env.RELAY_RECIPIENT || 'ej';
 const DAILY_CAP = parseInt(process.env.RELAY_DAILY_CAP || '3');
 
 const MAX_CONTENT_LENGTH = 500;
+
+/** No relay DMs from 23:00 to 10:00 Eastern; they go out at 10. */
+export function relaysHeldNow(now: Date = new Date()): boolean {
+  const hour = easternHour(now);
+  return hour >= 23 || hour < 10;
+}
+
+/** When a note left now arrives, in words he can repeat. */
+function arrival(): string {
+  if (relaysHeldNow()) return 'it goes to their DMs at 10am Eastern (quiet hours now)';
+  return 'it goes to their DMs within five minutes';
+}
 
 function pendingFor(recipient: string): Relay[] {
   return getDb()
@@ -67,8 +82,14 @@ async function addRelay(
     return 'What should I pass along? Give me the message.';
   }
 
+  // Only this queue is ever delivered, so a note for anyone else would be a promise nobody keeps.
   const recipient = String(params.to || DEFAULT_RECIPIENT).toLowerCase();
-  const fromDisplay = String(params.from || params.from_display || fromUserId).trim();
+  if (recipient !== DEFAULT_RECIPIENT) {
+    return `Not saved: relay only reaches ${DEFAULT_RECIPIENT}. If that's who this is for, leave "to" out.`;
+  }
+  // A linked person's real name; what the model calls them only for someone we don't know.
+  const known = findByUserId(fromUserId)?.name;
+  const fromDisplay = String(known || params.from || params.from_display || fromUserId).trim();
   let trimmed: string;
   if (message.length > MAX_CONTENT_LENGTH) {
     trimmed = message.slice(0, MAX_CONTENT_LENGTH);
@@ -91,7 +112,7 @@ async function addRelay(
     .get();
 
   if (duplicate) {
-    return `Already got that one queued for ${recipient} — it'll be in the morning briefing.`;
+    return `Already saved that one for ${recipient}; ${arrival()}.`;
   }
 
   const used = relaysInLastDay(fromUserId);
@@ -114,7 +135,7 @@ async function addRelay(
     .run();
 
   logger.info(`📮 Relay queued for ${recipient} from ${fromDisplay} (${used + 1}/${DAILY_CAP})`);
-  return `Got it — I'll pass that along to ${recipient} in the morning briefing.`;
+  return `Saved for ${recipient}; ${arrival()}.`;
 }
 
 function listRelays(params: Record<string, unknown>): string {
@@ -149,10 +170,10 @@ export const relayCapability: RegisteredCapability = {
   actions: {
     add: {
       effect: 'discord',
+      afterOutsideContent: true, // plain words to the owner, 3 a day per sender
       params: {
         message: { type: 'string', description: 'What to pass along (max 500 chars)', required: true },
-        to: { type: 'string', description: 'Who it is for (default ej)' },
-        from: { type: 'string', description: "The sender's name as it should read in the briefing" },
+        from: { type: 'string', description: "The sender's name as it should read in the note" },
       },
     },
     list: {
@@ -168,11 +189,11 @@ export const relayCapability: RegisteredCapability = {
   },
   supportedActions: ['add', 'list', 'clear'],
   description:
-    'Leave a note for someone who is not here; it shows in their NEXT MORNING BRIEFING, not now. Timed reminder ("in 20 min"): scheduler. Message right now: proactive-dm.\n' +
-    'Max 3 per sender per day, 500 chars each. Use when someone says "tell EJ ..." instead of interrupting them.',
+    'Pass a note to EJ; it reaches his DMs in minutes, or at 10am if he is asleep. Timed reminder: scheduler.\n' +
+    'Any time you say you will tell, ask or check with EJ, this is how it actually happens. Max 3 per sender per day, 500 chars each; put in what he needs to act on it.',
   examples: [
     '<capability name="relay" action="add" from="alice" message="the metro-maker deploy is green" />',
-    '<capability name="relay" action="add" to="ej" from="bob" message="needs a review on PR 42" />',
+    '<capability name="relay" action="add" from="bob" message="needs a review on PR 42" />',
     '<capability name="relay" action="list" />',
   ],
   handler: async (params, content, context) => {
@@ -195,6 +216,20 @@ export const relayCapability: RegisteredCapability = {
     }
   },
 };
+
+/** The next relays to DM the owner, oldest first, each with its own text. Empty in quiet hours. */
+export function dueRelays(now: Date = new Date()): Array<{ id: number; text: string }> {
+  if (relaysHeldNow(now)) return [];
+  return pendingFor(DEFAULT_RECIPIENT)
+    .reverse()
+    .slice(0, 5)
+    .map((r) => {
+      let where = '';
+      if (isSmsChannelKey(r.channelId)) where = ' by text';
+      else if (r.channelId) where = ` in <#${r.channelId}>`;
+      return { id: r.id, text: `◇ From ${r.fromDisplay}${where}: ${r.content}` };
+    });
+}
 
 /**
  * Pending relays formatted for the morning briefing, plus the ids that were shown.
@@ -224,7 +259,7 @@ export function getPendingRelaysForBriefing(recipient: string = DEFAULT_RECIPIEN
 }
 
 /**
- * Mark relays delivered. Call only after the briefing has actually been handed off —
+ * Mark relays delivered. Call only after the DM or briefing has actually been handed off —
  * never at assembly time.
  */
 export function markRelaysDelivered(ids: number[]): void {

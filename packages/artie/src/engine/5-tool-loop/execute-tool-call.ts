@@ -165,7 +165,7 @@ function toolResultText(data: unknown): string {
  *   → job tracker emoji (the gateway's "using <tool>" reactions)
  *   → capabilityRunner.executeWithRetry (retry wrapper → registry.execute: ACTION_ALIASES,
  *     param validation, scheduler/memory userId injection, channel/guild context)
- *   → context.capabilities/results (autoSingLyricSheet and failure logs read them)
+ *   → context.capabilities/results (failure logs read them)
  *   → taint set when the tool fetched external content.
  * Never throws for a tool failure: the failure comes back as "Error: ..." text so the model
  * can recover. Registry hints that quote <capability .../> syntax are rewritten as call

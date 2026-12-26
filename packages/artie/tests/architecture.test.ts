@@ -164,10 +164,6 @@ const CAPABILITY_HELPERS: Array<{ why: string; match: (p: string) => boolean }> 
   { why: '*-runtime.ts: runtime a capability drives', match: (p) => p.endsWith('-runtime.ts') },
   { why: 'research harness', match: (p) => p.startsWith('engine/capabilities/research/harness/') },
   { why: 'skill library (SKILL.md + scripts)', match: (p) => p.startsWith('engine/capabilities/skills/library/') },
-  {
-    why: 'email drafting mode, routed from run-turn',
-    match: (p) => p === 'engine/capabilities/people/email-drafting.ts',
-  },
   { why: 'model tier table, used by ops/autonomous.ts', match: (p) => p === 'engine/capabilities/ops/model-router.ts' },
   { why: 'skill discovery, used by skills/registry.ts', match: (p) => p === 'engine/capabilities/skills/loader.ts' },
 ];
@@ -180,7 +176,6 @@ const EXPECTED_HELPER_FILES = [
   'engine/capabilities/ops/model-router.ts',
   'engine/capabilities/ops/rules-format.ts',
   'engine/capabilities/ops/system-monitor-format.ts',
-  'engine/capabilities/people/email-drafting.ts',
   'engine/capabilities/personal/reddit-client.ts',
   'engine/capabilities/research/harness/openai-research.ts',
   'engine/capabilities/research/harness/research-queue.ts',

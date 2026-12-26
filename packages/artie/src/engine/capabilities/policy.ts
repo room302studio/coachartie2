@@ -46,6 +46,12 @@ interface ActionSpec {
    * reason in a comment, e.g. an owner-only action EJ runs himself.
    */
   approval?: boolean;
+  /**
+   * Set true to keep an action working after the turn has read outside content (a web page, a
+   * phone transcript). Only for one that sends plain words, to the caller or to EJ, rate-limited
+   * or cancellable, and never runs anything: otherwise "look it up and remind me" can't work.
+   */
+  afterOutsideContent?: boolean;
   params?: Record<string, ActionParamSpec>;
   /**
    * What this action reads from the free-text `content` argument (the body the XML format put
@@ -87,7 +93,7 @@ function gatesOf(spec: ActionSpec): ActionGates {
   return {
     declared: true,
     ownerOnly: spec.who === 'owner',
-    dangerousWhenTainted: !HARMLESS.has(spec.effect),
+    dangerousWhenTainted: !HARMLESS.has(spec.effect) && spec.afterOutsideContent !== true,
     needsApproval,
   };
 }

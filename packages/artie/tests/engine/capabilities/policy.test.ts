@@ -43,8 +43,10 @@ const GATE_FLOOR: Record<string, Record<string, string>> = {
     'flight-anomalies': 'O', 'nearby-aircraft': 'O', 'lookup-entity': 'O', explain: 'O',
   },
   system_memory: { read: 'O', recent: 'O', check_handoffs: 'O', write: 'O', handoff: 'O' },
-  // relay list/clear take any recipient's queue (`to`), so they are owner-only; add reaches a person.
-  relay: { add: 'T', list: 'O', clear: 'OT' },
+  // relay list/clear take any recipient's queue (`to`), so they are owner-only.
+  // add and scheduler:remind send plain words (to EJ, to the caller) and stay usable after a web
+  // page or a phone call: afterOutsideContent in capabilities/policy.ts.
+  relay: { add: '', list: 'O', clear: 'OT' },
   // write/clear replace or wipe the whole notebook (taint-blocked); note/append/section add a line.
   scratchpad: { read: '', note: '', append: '', section: '', write: 'T', clear: 'T' },
   mention_proxy: {
@@ -66,7 +68,7 @@ const GATE_FLOOR: Record<string, Record<string, string>> = {
     user_profile: 'O', github_activity: 'O', engagement_summary: 'O',
   },
   email: { send: 'TA', status: '' },
-  scheduler: { remind: 'T', remind_every: 'T', schedule: 'T', cancel: 'T', list: '' },
+  scheduler: { remind: '', remind_every: 'T', schedule: 'T', cancel: 'T', list: '' },
   'discord-moderation': { timeout: 'T', add_enemy_role: 'T', remove_enemy_role: 'T', escalate: '' },
   'discord-nickname': { set_nickname: 'T', reset_nickname: 'T' },
   'discord-reaction': { react: 'T', read: '', rollup: '' },

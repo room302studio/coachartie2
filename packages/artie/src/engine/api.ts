@@ -140,6 +140,15 @@ export async function checkEjHeat(): Promise<number> {
   return (await import('./jobs/ej-heat.js')).checkEjHeat();
 }
 
+/** Notes people left for the owner that can go out now (proactive/relay.ts). */
+export async function dueRelays(): Promise<Array<{ id: number; text: string }>> {
+  return (await import('./proactive/relay.js')).dueRelays();
+}
+
+export async function markRelayDelivered(id: number): Promise<void> {
+  (await import('./proactive/relay.js')).markRelaysDelivered([id]);
+}
+
 /** POST /api/route-repo: Artie picks the Discord channel for a newly found repo. */
 export async function routeRepo(body: any): Promise<ApiResult> {
   return (await import('./routes/route-repo.js')).routeRepo(wire(body));

@@ -43,6 +43,8 @@ vi.mock('../../../src/engine/memory/recall.js', () => ({
   },
 }));
 vi.mock('../../../src/engine/privacy.js', () => ({ SEES_EVERYTHING: { kind: 'owner-dm' } }));
+const submitTurn = vi.fn(async (_body: Record<string, unknown>) => ({ status: 200, body: {} }));
+vi.mock('../../../src/engine/1-intake/turns.js', () => ({ submitTurn }));
 
 const { attachVoiceRelay, closeVoiceRelay, expectCall, callDestination } = await import(
   '../../../src/engine/routes/voice-relay.js'
@@ -121,6 +123,41 @@ describe('voice relay', () => {
     expect(first[first.length - 1].content).toContain('EJ is taking a week of peace.');
     expect(second[1].content).toBe('how is my week of peace going');
     ws.close();
+  });
+
+  it('knows their latest texts, and hands the call back as one text turn when it ends', async () => {
+    const { storeText } = await import('../../../src/shared/sms-history.js');
+    const { canonicalUserId } = await import('../../../src/shared/identity.js');
+    storeText(canonicalUserId(person), 'them', 'clip four needs to be tall');
+    generate.mockClear();
+    submitTurn.mockClear();
+    const ws = connect(expectCall('CA-after', person));
+    const got = collect(ws);
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-after' }));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'remind me friday', last: true }));
+    await until(() => got.some((m) => m.last === true));
+    const system = (generate.mock.calls[0][0] as Array<{ content: string }>)[0].content;
+    expect(system).toContain('Them: clip four needs to be tall');
+    ws.close();
+    await until(() => submitTurn.mock.calls.length > 0);
+    const turn = submitTurn.mock.calls[0][0];
+    expect(turn).toMatchObject({ source: 'sms', context: { phoneNumber: person.phone, fromCall: true } });
+    // What was said is one entry in their text history, without the instructions around it.
+    const { recentTexts, smsChannelKey } = await import('../../../src/shared/sms-history.js');
+    const latest = recentTexts(smsChannelKey(canonicalUserId(person)), 10, '').at(-1);
+    expect(latest?.content).toContain('Them: remind me friday\nYou: Hey');
+    expect(latest?.content).not.toContain('Now you have your tools');
+  });
+
+  it('a call where they never spoke leaves no turn behind', async () => {
+    submitTurn.mockClear();
+    const ws = connect(expectCall('CA-quiet', person));
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-quiet' }));
+    ws.close();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(submitTurn).not.toHaveBeenCalled();
   });
 
   it('refuses an upgrade without a valid Twilio signature', async () => {

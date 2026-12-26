@@ -1,24 +1,19 @@
 /**
  * run-turn.ts: the engine's spine for one incoming message.
  *
- *   processMessage → fast paths (fast-paths.ts) → runTurn:
- *     trace → email short-circuit → native tool loop (default; runNativeTurn)
- *     → after-turn effects (auto-sing)
+ *   processMessage → trace → native tool loop (runNativeTurn)
  *
- * Wave 6 merged the old process-message handler and capability-orchestrator.ts into this
- * file. The voice-note TTS fast path and the periodic credit_status check live in
- * fast-paths.ts.
+ * Every message goes to the model with its context and tools. Nothing here reads the message
+ * first to guess what kind of request it is, or edits what the reply sets in motion.
  */
 import { IncomingMessage } from '../../shared/queue/types.js';
 import { logger } from '../../shared/logger.js';
-import { mintTrusted } from '../../shared/trusted-ids.js';
 import { openRouterService } from '../4-generate/openrouter.js';
 import { capabilityRegistry } from '../capabilities/registry.js';
 import { costMonitor } from '../budget/usage-ledger.js';
 import { updateUserScoresFromMessage } from './user-scores.js';
-import { tryVoiceNoteFastPath, maybeAutoCheckCredits } from './fast-paths.js';
+import { maybeAutoCheckCredits } from './fast-paths.js';
 import { getErrorMessage, getErrorStack } from '../../shared/errors.js';
-import { emailDraftingService } from '../capabilities/people/email-drafting.js';
 import { replyGenerator } from '../4-generate/generate-reply.js';
 import { capabilityBootstrap } from '../capabilities/register-all.js';
 import { executeNativeToolCall } from '../5-tool-loop/execute-tool-call.js';
@@ -72,12 +67,6 @@ export async function processMessage(
         void updateUserScoresFromMessage(message.userId, guildId, message.message);
       } catch {
         // scoring must never affect the actual response
-      }
-
-      // Voice-note fast path (fast-paths.ts): a plain voice-note ask runs tts directly.
-      const voiceNoteAck = await tryVoiceNoteFastPath(message);
-      if (voiceNoteAck !== null) {
-        return voiceNoteAck;
       }
 
       // Use capability orchestrator for full pipeline with streaming support
@@ -184,55 +173,6 @@ class TurnRunner {
       });
     }
 
-    // Check if user has an active draft and is responding to it
-    const activeDraft = emailDraftingService.getDraft(message.userId);
-    if (activeDraft && activeDraft.status === 'draft') {
-      const draftResponse = emailDraftingService.detectDraftResponse(message.message);
-      if (draftResponse) {
-        logger.info(`📧 DRAFT RESPONSE DETECTED: ${draftResponse.action}`);
-        const result = await emailDraftingService.handleDraftResponse(
-          message,
-          activeDraft,
-          draftResponse,
-          onPartialResponse
-        );
-        // Update trace for draft handling
-        await traceManager.updateTrace(traceId, {
-          completedAt: new Date().toISOString(),
-          durationMs: Date.now() - startTime,
-          responseLength: result.length,
-          responseText: result,
-          inputText: message.message,
-          success: true,
-        });
-        return result;
-      }
-    }
-
-    // Check if this is an email request
-    const emailIntent = await emailDraftingService.detectEmailIntent(
-      message.message,
-      message.userId
-    );
-    if (emailIntent) {
-      logger.info('📧 EMAIL INTENT DETECTED - Routing to email writing mode');
-      const result = await emailDraftingService.handleEmailWritingMode(
-        message,
-        emailIntent,
-        onPartialResponse
-      );
-      // Update trace for email handling
-      await traceManager.updateTrace(traceId, {
-        completedAt: new Date().toISOString(),
-        durationMs: Date.now() - startTime,
-        responseLength: result.length,
-        responseText: result,
-        inputText: message.message,
-        success: true,
-      });
-      return result;
-    }
-
     const context = this.createOrchestrationContext(message, traceId);
     this.contexts.set(message.id, context);
 
@@ -263,11 +203,6 @@ class TurnRunner {
         responseText: result, // Capture full response for debugging bad responses
         success: true,
       });
-
-      // MECHANICAL GUARANTEE: lyric sheets get sung. Prompt rules kept lapsing
-      // (~1 in 5 song requests shipped as text) — if the reply looks like a lyric
-      // sheet and no tts ran this job, the house band kicks in automatically.
-      this.autoSingLyricSheet(context, result);
 
       return result;
     } catch (error) {
@@ -358,6 +293,11 @@ class TurnRunner {
     // into this turn's context BEFORE the tool loop starts — attacker-controlled content
     // that never passes through a capability call, so it could never set
     // taintedByExternalContent on its own. Taint at ingest, same as a web/http fetch would.
+    // A phone call's transcript is speech-to-text: a misheard word must not act on its own.
+    if (message.context?.fromCall === true) {
+      context.taintedByExternalContent = true;
+      context.taintSource = 'phone-call';
+    }
     const resolvedLinks = message.context?.resolvedDiscordMessages;
     if (Array.isArray(resolvedLinks) && resolvedLinks.length > 0) {
       context.taintedByExternalContent = true;
@@ -367,58 +307,6 @@ class TurnRunner {
       );
     }
     return context;
-  }
-
-  /**
-   * If the final visible reply is a lyric sheet ([Chorus]/[Verse] labels, or 🎶 with a
-   * stack of short lines) and no tts capability executed during this job, sing it —
-   * fire-and-forget so the text reply isn't delayed by music generation. The channel
-   * gets the lyric sheet AND, ~a minute later, the actual jam.
-   */
-  private autoSingLyricSheet(context: OrchestrationContext, response: string): void {
-    try {
-      const channelId = context.discord_context?.channelId;
-      if (!channelId || !response || response.length < 120) return;
-      if (context.results?.some((r) => r.capability?.name === 'tts')) return;
-      const hasSectionLabel = /[[(*]\s*(chorus|verse\s*\d?|bridge|hook|outro)\b/i.test(response);
-      const shortLines = response
-        .split('\n')
-        .map((l) => l.trim())
-        .filter((l) => l.length > 8 && l.length < 80 && !l.startsWith('http'));
-      // Musical intent signal: 🎵/🎶 markers wrapping bars. A formatted lyric sheet has
-      // 8+ short lines; a loose freestyle (Artie raps a 4-line verse then trails into prose)
-      // has fewer lines but multiple notes — catch both so freestyles don't ship as text.
-      const musicNotes = (response.match(/🎶|🎵/g) || []).length;
-      const looksLyrical =
-        hasSectionLabel ||
-        (/🎶|🎵/.test(response) && shortLines.length >= 8) ||
-        (musicNotes >= 2 && shortLines.length >= 4);
-      if (!looksLyrical) return;
-      const lyrics = response
-        .replace(/\*\*/g, '')
-        .replace(/^#+\s*/gm, '')
-        .trim();
-      logger.warn('🎼 Lyric sheet shipped with no tts call — auto-singing it (mechanical guarantee)');
-      void capabilityRegistry
-        .execute(
-          'tts',
-          'sing',
-          { lyrics },
-          undefined,
-          mintTrusted(
-            {
-              userId: context.userId,
-              messageId: context.messageId,
-              channelId,
-              guildId: context.discord_context?.guildId,
-            },
-            'discord-turn'
-          )
-        )
-        .catch((e) => logger.warn('Auto-sing failed:', e));
-    } catch (e) {
-      logger.warn('Auto-sing detection failed:', e);
-    }
   }
 
   /**

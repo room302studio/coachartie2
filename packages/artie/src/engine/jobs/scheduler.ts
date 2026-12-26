@@ -7,7 +7,7 @@ import { getSyncDb } from '../../shared/db/client.js';
 import { withTimeout } from '../../shared/async.js';
 import { isEasternSunday, isEasternWeekend } from '../../shared/eastern-day.js';
 import * as gateway from '../../gateway/api.js';
-import { IncomingMessage } from '../../shared/queue/types.js';
+import { findByUserId } from '../../shared/identity.js';
 import { QUEUES } from '../../shared/queue/names.js';
 import { redditMentionMonitor } from '../proactive/reddit-mentions.js';
 import { memoryGardener } from '../memory/gardener.js';
@@ -125,7 +125,7 @@ interface ReminderJobData {
 export class SchedulerService {
   private schedulerQueue: Queue | null = null;
   private discordQueue: Queue | null = null;
-  private incomingQueue: Queue | null = null;
+  private smsQueue: Queue | null = null;
   private worker: Worker | null = null;
   private tasks = new Map<string, ScheduledTask>();
   private initialized = false;
@@ -176,8 +176,8 @@ export class SchedulerService {
         connection,
       });
 
-      // Create incoming messages queue for processing reminder messages
-      this.incomingQueue = new Queue(QUEUES.INCOMING_MESSAGES, {
+      // Reminders for people who only text
+      this.smsQueue = new Queue(QUEUES.OUTGOING_SMS, {
         connection,
       });
 
@@ -562,46 +562,11 @@ export class SchedulerService {
       this.completedReminders.shift();
     }
 
-    // Send reminder message through normal processing pipeline
-    // This will trigger capability extraction and execution
-    try {
-      const incomingMessage: IncomingMessage = {
-        id: `reminder-processed-${Date.now()}`,
-        userId,
-        message: reminderMessage,
-        timestamp: new Date(),
-        retryCount: 0,
-        source: 'capabilities',
-        respondTo: {
-          type: 'api', // Use API type so it doesn't try to send to Discord automatically
-        },
-        context: {
-          reminderTriggered: true,
-          originalReminderType: reminderType,
-          meetingId,
-          // Channel privacy: the reminder goes to this person's DM, so the replay is judged
-          // as that DM (engine/privacy.ts ownDmPlace). Absent when the DM can't be found.
-          channelId: (await ownDmPlace(userId)).channelId,
-        },
-      };
-
-      if (this.incomingQueue) {
-        await this.incomingQueue.add('process-reminder', incomingMessage);
-        logger.info(`📤 Reminder message queued for processing: "${reminderMessage}"`);
-      }
-    } catch (error) {
-      logger.error('Failed to queue reminder message for processing:', error);
-    }
-
-    // A plain reminder has to reach the person (2026-10-31): the replay above answers to
-    // 'api', which only logs, so nothing a user asked to be reminded of ever arrived.
-    if (!meetingId && this.discordQueue && userId && userId !== 'unknown-user') {
-      await this.discordQueue.add('send-message', {
-        userId,
-        content: `⏰ Reminder: ${reminderMessage}`,
-        source: 'user-reminder',
-      });
-      logger.info(`✅ Reminder DM queued for ${userId}`);
+    // The words, delivered; never a turn. A reminder run as a turn acts with this person's
+    // authority on text that may have come from a web page or a misheard call.
+    if (!meetingId && userId && userId !== 'unknown-user') {
+      await this.sendReminder(userId, `⏰ Reminder: ${reminderMessage}`);
+      logger.info(`✅ Reminder queued for ${userId}`);
     }
 
     // Get meeting details if meetingId is provided
@@ -634,23 +599,34 @@ export class SchedulerService {
     }
   }
 
+  /** A Discord DM, or a text for someone Artie only knows by phone. */
+  private async sendReminder(userId: string, content: string, jobId?: string): Promise<void> {
+    const person = findByUserId(userId);
+    let opts: { jobId: string } | undefined;
+    if (jobId) opts = { jobId };
+    if (person && !person.discordUserId && person.phone) {
+      if (!this.smsQueue) throw new Error('SMS queue not available');
+      await this.smsQueue.add(
+        'send-message',
+        { userId, message: content, metadata: { phoneNumber: person.phone } },
+        opts
+      );
+      return;
+    }
+    if (!this.discordQueue) throw new Error('Discord queue not available');
+    await this.discordQueue.add('send-message', { userId, content, source: 'user-reminder' }, opts);
+  }
+
   /**
    * Per-minute tick: DM every due recurring reminder once (see recurring-reminders.ts).
    * A plain message: no LLM replay, no tools.
    */
   private async executeRecurringReminders(): Promise<void> {
-    const sent = await fireDueRecurringReminders(new Date(), async (userId, content, occurrenceKey) => {
-      if (!this.discordQueue) {
-        throw new Error('Discord queue not available');
-      }
-      // Stable per-occurrence jobId: if Redis took the job but the ack was lost, the retry next
-      // tick adds the same id and BullMQ drops it instead of DMing twice (Codex).
-      await this.discordQueue.add(
-        'send-message',
-        { userId, content, source: 'user-reminder' },
-        { jobId: occurrenceKey }
-      );
-    });
+    // Stable per-occurrence jobId: if Redis took the job but the ack was lost, the retry next
+    // tick adds the same id and BullMQ drops it instead of DMing twice (Codex).
+    const sent = await fireDueRecurringReminders(new Date(), (userId, content, occurrenceKey) =>
+      this.sendReminder(userId, content, occurrenceKey)
+    );
     if (sent > 0) {
       logger.info(`⏰ ${sent} recurring reminder(s) sent`);
     }
@@ -1102,7 +1078,7 @@ Say "briefing now" for a full status update.`;
       if (this.worker) await this.worker.close();
       if (this.schedulerQueue) await this.schedulerQueue.close();
       if (this.discordQueue) await this.discordQueue.close();
-      if (this.incomingQueue) await this.incomingQueue.close();
+      if (this.smsQueue) await this.smsQueue.close();
       logger.info('Scheduler service closed');
     } catch (error) {
       logger.error('Error closing scheduler:', error);

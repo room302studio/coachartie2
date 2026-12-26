@@ -100,9 +100,6 @@ describe('selectTools', () => {
       } as never
     );
     getSyncDb().run(`DELETE FROM prompts WHERE name = ?`, ['PROMPT_SYSTEM']);
-    // The Discord prompt teaches discord-ui by name, which is why it is a core tool.
-    expect(messages[0].content).toContain('discord-ui(action="buttons"');
-
     const turn = turnSignals(message as never, messages, []);
     expect(turn.isOwner).toBe(true);
     const selection = selectTools(turn, capabilities);
@@ -119,7 +116,7 @@ describe('selectTools', () => {
         `after ${selection.names.length} tools + ${LOAD_TOOLS}, ${after.length} chars, ~${estimateWireTokens(after)} tokens`
     );
     // The floor every turn pays: core schemas plus the load_tools list of everything else.
-    expect(after.length).toBeLessThan(before.length / 4);
+    expect(after.length).toBeLessThan(before.length / 3);
   }, 30000);
 
   it('words alone pick nothing: the model loads what it needs', () => {
@@ -158,12 +155,13 @@ describe('selectTools', () => {
   it('a tool the prompt names in call notation is sent, and so is one used here recently', () => {
     const selection = selectTools(
       signals(GRAVITY, {
-        prompt: 'For a nudge later: scheduler(action="remind", message="stretch", durationMinutes="20")',
+        prompt: 'Planes overhead: osint(action="nearby-aircraft"). Sums: wolfram(action="query", input="2+2")',
         recentChannelTools: ['tts', 'not-a-tool'],
       }),
       capabilities
     );
-    expect(selection.names).toEqual([...CORE_TOOLS, 'scheduler', 'tts'].sort());
+    expect(selection.names).toEqual(expect.arrayContaining([...CORE_TOOLS, 'wolfram', 'tts']));
+    expect(selection.names).not.toContain('not-a-tool');
     expect(selection.toolUseLikely).toBe(false);
   });
 
@@ -207,15 +205,13 @@ describe('load_tools: any capability is one call away', () => {
     expect(set.loaded).toEqual([]);
   });
 
-  it('a turn has two loading calls; a call that loads nothing does not spend one', () => {
+  it('loading is not rationed: he can keep picking up tools as the work needs them', () => {
     const set = new LoadableTools(capabilities, false, [...CORE_TOOLS]);
-    expect(set.load('warp-drive', true)).toContain('Not available');
-    expect(set.load('memory', true)).toContain('Already loaded');
-    expect(set.load('stripe', true)).toContain('Loaded: stripe.');
-    expect(set.load('stripe, warp-drive', true)).toContain('Already loaded');
-    expect(set.load('wolfram', true)).toContain('Loaded: wolfram.');
-    expect(set.load('tasks', true)).toBe('The tool budget for this turn is spent; answer with what you have.');
-    expect(set.loaded).toEqual(['stripe', 'wolfram']);
+    const wanted = ['stripe', 'wolfram', 'tasks', 'goals', 'tts', 'github', 'reddit'];
+    for (const name of wanted) {
+      expect(set.load(name, true)).toContain(`Loaded: ${name}.`);
+    }
+    expect(set.loaded).toEqual(wanted);
   });
 
   it('on the last round nothing loads, and the model is told to answer, not to call', () => {

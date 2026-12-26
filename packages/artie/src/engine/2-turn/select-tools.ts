@@ -31,8 +31,8 @@ export const LOAD_TOOLS = 'load_tools';
 
 /**
  * Always sent. Kept to tools Artie reaches for unprompted: remembering, looking something up,
- * a quick sum, an emoji reaction, noting a promise he just made, and discord-ui, which the
- * Discord system prompt tells him to use on his own judgment (assemble.ts UI modality rules).
+ * a quick sum, an emoji reaction, buttons, and following through (a promise, a reminder, a
+ * note to someone who isn't here), so "I'll tell him" always has something behind it.
  * tests/engine/2-turn/select-tools.test.ts pins the size of this set on the wire.
  */
 export const CORE_TOOLS: readonly string[] = [
@@ -41,6 +41,8 @@ export const CORE_TOOLS: readonly string[] = [
   'discord-ui',
   'memory',
   'promises',
+  'relay',
+  'scheduler',
   'web',
 ];
 
@@ -186,7 +188,7 @@ export function turnSignals(
   };
 }
 
-const HINT_MAX = 48;
+const HINT_MAX = 90;
 
 /** "github (GitHub issues: read, search, find_similar…)": enough to know what to ask for. */
 function catalogEntry(cap: RegisteredCapability): string {
@@ -224,17 +226,10 @@ function loadToolsDefinition(unloaded: RegisteredCapability[]): ToolDefinition {
 }
 
 /**
- * What one turn may add through load_tools: a turn that keeps loading is shopping, not working
- * (2026-12-09: four load_tools calls and ten loaded tools to answer "Why", and no answer).
- */
-const MAX_LOAD_CALLS = 2;
-const MAX_LOADED_TOOLS = 6;
-const LOAD_BUDGET_SPENT = 'The tool budget for this turn is spent; answer with what you have.';
-
-/**
  * The tool list of ONE turn. It starts as the selection and only grows: load_tools adds what
  * the model asks for, and anything it calls joins too, so a later round never carries a
- * tool_use whose definition was dropped.
+ * tool_use whose definition was dropped. Loading isn't rationed: the round cap and the turn's
+ * deadline already end a turn that wanders.
  */
 export class LoadableTools {
   private readonly available: Map<string, RegisteredCapability>;
@@ -242,7 +237,6 @@ export class LoadableTools {
   private built: ToolDefinition[] | undefined;
   /** Names added mid-turn through load_tools, in order. */
   readonly loaded: string[] = [];
-  private loadCalls = 0;
 
   constructor(capabilities: RegisteredCapability[], owner: boolean, initial: string[]) {
     this.available = offerable(capabilities, owner);
@@ -274,21 +268,15 @@ export class LoadableTools {
     if (!roundsLeft) {
       return 'Nothing loaded: this turn has no rounds left. Answer with what you have, and say what you could not do.';
     }
-    if (this.loadCalls >= MAX_LOAD_CALLS || this.loaded.length >= MAX_LOADED_TOOLS) {
-      return LOAD_BUDGET_SPENT;
-    }
     const added: string[] = [];
     const already: string[] = [];
     const unknown: string[] = [];
-    const overBudget: string[] = [];
     for (const raw of requested.split(/[\s,;"'[\]]+/).filter(Boolean)) {
       const name = this.canonical(raw);
       if (!name) {
         unknown.push(raw);
       } else if (this.offered.has(name)) {
         already.push(name);
-      } else if (this.loaded.length >= MAX_LOADED_TOOLS) {
-        overBudget.push(name);
       } else {
         this.add(name);
         this.loaded.push(name);
@@ -297,8 +285,6 @@ export class LoadableTools {
     }
     const parts: string[] = [];
     if (added.length > 0) {
-      // Only a call that loaded something spends one: a typo or an already-loaded name is free.
-      this.loadCalls++;
       parts.push(`Loaded: ${added.join(', ')}. Call them now.`);
     }
     if (already.length > 0) {
@@ -306,9 +292,6 @@ export class LoadableTools {
     }
     if (unknown.length > 0) {
       parts.push(`Not available: ${unknown.join(', ')}. Use a name from the load_tools list.`);
-    }
-    if (overBudget.length > 0) {
-      parts.push(`Not loaded: ${overBudget.join(', ')} (${LOAD_BUDGET_SPENT})`);
     }
     if (parts.length === 0) {
       return 'Error: load_tools needs `names`, e.g. load_tools(names="github, tts").';

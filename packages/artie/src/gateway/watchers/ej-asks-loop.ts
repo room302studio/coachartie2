@@ -2,6 +2,7 @@
  * Every few minutes: sort new candidate asks (engine/jobs/ej-asks-classify.ts), the settled
  * watched-channel stretches (engine/jobs/ej-watch-classify.ts, away mode) and the owner's aimed posts
  * (engine/jobs/ej-heat.ts), then DM the owner anything urgent and any due track-record note.
+ * First, every tick, it DMs him the notes people asked Artie to pass along (relay).
  * Idle when there's nothing new (no model call). Switches: EJ_ASKS_ENABLED=false stops all
  * sorting, EJ_URGENT_DMS=false and EJ_HEAT_DMS=false stop those DMs. Retention runs regardless,
  * so the 30-day promise holds with everything switched off (Codex).
@@ -50,6 +51,21 @@ export function formatUrgentDm(rows: AskRow[]): string {
 async function dmOwner(client: Client, text: string): Promise<void> {
   const owner = await client.users.fetch(OWNER_USER_ID);
   await owner.send(text);
+}
+
+/** DM the owner the notes people asked Artie to pass along. A failed send stays pending. */
+export async function sendRelays(client: Client): Promise<number> {
+  let sent = 0;
+  try {
+    for (const relay of await engine.dueRelays()) {
+      await dmOwner(client, relay.text);
+      await engine.markRelayDelivered(relay.id);
+      sent++;
+    }
+  } catch (error) {
+    logger.warn('relay: DM failed, will retry', error);
+  }
+  return sent;
 }
 
 /** DM the owner the urgent rows no DM has covered yet, within the caps. Never throws. */
@@ -164,6 +180,7 @@ class EjAsksLoop {
     this.running = true;
     try {
       this.prune();
+      if (this.client) await sendRelays(this.client);
       if (process.env.EJ_ASKS_ENABLED === 'false' || isGenerationMuted()) return;
       await engine.classifyEjAsks();
       await engine.classifyEjWatch();

@@ -67,7 +67,8 @@ export const schedulerCapability: RegisteredCapability = {
   emoji: '⏰',
   actions: {
     remind: {
-      effect: 'discord', // sends a DM later
+      effect: 'discord', // sends a DM (or a text) later
+      afterOutsideContent: true, // one plain message, to the caller only; it never runs as a turn
       params: {
         message: { type: 'string', description: 'What to remind the person of', required: true },
         delay: { type: 'integer', description: 'Milliseconds from now (default 60000 = 1 minute)' },
@@ -114,8 +115,7 @@ export const schedulerCapability: RegisteredCapability = {
   handler: async (params, _content, context) => {
     const { action } = params;
     // Who the reminder belongs to comes from the real caller, never from model params: a
-    // reminder replays through the full pipeline as that user when it fires, so a forged
-    // userId (e.g. EJ's, via a context-less `sequence` call) would borrow their authority.
+    // forged userId would send someone else messages they never asked for.
     const callerId = context?.userId || 'unknown-user';
 
     switch (action) {
@@ -185,7 +185,7 @@ export const schedulerCapability: RegisteredCapability = {
           }
           tzNote += ')';
         }
-        return `✅ Repeating reminder R${row.id}: "${row.message}" ${row.schedule_text}${tzNote}. Next: ${next}. I'll DM you each time.`;
+        return `✅ Repeating reminder R${row.id}: "${row.message}" ${row.schedule_text}${tzNote}. Next: ${next}. It goes to them directly each time.`;
       }
 
       case 'schedule': {
