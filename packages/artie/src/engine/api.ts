@@ -16,6 +16,7 @@
  * import a watcher don't boot the tool registry).
  */
 import { type ApiResult, wire } from '../shared/api-result.js';
+import type { JobRow } from '../shared/db/jobs-store.js';
 import type { JsonOutputSpec } from '../shared/structured-output.js';
 
 export type { ApiResult } from '../shared/api-result.js';
@@ -300,6 +301,13 @@ export async function models(): Promise<ApiResult> {
 /** GET /capabilities: the tool registry and its stats. */
 export async function capabilities(): Promise<ApiResult> {
   return (await import('./routes/capability-registry.js')).listCapabilities();
+}
+
+// --- tracked jobs (not an HTTP route here; gateway/routes/jobs.ts) ---
+
+/** Save a finished job, and what was learned doing it, as memories of its channel. Returns how many. */
+export async function rememberFinishedJob(job: JobRow, facts: string[]): Promise<number> {
+  return (await import('./memory/remember-job.js')).rememberFinishedJob(job, facts);
 }
 
 // --- model catalog (wave 10; not an HTTP route) ---

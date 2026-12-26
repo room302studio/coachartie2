@@ -3,7 +3,11 @@
  *
  *   GET  /api/jobs                 open jobs, each with its brief and notes
  *   POST /api/jobs/:id/status      {text}                     the latest word on how it is going
- *   POST /api/jobs/:id/finish      {result, links?, failed?}  close it; posted once in its channel
+ *   POST /api/jobs/:id/finish      {result, links?, failed?, facts?}
+ *                                  close it; posted once in its channel and kept in his memory
+ *
+ * `facts` are things learned doing the work that he should be able to recall in that channel
+ * later. They go to his memory and are not posted.
  *
  * `text` and `result` are posted to the person who asked exactly as written, with no model in
  * between. Write them frankly and for that reader: say "we", and leave out how the work is done.
@@ -16,9 +20,14 @@
 
 import { Router, type Request, type Response } from 'express';
 import type { Client } from 'discord.js';
+import * as engine from '../../engine/api.js';
 import { type ApiResult, sendResult } from '../../shared/api-result.js';
 import { finishJob, linksOf, listOpenJobs, notesOf, setJobStatus, type JobRow } from '../../shared/db/jobs-store.js';
+import { logger } from '../../shared/logger.js';
 import { postFinished } from '../watchers/job-updates.js';
+
+const MAX_FACTS = 40;
+const MAX_FACT_CHARS = 400;
 
 function wireJob(job: JobRow) {
   return { ...job, notes: notesOf(job), links: linksOf(job) };
@@ -27,6 +36,15 @@ function wireJob(job: JobRow) {
 function parseId(raw: string): number | null {
   if (!/^\d+$/.test(raw)) return null;
   return Number(raw);
+}
+
+/** The worker's facts, trimmed. Null when they aren't a list of short lines. */
+function parseFacts(raw: unknown): string[] | null {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > MAX_FACTS) return null;
+  const facts = raw.map((fact) => String(fact).trim()).filter(Boolean);
+  if (facts.some((fact) => fact.length > MAX_FACT_CHARS)) return null;
+  return facts;
 }
 
 export function listOpenJobsRoute(): ApiResult {
@@ -48,10 +66,17 @@ export function setJobStatusRoute(rawId: string, body: { text?: unknown } | unde
 export async function finishJobRoute(
   client: Client,
   rawId: string,
-  body: { result?: unknown; links?: unknown; failed?: unknown } | undefined
+  body: { result?: unknown; links?: unknown; failed?: unknown; facts?: unknown } | undefined
 ): Promise<ApiResult> {
   const id = parseId(rawId);
   if (id === null) return { status: 400, body: { success: false, error: 'id' } };
+  const facts = parseFacts(body?.facts);
+  if (!facts) {
+    return {
+      status: 400,
+      body: { success: false, error: `facts: a list of up to ${MAX_FACTS} lines, ${MAX_FACT_CHARS} characters each` },
+    };
+  }
   const result = finishJob(id, {
     result: String(body?.result ?? ''),
     links: body?.links,
@@ -60,7 +85,13 @@ export async function finishJobRoute(
   if (!result.ok) return { status: 400, body: { success: false, error: result.error } };
   // Now, not at the next tick; the loop retries if Discord refuses.
   const posted = (await postFinished(client)) > 0;
-  return { status: 200, body: { success: true, posted, job: wireJob(result.row) } };
+  let remembered = 0;
+  try {
+    remembered = await engine.rememberFinishedJob(result.row, facts);
+  } catch (error) {
+    logger.warn(`jobs: J${id} finished but was not saved to memory`, error);
+  }
+  return { status: 200, body: { success: true, posted, remembered, job: wireJob(result.row) } };
 }
 
 export function createJobsRouter(client: Client): Router {

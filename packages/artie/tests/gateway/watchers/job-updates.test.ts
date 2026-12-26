@@ -21,6 +21,10 @@ import {
 } from '../../../src/gateway/watchers/job-updates.js';
 import { finishJobRoute, listOpenJobsRoute, setJobStatusRoute } from '../../../src/gateway/routes/jobs.js';
 
+// Saving to memory is tests/engine/memory/remember-job.test.ts; here, only that it is asked for.
+vi.mock('../../../src/engine/api.js', () => ({ rememberFinishedJob: vi.fn(async () => 1) }));
+import { rememberFinishedJob } from '../../../src/engine/api.js';
+
 const MIN = 60 * 1000;
 const T0 = Date.parse('2026-12-22T15:00:00Z'); // 10:00 Eastern
 const NIGHT = Date.parse('2026-12-22T06:00:00Z'); // 01:00 Eastern
@@ -218,6 +222,25 @@ describe('finishing', () => {
     await runJobUpdates(client);
     expect(posts).toHaveLength(1);
     expect(posts[0].content).toContain('We could not finish "Recut of the intro": The source file is missing.');
+  });
+});
+
+describe('memory', () => {
+  it('hands the finished job and its facts to memory, and a memory failure does not undo the finish', async () => {
+    const id = begin();
+    vi.mocked(rememberFinishedJob).mockRejectedValueOnce(new Error('memory down'));
+    const done = await finishJobRoute(fakeClient().client, String(id), { result: 'Ready.', facts: [' At 2:10 the music starts. ', ''] });
+    expect(done.status).toBe(200);
+    expect(vi.mocked(rememberFinishedJob).mock.calls.at(-1)).toMatchObject([{ id, status: 'done' }, ['At 2:10 the music starts.']]);
+  });
+
+  it('refuses bad facts before closing the job', async () => {
+    const id = begin();
+    const { client } = fakeClient();
+    for (const facts of ['one', ['x'.repeat(401)], Array(41).fill('x')]) {
+      expect((await finishJobRoute(client, String(id), { result: 'Ready.', facts })).status).toBe(400);
+    }
+    expect(getJob(id)?.status).toBe('open');
   });
 });
 
