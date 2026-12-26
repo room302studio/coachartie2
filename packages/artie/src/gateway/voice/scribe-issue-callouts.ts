@@ -6,7 +6,7 @@
  */
 import type { Client, EmbedBuilder } from 'discord.js';
 import { logger } from '../../shared/logger.js';
-import { issueRepoFor, SB2_REPO, SB_REPO } from '../../shared/config/guilds.js';
+import { issueRepoFor } from '../../shared/config/guilds.js';
 import { guildChannelEntries } from '../api.js';
 import { getGitHubIntegrationSafe } from '../watchers/github/issue-sync.js';
 import { listGuildWatches } from '../watchers/github/watch-list.js';
@@ -16,6 +16,8 @@ import { cardToEmbed, numbered, truncate } from '../watchers/github/cards.js';
 /** Cards per utterance, so a rattled-off list doesn't flood the chat. */
 const MAX_PER_UTTERANCE = 3;
 const MAX_LABELS_SHOWN = 4;
+/** Cards for one number when the channel could mean several repos. */
+const MAX_REPOS_SHOWN = 2;
 const DESCRIPTION_MAX = 1000;
 const OPEN_COLOR = 0x238636;
 const CLOSED_COLOR = 0x8957e5;
@@ -80,7 +82,7 @@ export function extractIssueRefs(text: string): number[] {
  * The repos a meeting's numbers may refer to: the one repo watched in its text channel, or (only
  * if the channel has none, or several) the channel's issue repo from guild config. A channel
  * with a repo never shows another one's same-numbered issue. A channel with none (a voice
- * channel both games meet in) gets both games' issues in one message, each naming its repo.
+ * channel every project meets in) could mean any repo the server follows.
  */
 function meetingRepos(guildId: string, textChannelId: string): string[] {
   const inChannel = listGuildWatches(guildId, textChannelId).filter((w) => w.isActive);
@@ -93,7 +95,8 @@ function meetingRepos(guildId: string, textChannelId: string): string[] {
   if (here) {
     return [here];
   }
-  return [SB2_REPO, SB_REPO];
+  const followed = listGuildWatches(guildId).filter((w) => w.isActive);
+  return [...new Set(followed.map((w) => w.repo))];
 }
 
 interface CalloutIssue {
@@ -197,14 +200,21 @@ export async function postIssueCallouts(opts: {
       return 0;
     }
     for (const n of fresh) {
-      const embeds: EmbedBuilder[] = [];
-      for (const fullRepo of repos) {
-        const [owner, repo] = fullRepo.split('/');
-        const issue = await github.getIssueInfo(owner, repo, n);
-        if (issue) {
-          embeds.push(calloutEmbed(fullRepo, issue));
-        }
-      }
+      const hits = await Promise.all(
+        repos.map(async (fullRepo) => {
+          const [owner, repo] = fullRepo.split('/');
+          return { fullRepo, issue: await github.getIssueInfo(owner, repo, n) };
+        })
+      );
+      // Same number in several repos: the ones moved most recently are the likely ones.
+      const embeds = hits
+        .flatMap(({ fullRepo, issue }) => {
+          if (!issue) return [];
+          return [{ fullRepo, issue }];
+        })
+        .sort((a, b) => b.issue.updatedAt.localeCompare(a.issue.updatedAt))
+        .slice(0, MAX_REPOS_SHOWN)
+        .map(({ fullRepo, issue }) => calloutEmbed(fullRepo, issue));
       // The meeting ended while we were looking it up: say nothing.
       if (embeds.length === 0 || meetings.get(opts.sessionId) !== state) {
         continue;

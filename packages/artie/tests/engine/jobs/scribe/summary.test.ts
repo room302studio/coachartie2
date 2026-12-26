@@ -7,7 +7,6 @@ import {
   parseWindowFacts,
   concatWindowFacts,
 } from '../../../../src/engine/jobs/scribe/summary.js';
-import { BOTH_GAMES } from '../../../../src/shared/config/guilds.js';
 import type { ScribeUtterance } from '../../../../src/shared/db/scribe-store.js';
 
 function utterance(overrides: Partial<ScribeUtterance> = {}): ScribeUtterance {
@@ -65,11 +64,11 @@ describe('fact summary: window → concat', () => {
 });
 
 describe('buildSummaryPrompt', () => {
-  it('describes both games and offers no default repo', () => {
-    const prompt = buildSummaryPrompt('EJ: hi');
-    expect(prompt).toContain(BOTH_GAMES);
+  it('knows only the repos it is given, and may answer with none', () => {
+    const prompt = buildSummaryPrompt('EJ: hi', '- owner/repo: a thing');
+    expect(prompt).toContain('- owner/repo: a thing');
     expect(prompt).toContain('use null');
-    expect(prompt.toLowerCase()).not.toContain('default repo');
+    expect(prompt).not.toMatch(/subway|SB1|SB2/i);
   });
 });
 

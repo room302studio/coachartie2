@@ -64,7 +64,7 @@ beforeEach(() => {
   sendChannelMessageMock.mockReset().mockResolvedValue({ status: 200, body: {} });
 });
 
-describe('a proposal whose game nobody could tell', () => {
+describe('a proposal whose repo nobody could tell', () => {
   it('is named under the summary for EJ to sort', async () => {
     const { sessionId } = freshSession();
     await submitScribeUtterance({
@@ -80,7 +80,7 @@ describe('a proposal whose game nobody could tell', () => {
       proposals: [{ kind: 'create', repo: null, title: 'Tracks look odd', body: 'b' }],
     });
     await stopScribeSession(sessionId, 'test');
-    expect(sendChunkedChannelMessageMock.mock.calls[0][1]).toContain('Tell me SB1 or SB2:\n- Tracks look odd');
+    expect(sendChunkedChannelMessageMock.mock.calls[0][1]).toContain('Tell me where they go:\n- Tracks look odd');
   });
 });
 

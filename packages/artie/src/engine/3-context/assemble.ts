@@ -54,7 +54,8 @@ import { getJarTippedUsd } from '../budget/jar-earnings.js';
 import { addPeople } from './sources/people.js';
 import { getLastTimeFacts, lastTimeLine, promisesLine } from './sources/last-time.js';
 import { listOpenPromises, withApprovalStatus } from '../../shared/db/promise-store.js';
-import { gamesLine, issueRepoFor, issueRepoLine } from '../../shared/config/guilds.js';
+import { issueRepoFor, issueRepoLine } from '../../shared/config/guilds.js';
+import { followedReposLine } from '../followed-repos.js';
 import { isSmsChannelKey, recentTexts } from '../../shared/sms-history.js';
 import { audienceFor, destinationOfTurn } from '../privacy.js';
 
@@ -561,14 +562,14 @@ Important:
       });
     }
 
-    // Which game is which, as much as this place may know (guilds.ts gamesLine).
-    const games = gamesLine(dest);
-    if (games) {
+    // Which repo is which, in GitHub's words, as much as this place may know.
+    const repos = await followedReposLine(dest);
+    if (repos) {
       sources.push({
-        name: 'games',
+        name: 'followed_repos',
         priority: 87,
-        tokenWeight: estimateTokens(games),
-        content: games,
+        tokenWeight: estimateTokens(repos),
+        content: repos,
         category: 'system',
       });
     }
