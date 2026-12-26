@@ -4,6 +4,7 @@ import { mintTrusted } from '../../shared/trusted-ids.js';
 import { ownDmPlace } from '../privacy.js';
 import { createRedisConnection, createWorker, testRedisConnection } from '../../shared/queue/redis.js';
 import { getSyncDb } from '../../shared/db/client.js';
+import { expireStalePendingActions } from '../../shared/pending-actions.js';
 import { withTimeout } from '../../shared/async.js';
 import { isEasternSunday, isEasternWeekend } from '../../shared/eastern-day.js';
 import * as gateway from '../../gateway/api.js';
@@ -113,6 +114,14 @@ export function resolveJobType(name: string, data: Record<string, unknown> | und
   if (typeof dataType === 'string' && HANDLED_JOB_TYPES.has(dataType)) return dataType;
   if (HANDLED_JOB_TYPES.has(name)) return name;
   return '';
+}
+
+/**
+ * Whether a repeatable from Redis is this task. BullMQ reports no id for repeatables, so
+ * matching on `job.id` found nothing: the task list was empty and a removed task kept running.
+ */
+function isTaskJob(task: ScheduledTask, job: { name: string; pattern?: string | null }): boolean {
+  return job.name === task.name && job.pattern === task.cron;
 }
 
 interface ReminderJobData {
@@ -327,7 +336,7 @@ export class SchedulerService {
       // Remove all repeatable jobs for this task
       const repeatableJobs = await this.schedulerQueue.getRepeatableJobs();
       for (const job of repeatableJobs) {
-        if (job.id === taskId) {
+        if (isTaskJob(task, job)) {
           await this.schedulerQueue.removeRepeatableByKey(job.key);
         }
       }
@@ -353,7 +362,7 @@ export class SchedulerService {
       const jobs: ScheduledJob[] = [];
 
       for (const job of repeatableJobs) {
-        const task = this.tasks.get(job.id || '');
+        const task = [...this.tasks.values()].find((candidate) => isTaskJob(candidate, job));
         if (task) {
           jobs.push({
             id: task.id,
@@ -498,12 +507,9 @@ export class SchedulerService {
    * Execute health check job
    */
   private async executeHealthCheck(_data: Record<string, unknown>): Promise<void> {
-    // Health check
-
-    // - Check Redis connectivity
-    // - Check queue status
-    // - Check service availability
-    // - Report to monitoring systems
+    // Old approvals used to lapse only when someone opened the queue, so they sat as "pending"
+    // and the person who asked wasn't told until then.
+    expireStalePendingActions();
 
     logger.info('✅ Health check completed');
   }

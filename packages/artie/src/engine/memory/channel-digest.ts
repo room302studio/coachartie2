@@ -132,7 +132,7 @@ export async function refreshChannelDigest(req: DigestRequest): Promise<DigestRe
     'channel-digest',
     undefined,
     digestModel(),
-    { guildId: req.guildId, maxTokens: 400, stepType: 'channel_digest', jsonOutput: DIGEST_OUTPUT }
+    { guildId: req.guildId, maxTokens: 400, stepType: 'channel_digest', jsonOutput: DIGEST_OUTPUT, reasoning: { enabled: false } }
   );
 
   const result = parseDigestResponse(raw);
