@@ -20,6 +20,12 @@ Words: a **capability** is something Artie can do; a **tool** is only the wire f
 
 ## Rules that bite
 
+- Give the model what it needs to succeed; don't decide for it. Never add a regex or word list
+  that guesses what a person means or patches one bad reply. Fix what the model was missing: the
+  context it didn't get, a tool, or that tool's description. Regexes are for formats (ids, URLs,
+  signatures, markup). Hard limits (money, privacy, moderation) are gates on the action, never on
+  the wording.
+
 - Engine and gateway meet only in `engine/api.ts` and `gateway/api.ts`
   (`tests/architecture.test.ts` fails otherwise). No `index.ts` barrels.
 - A new capability: a file in `engine/capabilities/<category>/`, registered in

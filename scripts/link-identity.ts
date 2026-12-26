@@ -3,7 +3,8 @@
  * them are the same Artie user. Running it again with one more field fills it in.
  *
  *   cd packages/artie && npx tsx ../../scripts/link-identity.ts \
- *     --name "Name" [--phone "+15551234567"] [--discord-id 123] [--discord-handle someone]
+ *     --name "Name" [--phone "+15551234567"] [--discord-id 123] [--discord-handle someone] \
+ *     [--about "who they are, in one line"]
  *
  * Give the Discord ID as soon as it's known: memory is keyed on user id, so linking it after
  * they've talked as `person-<id>` leaves that history under the old id. Uses DATABASE_PATH
@@ -29,6 +30,7 @@ const person = linkPerson({
   phone: arg('phone'),
   discordUserId: arg('discord-id'),
   discordHandle: arg('discord-handle'),
+  about: arg('about'),
 });
 
 const phone = person.phone ?? 'none';

@@ -12,6 +12,7 @@ import { shouldSkipPassiveGeneration } from './passive-observation.js';
 import type { Worker } from 'bullmq';
 import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
 import { originColumns, originFor } from '../privacy.js';
+import { storeText } from '../../shared/sms-history.js';
 
 /** Past this the gateway has already given up on the reply (about 5 min), so don't generate. */
 const STALE_JOB_MS = 10 * 60_000;
@@ -178,6 +179,10 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
           logger.warn('Failed to store message in database:', dbError);
           // Continue processing even if storage fails
         }
+      }
+
+      if (message.source === 'sms') {
+        storeText(message.userId, 'them', message.message);
       }
 
       // Passive Discord observation: stored above for history, never generated on (#88).

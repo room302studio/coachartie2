@@ -90,7 +90,7 @@ async function until(check: () => boolean): Promise<void> {
   }
 }
 
-const person = { id: 'u1', name: 'EJ', discordUserId: 'u1', discordHandle: null, phone: '+15550001111' };
+const person = { id: 'u1', name: 'EJ', discordUserId: 'u1', discordHandle: null, phone: '+15550001111', about: null };
 
 describe('callDestination', () => {
   // A call Artie dialed is a private one-on-one: EJ's memories come along, other people get their own DM's.

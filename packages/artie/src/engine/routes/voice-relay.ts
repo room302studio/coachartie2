@@ -7,6 +7,7 @@ import { canonicalUserId, type Person } from '../../shared/identity.js';
 import { openRouterService } from '../4-generate/openrouter.js';
 import { promptStore } from '../3-context/prompt-store.js';
 import { stripUserMessagePlaceholder } from '../3-context/prompt-cache.js';
+import { peopleLine } from '../3-context/sources/people.js';
 import { MemoryRecaller } from '../memory/recall.js';
 import { SEES_EVERYTHING, type Destination } from '../privacy.js';
 import { isOwner } from '../../shared/config/owner.js';
@@ -191,6 +192,8 @@ async function systemPrompt(person: Person, userId: string): Promise<string> {
   parts.push(
     `You called ${person.name}; they just picked up. It is ${nowInNewYork()} in New York. If you haven't said hello yet, open with a quick hello that says it's you, Artie, then why you're calling or a question. Never greet twice.`
   );
+  const people = peopleLine(userId);
+  if (people) parts.push(people);
   if (memory) parts.push(`What you remember about them:\n${memory}`);
   return parts.join('\n\n');
 }

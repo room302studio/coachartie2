@@ -13,6 +13,7 @@ import type { ContextSource } from './types.js';
 import { DEBUG } from './types.js';
 import * as gateway from '../../../gateway/api.js';
 import { isSnowflake } from '../../../shared/discord-ids.js';
+import { isSmsChannelKey } from '../../../shared/sms-history.js';
 import { destinationOfTurn, publicSideMark, visibleWhere } from '../../privacy.js';
 
 /**
@@ -254,7 +255,8 @@ export async function addRecentChannelMessages(
   try {
     // Only process if we have Discord context with channelId
     const channelId = message.context?.channelId || message.respondTo?.channelId;
-    if (!channelId) {
+    // A text's history is the conversation history; this block would repeat it.
+    if (!channelId || isSmsChannelKey(channelId)) {
       return;
     }
 

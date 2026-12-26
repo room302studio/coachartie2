@@ -28,7 +28,7 @@ import {
 import { pingApprovalNeeded, postApprovalCardHere, APPROVAL_CARD_NOTE } from './approval-ping.js';
 import { CallerError } from '../../shared/errors.js';
 import { trackRegistryCall, setLedgerNameCheck, type RegistryCallRecord } from './ledger.js';
-import { destinationFor, unplacedStoreRefusal } from '../privacy.js';
+import { destinationFor, seesUnplacedStores, unplacedStoreRefusal, type Destination } from '../privacy.js';
 
 /**
  * Capabilities over stores that don't record where a row was learned (goals, tasks and todos,
@@ -64,6 +64,20 @@ const PRIVATE_SIDE_STORES: Record<string, '*' | string[]> = {
   // Messages people left for EJ, from any channel or DM, with no origin.
   relay: ['list'],
 };
+
+/**
+ * What Artie costs and what's left goes to EJ in a DM, a text or a staff channel. The guild
+ * lists above only bind where channel privacy is enforced, and the balance was read out to
+ * testers in a server that doesn't (2026-12-18).
+ */
+const SPEND_REFUSAL = "Spending isn't for this channel. Say you'll answer that one in a DM, with no numbers.";
+
+function spendRefusal(name: string, action: string, dest: Destination): string | null {
+  const aboutSpend = name === 'credit_status' || (name === 'self-stats' && action === 'costs');
+  if (!aboutSpend || dest.kind !== 'guild') return null;
+  if (dest.mode === 'enforce' && seesUnplacedStores(dest)) return null;
+  return SPEND_REFUSAL;
+}
 
 function keptOnPrivateSide(name: string, action: string): boolean {
   if (!Object.hasOwn(PRIVATE_SIDE_STORES, name)) {
@@ -598,6 +612,10 @@ export class CapabilityRegistry {
     // The same stores are walled between private groups: with nothing to say which group a
     // row came from, they belong to the guild's unplaced group (staff, in Room 302) and are
     // refused in any other private group's channels too.
+    if (context) {
+      const refusal = spendRefusal(name, action, destinationFor(context));
+      if (refusal) return refusal;
+    }
     if (context && keptOnPrivateSide(name, action)) {
       const refusal = unplacedStoreRefusal(destinationFor(context));
       if (refusal) {

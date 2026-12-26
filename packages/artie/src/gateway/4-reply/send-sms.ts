@@ -4,7 +4,8 @@ import { QUEUES } from '../../shared/queue/names.js';
 import type { OutgoingMessage } from '../../shared/queue/types.js';
 import { logger } from '../../shared/logger.js';
 import { stripCapabilityXML } from '../../shared/clean-llm-output.js';
-import { findByPhone } from '../../shared/identity.js';
+import { canonicalUserId, findByPhone } from '../../shared/identity.js';
+import { storeText } from '../../shared/sms-history.js';
 import { chunkMessage } from './chunks.js';
 import { isSilent, stripSilentMarkers } from './control-tokens.js';
 
@@ -115,6 +116,8 @@ export async function startSmsConsumer(): Promise<Worker<OutgoingMessage> | null
         await twilioSend(to, part, card ?? undefined);
         card = null;
       }
+      // Stored here, not where replies are written, so texts Artie starts are remembered too.
+      storeText(canonicalUserId(person), 'artie', parts.join('\n'));
       logger.info(`📱 SMS sent to ${person.name} (${parts.length} of ${chunks.length} parts)`);
     } catch (error) {
       if (reply.inReplyTo) await createRedisConnection().del(`sms-sent:${reply.inReplyTo}`);

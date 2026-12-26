@@ -20,6 +20,8 @@ export interface Person {
   discordUserId: string | null;
   discordHandle: string | null;
   phone: string | null;
+  /** One line on who they are and what they and Artie are doing. Private (engine people.ts). */
+  about: string | null;
 }
 
 interface IdentityRow {
@@ -28,10 +30,15 @@ interface IdentityRow {
   phone_number: string | null;
   display_name: string;
   handle: string | null;
+  about: string | null;
 }
 
 const SELECT = `SELECT id, discord_id, phone_number, display_name,
-  json_extract(metadata, '$.discordHandle') AS handle FROM user_identities`;
+  json_extract(metadata, '$.discordHandle') AS handle,
+  json_extract(metadata, '$.about') AS about FROM user_identities`;
+
+/** Prefix of the user id of someone with no Discord ID yet. */
+const STAND_IN = 'person-';
 
 let ready = false;
 
@@ -61,6 +68,7 @@ function toPerson(row: IdentityRow | undefined): Person | null {
     discordUserId: row.discord_id,
     discordHandle: row.handle,
     phone: row.phone_number,
+    about: row.about,
   };
 }
 
@@ -108,7 +116,24 @@ export function findByDiscordHandle(handle: string): Person | null {
 /** The user id Artie knows this person by: their Discord ID, else a stable stand-in. */
 export function canonicalUserId(person: Person): string {
   if (person.discordUserId) return person.discordUserId;
-  return `person-${person.id}`;
+  return `${STAND_IN}${person.id}`;
+}
+
+/** The person behind a user id from canonicalUserId. */
+export function findByUserId(userId: string): Person | null {
+  if (!userId.startsWith(STAND_IN)) return findByDiscordId(userId);
+  ensureTable();
+  return toPerson(
+    getSyncDb().get<IdentityRow>(`${SELECT} WHERE id = ?`, [userId.slice(STAND_IN.length)])
+  );
+}
+
+/** Everyone linked by hand, by name. */
+export function linkedPeople(): Person[] {
+  ensureTable();
+  return getSyncDb()
+    .all<IdentityRow>(`${SELECT} ORDER BY display_name`)
+    .map((row) => toPerson(row) as Person);
 }
 
 /**
@@ -121,6 +146,7 @@ export function linkPerson(input: {
   discordUserId?: string;
   discordHandle?: string;
   phone?: string;
+  about?: string;
 }): Person {
   ensureTable();
   const db = getSyncDb();
@@ -148,7 +174,7 @@ export function linkPerson(input: {
     db.run(
       `INSERT INTO user_identities (id, discord_id, phone_number, display_name, metadata)
        VALUES (?, ?, ?, ?, ?)`,
-      [id, input.discordUserId ?? null, phone, input.name, JSON.stringify({ discordHandle: handle })]
+      [id, input.discordUserId ?? null, phone, input.name, JSON.stringify({ discordHandle: handle, about: input.about ?? null })]
     );
     return toPerson(db.get<IdentityRow>(`${SELECT} WHERE id = ?`, [id])) as Person;
   }
@@ -156,9 +182,10 @@ export function linkPerson(input: {
   db.run(
     `UPDATE user_identities SET display_name = ?, discord_id = COALESCE(?, discord_id),
        phone_number = COALESCE(?, phone_number),
-       metadata = json_set(metadata, '$.discordHandle', COALESCE(?, json_extract(metadata, '$.discordHandle'))),
+       metadata = json_set(metadata, '$.discordHandle', COALESCE(?, json_extract(metadata, '$.discordHandle')),
+                                    '$.about', COALESCE(?, json_extract(metadata, '$.about'))),
        updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-    [input.name, input.discordUserId ?? null, phone, handle, existing.id]
+    [input.name, input.discordUserId ?? null, phone, handle, input.about ?? null, existing.id]
   );
   return toPerson(db.get<IdentityRow>(`${SELECT} WHERE id = ?`, [existing.id])) as Person;
 }
