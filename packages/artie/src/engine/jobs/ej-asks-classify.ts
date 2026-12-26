@@ -96,7 +96,7 @@ export async function classifyPendingEjAsks(): Promise<number> {
         'ej-asks',
         undefined,
         classifyModel(),
-        { guildId: r.guild_id, maxTokens: 300, stepType: 'ej_asks', jsonOutput: CLASSIFY_OUTPUT }
+        { guildId: r.guild_id, maxTokens: 300, stepType: 'ej_asks', jsonOutput: CLASSIFY_OUTPUT, reasoning: { max_tokens: 500, exclude: true } }
       );
     } catch (error) {
       // This row goes to the back of the queue; two failures in a row look like an outage, so

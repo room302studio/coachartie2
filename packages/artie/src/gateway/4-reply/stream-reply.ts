@@ -614,6 +614,7 @@ export async function processUserIntent(
             }
           }
 
+          telemetry.incrementJobsCompleted(intent.userId, jobInfo.messageId, duration);
           telemetry.logEvent(
             'intent_completed',
             {
@@ -630,6 +631,7 @@ export async function processUserIntent(
           );
         } catch (error) {
           logger.error(`Failed to send completion response [${shortId}]:`, error);
+          telemetry.incrementJobsFailed(intent.userId, jobInfo.messageId, getErrorMessage(error), duration);
         }
       },
 
@@ -649,6 +651,7 @@ export async function processUserIntent(
           error,
           duration: `${duration}ms`,
         });
+        telemetry.incrementJobsFailed(intent.userId, jobInfo.messageId, getErrorMessage(error), duration);
 
         // MINIMAL: Just clean up any working emojis on error
         if (enableReactions && intent.removeReaction && lastEmoji) {

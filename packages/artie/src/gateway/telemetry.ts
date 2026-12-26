@@ -5,7 +5,6 @@ import { pathResolver } from './path-resolver.js';
 interface DiscordMetrics {
   // Message metrics
   messagesReceived: number;
-  messagesProcessed: number;
   messagesFailed: number;
   responsesDelivered: number;
 
@@ -45,7 +44,9 @@ interface TelemetryEvent {
   success?: boolean;
 }
 
-class DiscordTelemetry {
+const MIN_REPLIES_TO_JUDGE = 5;
+
+export class DiscordTelemetry {
   private metrics: DiscordMetrics;
   private events: TelemetryEvent[] = [];
   private maxEvents = 1000; // Keep last 1000 events in memory
@@ -62,7 +63,6 @@ class DiscordTelemetry {
     // Initialize metrics
     this.metrics = {
       messagesReceived: 0,
-      messagesProcessed: 0,
       messagesFailed: 0,
       responsesDelivered: 0,
       jobsSubmitted: 0,
@@ -125,14 +125,6 @@ class DiscordTelemetry {
     this.metrics.messagesReceived++;
     this.metrics.uniqueUsers.add(userId);
     this.logEvent('message_received', { userId }, undefined, userId);
-  }
-
-  incrementMessagesProcessed(userId: string, duration?: number): void {
-    this.metrics.messagesProcessed++;
-    if (duration) {
-      this.recordResponseTime(duration);
-    }
-    this.logEvent('message_processed', { duration }, undefined, userId, duration, true);
   }
 
   incrementMessagesFailed(userId: string, error: string, duration?: number): void {
@@ -261,7 +253,17 @@ class DiscordTelemetry {
 
     // Check for issues
     const errorRate = metrics.messagesFailed / Math.max(metrics.messagesReceived, 1);
-    const jobFailureRate = metrics.jobsFailed / Math.max(metrics.jobsSubmitted, 1);
+    const repliesFinished = metrics.jobsCompleted + metrics.jobsFailed;
+    // One bad reply right after a restart isn't an outage, so wait for a few before judging.
+    let jobFailureRate = 0;
+    if (repliesFinished >= MIN_REPLIES_TO_JUDGE) {
+      jobFailureRate = metrics.jobsFailed / repliesFinished;
+    }
+    // Of the replies he tried, not of every message he saw: most of those aren't for him.
+    let successRate = 'no replies yet';
+    if (repliesFinished > 0) {
+      successRate = `${((metrics.jobsCompleted / repliesFinished) * 100).toFixed(1)}%`;
+    }
 
     if (errorRate > 0.1) {
       issues.push(`High message error rate: ${(errorRate * 100).toFixed(1)}%`);
@@ -291,9 +293,7 @@ class DiscordTelemetry {
       status,
       metrics: {
         messagesReceived: metrics.messagesReceived,
-        successRate:
-          ((metrics.messagesProcessed / Math.max(metrics.messagesReceived, 1)) * 100).toFixed(1) +
-          '%',
+        successRate,
         averageResponseTime: `${(metrics.averageResponseTime / 1000).toFixed(1)}s`,
         uniqueUsers: metrics.uniqueUserCount,
         uptime: `${Math.floor(metrics.uptime / 1000 / 60)}min`,
