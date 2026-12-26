@@ -15,7 +15,10 @@ import { stripXmlToolTeaching } from '../3-context/xml-teaching.js';
 import { MemoryRecaller } from '../memory/recall.js';
 import { SEES_EVERYTHING, type Destination } from '../privacy.js';
 import { isOwner } from '../../shared/config/owner.js';
+import type { CallJob } from '../../shared/call-job.js';
+import { runToolLoop, type ToolCall } from '../5-tool-loop/native-loop.js';
 import { signatureOk } from './sms-inbound.js';
+import { CallTools } from './voice-tools.js';
 
 /**
  * Live phone calls over Twilio ConversationRelay. Twilio does the ears and the mouth
@@ -26,19 +29,19 @@ import { signatureOk } from './sms-inbound.js';
  * Locks: Twilio's signature on the upgrade, and a one-time key in the socket URL that
  * /voice/answer minted for that call (an outbound call Artie placed to a linked person). The
  * key makes every signature unique and is spent on setup, so a captured header can't reopen
- * a call. No tools run during a call. When it ends, the transcript becomes one ordinary text
- * turn (followUp), so the call is in the same history as their texts and he can keep his word.
- * Speech-to-text mishears and nobody typed anything, so that turn is tainted (run-turn.ts):
- * his own notes and reminders work, anything that reaches further is refused or needs a card.
+ * a call. A few tools run during the call (voice-tools.ts). When it ends, the transcript becomes
+ * one ordinary text turn (followUp), so the call is in the same history as their texts and he can
+ * keep his word. Speech-to-text mishears and nobody typed anything, so both are tainted: his own
+ * notes and reminders work, anything that reaches further is refused or needs a card.
  *
  * Env: VOICE_MODEL and VOICE_REASONING (default Opus 5, thinking off), VOICE_RELAY_VOICE
  * (Twilio's ElevenLabs voice string).
  */
 
 const PATH = '/voice/relay';
-// Measured 2026-12-21 through OpenRouter, thinking off: a steady 0.7 s to the first word and
-// the best lines. Sonnet 5.5 can't turn thinking off and stalled 2.5-3 s on some turns; Haiku
-// 5.5 is 0.45 s but blander.
+// Measured 2026-12-26 on the same five-turn call with tools: Opus 5, thinking off, starts talking
+// in 0.65-0.9 s on every turn. Opus 5.6 can't turn thinking off (400) and took 1.5-3.7 s at low
+// effort; Sonnet 5.6 can't either. Haiku 5.5 is quicker still but blander.
 const DEFAULT_MODEL = 'anthropic/claude-opus-5';
 // Artie's own ElevenLabs voice (capabilities/speech.ts), on the v4 model Twilio calls fastest.
 const DEFAULT_VOICE = 'khYwAWwYSjlxlcrwGQ16-v4';
@@ -47,7 +50,8 @@ const HISTORY_TURNS = 200;
 const TEXTS_BEFORE_CALL = 12;
 const TRANSCRIPT_CHARS = 8_000;
 const SETUP_WAIT_MS = 10_000;
-const IDLE_END_MS = 2 * 60_000;
+// Long enough to go and do a step he just gave them (install an app, find a setting).
+const IDLE_END_MS = 5 * 60_000;
 const MAX_CALL_MS = 20 * 60_000;
 const EXPECT_TTL_MS = 5 * 60_000;
 const RETRY_HANGUP_MS = 2_000;
@@ -61,11 +65,15 @@ const MEMORY_TOKENS = 600;
 // The model ends its reply with this when the call is over. One character, so stripping it
 // per token keeps it off the line without holding any words back.
 const HANG_UP_MARK = '§';
+// Rounds of tools for one thing they said, before he has to answer with what he has.
+const TOOL_ROUNDS = 3;
+const RECORD_CHARS = 500;
 
 const RULES = `You are on a live phone call. Everything you write is spoken aloud the moment you write it.
 - Talk like a person on the phone: one or two short sentences, under about 30 words, then let them talk. Go longer only if they ask for a story or detail.
 - Never use lists, markdown, emoji, links, stage directions or anything that can't be said out loud. Say numbers and times the way people say them.
-- Your tools wait until you hang up; then you get this whole call back and can do what was asked, and text them. So while you're talking, never say you did something or looked it up. If they ask for something, say you'll do it right after the call, and mean it.
+- You can use your tools while you talk. Say a few words first so the line isn't dead ("one sec, sending it"), then use the tool, then say how it went. Never say something is done until the tool says so.
+- For anything these tools can't do, say you'll do it right after the call, and mean it: when you hang up you get this whole call back, with the rest of your tools.
 - The words you hear came from speech-to-text and can be wrong; if something sounds garbled, ask.
 - If they're ending the call now, say a short warm goodbye and end your reply with ${HANG_UP_MARK}, which hangs up and is never spoken. Only then: not when they just mention goodbyes or aren't done yet.`;
 
@@ -73,25 +81,28 @@ interface ExpectedCall {
   person: Person;
   key: string;
   at: number;
+  job: CallJob;
 }
 
 /** Calls /voice/answer accepted and not yet connected, by CallSid. */
 const expected = new Map<string, ExpectedCall>();
 
 /** Accept a call: returns the one-time key its socket URL must carry. */
-export function expectCall(callSid: string, person: Person): string {
+export function expectCall(callSid: string, person: Person, job: CallJob = {}): string {
   const now = Date.now();
   for (const [sid, call] of expected) {
     if (now - call.at > EXPECT_TTL_MS) expected.delete(sid);
   }
   const key = randomBytes(16).toString('hex');
-  expected.set(callSid, { person, key, at: now });
+  expected.set(callSid, { person, key, at: now, job });
   return key;
 }
 
 /** What Artie says if they pick up and say nothing. */
-export function relayGreeting(person: Person): string {
-  return `Hey ${person.name}! It's Artie.`;
+export function relayGreeting(person: Person, recorded = false): string {
+  const hello = `Hey ${person.name}! It's Artie.`;
+  if (recorded) return `${hello} Heads up, this call is being recorded.`;
+  return hello;
 }
 
 export function relayModel(): string {
@@ -100,8 +111,8 @@ export function relayModel(): string {
 
 /**
  * OpenRouter's reasoning setting for the call model, as JSON. Thinking off by default: it
- * happens before the first word, and on a phone that is dead air. Sonnet 5.5 can't turn it off
- * (400), so pair that model with {"effort":"low"}.
+ * happens before the first word, and on a phone that is dead air. Opus 5.6 and Sonnet 5.6 can't
+ * turn it off (400), so pair those with {"effort":"low"}.
  */
 export function relayReasoning(): Record<string, unknown> {
   const raw = process.env.VOICE_REASONING;
@@ -184,7 +195,7 @@ async function remember(query: string, userId: string): Promise<string> {
   return Promise.race([recall, late]);
 }
 
-async function systemPrompt(person: Person, userId: string): Promise<string> {
+async function systemPrompt(person: Person, userId: string, job: CallJob): Promise<string> {
   const [persona, memory] = await Promise.all([
     promptStore.getPrompt('PROMPT_SYSTEM').catch(() => null),
     remember(`${person.name}: what's going on with them lately`, userId),
@@ -195,6 +206,10 @@ async function systemPrompt(person: Person, userId: string): Promise<string> {
   parts.push(
     `You called ${person.name}; they just picked up. It is ${nowInNewYork()} in New York. If you haven't said hello yet, open with a quick hello that says it's you, Artie, then why you're calling or a question. Never greet twice.`
   );
+  if (job.recorded) {
+    parts.push('This call is being recorded. Say so in your first sentence. If they mind, say sorry and end the call.');
+  }
+  if (job.brief) parts.push(`Why you're calling:\n${job.brief}`);
   const people = peopleLine(userId);
   if (people) parts.push(people);
   if (memory) parts.push(`What you remember about them:\n${memory}`);
@@ -203,11 +218,13 @@ async function systemPrompt(person: Person, userId: string): Promise<string> {
   return parts.join('\n\n');
 }
 
-type Turn = { role: 'user' | 'assistant'; content: string };
+/** `did` marks something he did with a tool during the call: a record for him, nobody said it. */
+type Turn = { role: 'user' | 'assistant'; content: string; did?: true };
 
 function script(turns: Turn[]): string {
   return turns
     .map((turn) => {
+      if (turn.did) return turn.content;
       let who = 'Them';
       if (turn.role === 'assistant') who = 'You';
       return `${who}: ${turn.content}`;
@@ -225,7 +242,7 @@ function latestTexts(userId: string): string {
   }
 }
 
-const AFTER_CALL = `[You just hung up with them. Now you have your tools. Do what they asked for and what you said you'd do on this call, and only this one: earlier calls in your texts were dealt with when they ended. If you're not sure you heard it right, text to check first. Save what's worth remembering. Then text them only if there's something to tell them, otherwise reply [SILENT].]`;
+const AFTER_CALL = `[You just hung up with them. Now you have your tools. Do what they asked for and what you said you'd do on this call, except what a [You used ...] line shows you already did: never do that twice. Only this call: earlier ones in your texts were dealt with when they ended. If you're not sure you heard it right, text to check first. Save what's worth remembering. Then text them only if there's something to tell them, otherwise reply [SILENT].]`;
 
 /** The call goes into their text history as one entry, then he gets a turn to keep his word. */
 async function followUp(person: Person, userId: string, turns: Turn[]): Promise<void> {
@@ -261,6 +278,8 @@ class Call {
   private callSid = '';
   private person: Person | null = null;
   private userId = '';
+  private job: CallJob = {};
+  private tools: CallTools | null = null;
 
   constructor(
     private ws: WebSocket,
@@ -285,8 +304,10 @@ class Call {
     this.callSid = callSid;
     this.person = call.person;
     this.userId = canonicalUserId(call.person);
+    this.job = call.job;
+    this.tools = new CallTools(callSid, call.person, this.userId, call.job);
     // Loads while the greeting plays, so the first answer doesn't wait on it.
-    this.system = systemPrompt(call.person, this.userId).catch((error) => {
+    this.system = systemPrompt(call.person, this.userId, call.job).catch((error) => {
       logger.error('Voice relay: prompt load failed, using the bare rules:', error);
       return RULES;
     });
@@ -300,7 +321,7 @@ class Call {
   private sayHello(): void {
     this.hello = null;
     if (!this.person || this.turns.length > 0 || this.speaking) return;
-    const greeting = relayGreeting(this.person);
+    const greeting = relayGreeting(this.person, this.job.recorded);
     send(this.ws, { type: 'text', token: greeting, last: true });
     // As a user turn too: the history has to start with one, and the model sees it greeted.
     this.turns.push({ role: 'user', content: '(picked up the phone and said nothing yet)' });
@@ -336,7 +357,7 @@ class Call {
       const [system, memory] = await Promise.all([this.system, remember(text, this.userId)]);
       recallMs = Date.now() - started;
       if (controller.signal.aborted) return;
-      const history = this.turns.slice(-HISTORY_TURNS);
+      const history = this.turns.slice(-HISTORY_TURNS).map(({ role, content }) => ({ role, content }));
       // The memories ride on this turn only, so the stored history (and the cached prefix) stay clean.
       let latest = history[history.length - 1];
       if (memory) {
@@ -347,27 +368,50 @@ class Call {
         ...history.slice(0, -1),
         latest,
       ];
-      spoken = await openRouterService.generateFromMessageChainStreaming(
-        messages,
-        this.userId,
-        undefined,
-        undefined,
-        relayModel(),
-        {
-          maxTokens: 400,
-          reasoning: relayReasoning(),
-          stepType: 'voice_call',
-          stop: controller.signal,
-          onToken: (delta) => {
-            if (controller.signal.aborted) return;
-            const token = speakable(delta);
-            if (!token) return;
-            if (!firstTokenMs) firstTokenMs = Date.now() - started;
-            this.partial += token;
-            send(this.ws, { type: 'text', token, last: false });
-          },
-        }
-      );
+      const onToken = (delta: string) => {
+        if (controller.signal.aborted) return;
+        spoken += delta;
+        const token = speakable(delta);
+        if (!token) return;
+        if (!firstTokenMs) firstTokenMs = Date.now() - started;
+        this.partial += token;
+        send(this.ws, { type: 'text', token, last: false });
+      };
+      const tools = this.tools?.list ?? [];
+      await runToolLoop(messages, tools, {
+        maxIterations: TOOL_ROUNDS,
+        generate: async (chain, offered) => {
+          controller.signal.throwIfAborted();
+          if (spoken && !/\s$/.test(spoken)) onToken(' '); // the last round's words end here
+          let toolCalls: ToolCall[] = [];
+          let toolChoice: 'auto' | 'none' = 'auto';
+          if (offered.length === 0) toolChoice = 'none';
+          const content = await openRouterService.generateFromMessageChainStreaming(
+            chain,
+            this.userId,
+            undefined,
+            undefined,
+            relayModel(),
+            {
+              maxTokens: 700, // his words plus one Discord message
+              reasoning: relayReasoning(),
+              stepType: 'voice_call',
+              stop: controller.signal,
+              onToken,
+              tools,
+              toolChoice,
+              onToolCalls: (calls) => {
+                toolCalls = calls;
+              },
+            }
+          );
+          return { content, toolCalls };
+        },
+        executeTool: (invocation) => {
+          controller.signal.throwIfAborted();
+          return this.useTool(invocation);
+        },
+      });
     } catch (error) {
       if (controller.signal.aborted) return;
       logger.error('Voice relay: reply failed:', error);
@@ -381,7 +425,7 @@ class Call {
     this.speaking = null;
     this.partial = '';
     send(this.ws, { type: 'text', token: '', last: true });
-    this.turns.push({ role: 'assistant', content: spoken.trim() });
+    if (spoken.trim()) this.turns.push({ role: 'assistant', content: spoken.trim() });
     logger.warn(
       `Voice relay: ${this.person.name} heard the first word in ${firstTokenMs} ms (memory ${recallMs} ms, ${spoken.length} chars, ${Date.now() - started} ms total)`
     );
@@ -390,6 +434,23 @@ class Call {
       const speakMs = 800 + spoken.length * 70;
       this.goodbye = setTimeout(() => this.hangUp('goodbye'), speakMs);
     }
+  }
+
+  /**
+   * Run a tool and keep a record of it in the call. The record goes in before the tool runs, so
+   * if they talk over him meanwhile, his next reply (and the turn after the call) knows about it.
+   */
+  private async useTool(invocation: Parameters<CallTools['run']>[0]): Promise<string> {
+    if (!this.tools) return 'Error: no tools on this call';
+    const { name, action, content, params } = invocation;
+    const what = `${name} ${JSON.stringify({ action, content, ...params }).slice(0, RECORD_CHARS)}`;
+    const record: Turn = { role: 'user', did: true, content: `[You used ${what}: still running]` };
+    this.turns.push(record);
+    const started = Date.now();
+    const result = await this.tools.run(invocation);
+    record.content = `[You used ${what}: ${result.slice(0, RECORD_CHARS)}]`;
+    logger.warn(`Voice relay: ${name} took ${Date.now() - started} ms`);
+    return result;
   }
 
   /**
@@ -407,7 +468,7 @@ class Call {
     const words = heard.trim();
     if (!words) return;
     const kept = `${words}...`;
-    const last = this.turns[this.turns.length - 1];
+    const last = this.turns.filter((turn) => !turn.did).at(-1);
     if (wasWriting) {
       this.turns.push({ role: 'assistant', content: kept });
     } else if (last && last.role === 'assistant') {
@@ -448,7 +509,7 @@ class Call {
 
   private touch(): void {
     if (this.idle) clearTimeout(this.idle);
-    this.idle = setTimeout(() => this.hangUp('two quiet minutes'), IDLE_END_MS);
+    this.idle = setTimeout(() => this.hangUp('five quiet minutes'), IDLE_END_MS);
   }
 
   private hangUp(why: string): void {

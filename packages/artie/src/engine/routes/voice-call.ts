@@ -1,6 +1,7 @@
 import express, { Router, type Request, type Response } from 'express';
 import { logger } from '../../shared/logger.js';
 import { findByPhone, linkedPeople } from '../../shared/identity.js';
+import { readCallJob } from '../../shared/call-job.js';
 import { signatureOk } from './sms-inbound.js';
 import { expectCall, relaySocketUrl, relayVoice } from './voice-relay.js';
 
@@ -75,14 +76,15 @@ function relay(socketUrl: string): string {
 }
 
 voiceRouter.post('/answer', form, (req, res) => {
-  const params = verified(req, res, '/voice/answer');
+  // Twilio signs the whole URL, query included, so the job id is ours once this passes.
+  const params = verified(req, res, req.originalUrl);
   if (!params) return;
   const person = calledPerson(params);
   if (!person || !params.CallSid) {
     reply(res, '<Hangup/>');
     return;
   }
-  const socketUrl = relaySocketUrl(expectCall(params.CallSid, person));
+  const socketUrl = relaySocketUrl(expectCall(params.CallSid, person, readCallJob(req.query.job)));
   if (!socketUrl) {
     reply(res, '<Hangup/>');
     return;
