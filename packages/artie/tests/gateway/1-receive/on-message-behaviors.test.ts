@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
+import { rmSync, writeFileSync } from 'fs';
 
 // on-message reads the kill-switch path once, at import: fix it before anything loads.
 const KILL = vi.hoisted(() => `${process.env.TMPDIR ?? '/tmp'}/bhv-onmsg-kill-${process.pid}`);
@@ -28,13 +26,10 @@ import { FORUM, G1, G2, makeClient, makeMessage, makeThread, resetBehaviorTables
 
 type Listener = (m: unknown) => Promise<void>;
 let listener: Listener;
-let tmp: string;
 
 beforeEach(() => {
   resetBehaviorTables();
-  tmp = mkdtempSync(join(tmpdir(), 'bhv-onmsg-'));
   rmSync(KILL, { force: true });
-  process.env.STRIKE_PATH = join(tmp, 'STRIKE');
   vi.mocked(handleBehaviorMessage).mockClear();
   vi.mocked(observeBehaviorMessage).mockClear();
   vi.mocked(handleQuizAnswer).mockClear();
@@ -47,8 +42,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   rmSync(KILL, { force: true });
-  delete process.env.STRIKE_PATH;
-  rmSync(tmp, { recursive: true, force: true });
 });
 
 function msg(guildId: string, opts: { content?: string; authorId?: string; name?: string; id?: string } = {}) {
@@ -116,19 +109,5 @@ describe('behavior-candidate / forum-behaviors steps', () => {
     (m.author as unknown as { bot: boolean }).bot = true;
     await listener(m);
     expect(handleBehaviorMessage).not.toHaveBeenCalled();
-  });
-
-  it('strike: a forum "love this game" message does not lift it, and is not handed off', async () => {
-    turnOn(G1, 'thread.version_dupe_check');
-    writeFileSync(process.env.STRIKE_PATH!, 'x');
-    await listener(msg(G1, { content: 'i love subway builder, great game' }));
-    expect(existsSync(process.env.STRIKE_PATH!)).toBe(true);
-    expect(handleBehaviorMessage).not.toHaveBeenCalled();
-  });
-
-  it('strike: a coach-artie place still lifts it', async () => {
-    writeFileSync(process.env.STRIKE_PATH!, 'x');
-    await listener(msg(G1, { content: 'i love subway builder, great game', name: 'robot-room' }));
-    expect(existsSync(process.env.STRIKE_PATH!)).toBe(false);
   });
 });

@@ -4,7 +4,6 @@ import { join } from 'path';
 import {
   REPO_ROOT,
   getKillSwitch,
-  getStrikeMode,
   getSteamReviewNotes,
   getCasinoLedger,
   getDatabasePath,
@@ -33,7 +32,6 @@ describe('single files', () => {
   const snapshot: Record<string, string | undefined> = {};
   const ENV_KEYS = [
     'KILL_SWITCH_PATH',
-    'STRIKE_PATH',
     'STEAM_REVIEW_NOTES_PATH',
     'CASINO_LEDGER_PATH',
     'DATABASE_PATH',
@@ -56,11 +54,6 @@ describe('single files', () => {
   it('getKillSwitch() still lets KILL_SWITCH_PATH win', () => {
     process.env.KILL_SWITCH_PATH = '/tmp/some-other-kill-switch';
     expect(getKillSwitch()).toBe('/tmp/some-other-kill-switch');
-  });
-
-  it('getStrikeMode() resolves to <repo>/STRIKE_MODE', () => {
-    delete process.env.STRIKE_PATH;
-    expect(getStrikeMode()).toBe(join(REPO_ROOT, 'STRIKE_MODE'));
   });
 
   it('getSteamReviewNotes() resolves to <repo>/reference-docs/subwaybuilder/steam-review-notes.md', () => {

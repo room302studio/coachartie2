@@ -33,7 +33,7 @@ describe('sb_changelog parsing', () => {
 
   it('formats sections in the game order, with every item', async () => {
     const [, entry] = await parseChangelogSource(SOURCE);
-    const out = formatChangelogEntry(entry, 'beta');
+    const out = formatChangelogEntry('Subway Builder', entry, 'beta');
     expect(out.startsWith('Subway Builder 2.0.0 (beta, 2026-10-28)\nA big one.')).toBe(true);
     const order = ['Features:', 'Improvements:', 'Bug fixes:', 'Modding changes:'].map((s) => out.indexOf(s));
     expect(order).toEqual([...order].sort((a, b) => a - b));

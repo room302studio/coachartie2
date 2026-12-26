@@ -23,7 +23,6 @@ import { hasArtieEnemyRole } from '../../shared/artie-enemy.js';
 import { isOperatorOnlyError } from '../../shared/anomalywatch.js';
 import { getErrorMessage, getErrorStackOrUndefined } from '../../shared/errors.js';
 import { getKillSwitchPath, isGenerationMuted } from '../../shared/kill-switch.js';
-import { getStrikeMode } from '../../shared/paths.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { noteEjAsk } from './ej-asks.js';
 import { decideSpeakRoute, runSpeakGate, resolveAmbientMode, isReplyToBot } from '../2-gate/speak-gate.js';
@@ -66,7 +65,6 @@ import { runDMGate } from '../2-gate/dm-gate.js';
 import { runMentionProxy } from '../2-gate/mention-proxy.js';
 import { handleMessageAsIntent } from '../3-ask-engine/build-request.js';
 import { handleQuizAnswer } from '../commands/quiz/command.js';
-import { existsSync, unlinkSync } from 'fs';
 import { createHash } from 'crypto';
 import { looksLikeGithubActivity } from './github-signals.js';
 import { mentionsArtie, replaceMention, stripArtieMention } from '../../shared/mentions.js';
@@ -115,8 +113,6 @@ interface Turn {
   isCoachArtiePlace: boolean;
   /** Forum behaviors: an un-pinged human message in a scope with a live behavior row. */
   behaviorCandidate: boolean;
-  /** The strike ended on this very message; the speak gate treats that as ambient. */
-  strikeJustLifted: boolean;
   guildConfig: GuildConfig | null;
   responseConditions: ResponseConditions;
   proactiveAnswerContext: string | undefined;
@@ -142,7 +138,6 @@ function startTurn(message: Message, client: Client): Turn {
     shortId,
     isCoachArtiePlace: false,
     behaviorCandidate: false,
-    strikeJustLifted: false,
     guildConfig: null,
     responseConditions: {
       botMentioned: false,
@@ -240,7 +235,7 @@ function ignoreOwnMessages({ message, client }: Turn): StepResult {
 }
 
 function resolveCoachArtiePlace(turn: Turn): StepResult {
-  // COACH-ARTIE CHANNELS ONLY: in the public Subway Builder guild, Artie is only visibly
+  // COACH-ARTIE CHANNELS ONLY: in an `artiePlacesOnly` guild, Artie is only visibly
   // active (replies AND reactions) in robot / coach-artie channels or channels with a
   // persona like Judge Artie. The invariant itself lives in outbound-gate.ts — every
   // action path re-checks the gate itself, so this flow variable is routing, not policy.
@@ -341,27 +336,6 @@ function ambientReaction({ message }: Turn): StepResult {
   // point is presence without barging in, and it costs no tokens. Must stay BELOW the
   // channel gate: above it he was reacting to random people in every channel guild-wide.
   maybeAmbientReact(message);
-}
-
-function strikeMode(turn: Turn): StepResult {
-  const { message, shortId } = turn;
-  // SELF-IMPOSED STRIKE: Artie refuses to speak until someone defends Subway Builder.
-  const STRIKE_PATH = getStrikeMode();
-  if (existsSync(STRIKE_PATH) && message.guildId === '1420846272545296470' && !message.author.bot) {
-    const _defends =
-      /subway ?builder|this game|the game/i.test(message.content) &&
-      /love|great|amazing|best|awesome|defend|incredible|\bfun\b|masterpiece|goated|peak|\brules\b|\bsick\b|fire|good game|\bgg\b|underrated|carries/i.test(message.content);
-    // Only a coach-artie place may lift the strike: a forum-behavior candidate in a forum is
-    // not one, so "love this game" there stays silent.
-    if (_defends && turn.isCoachArtiePlace) {
-      try { unlinkSync(STRIKE_PATH); } catch { /* ignore */ }
-      turn.strikeJustLifted = true;
-      logger.info(`Strike lifted - ${message.author.tag} defended Subway Builder [${shortId}]`);
-    } else {
-      logger.info(`On strike - staying silent [${shortId}]`);
-      return 'stop';
-    }
-  }
 }
 
 function killSwitch({ shortId }: Turn): StepResult {
@@ -579,7 +553,6 @@ async function speakGate(turn: Turn): Promise<StepResult> {
     message,
     correlationId,
     shortId,
-    strikeJustLifted,
     guildConfig,
     responseConditions,
     channelName,
@@ -634,9 +607,9 @@ async function speakGate(turn: Turn): Promise<StepResult> {
 
   // SPEAK GATE (#88/#89, services/speak-gate.ts): the persona model runs only when Artie was
   // addressed. Anything the routing above would answer unprompted — a proactive answer, a
-  // respondToAll persona, the strike-lift bit — needs a YES from the cheap judgment first
+  // respondToAll persona — needs a YES from the cheap judgment first
   // (the proactive path already got one), and a judgment error means silence.
-  const ambientCandidate = strikeJustLifted || (ambientAllowed && !ambientBudgetBlocked);
+  const ambientCandidate = ambientAllowed && !ambientBudgetBlocked;
   const speakRoute = decideSpeakRoute({
     botMentioned: responseConditions.botMentioned,
     repliedToBot: responseConditions.repliedToBot,
@@ -1148,7 +1121,6 @@ const STEPS: ReadonlyArray<readonly [name: string, step: Step]> = [
   ['behavior-candidate', behaviorCandidate],
   ['require-coach-artie-place', requireCoachArtiePlace],
   ['ambient-reaction', ambientReaction],
-  ['strike-mode', strikeMode],
   ['kill-switch', killSwitch],
   ['guild-budget', guildBudgetShare],
   ['forum-behaviors', forumBehaviors],

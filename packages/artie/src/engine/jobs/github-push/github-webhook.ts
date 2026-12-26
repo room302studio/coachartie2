@@ -201,16 +201,6 @@ function loadWikiUpdateRules(): Record<string, WikiUpdateRule> {
     }
   }
 
-  // Default rules if none configured
-  if (Object.keys(rules).length === 0) {
-    // Smart defaults based on repo names
-    rules['ejfox/subwaybuilder'] = {
-      wiki: 'transit', // Will try 'transit' wiki, fallback to any available
-      page: 'Subway_Builder_Releases',
-      format: 'list',
-    };
-  }
-
   return rules;
 }
 
@@ -583,7 +573,7 @@ async function handleIssueEvent(payload: GitHubWebhookPayload): Promise<void> {
     author: issue.user.login,
   });
 
-  // Post to the subwaybuilder-engineering channel
+  // Post to the GitHub feed channel
   await publishMessage('github-bot', message, GITHUB_FEED_CHANNEL_ID, 'GitHub Bot', true, undefined, { rethrow: true });
 }
 

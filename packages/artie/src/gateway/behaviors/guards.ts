@@ -1,13 +1,12 @@
 /**
  * Forum behaviors: the ONE shared guard, run when a message is handed to the runner and again
  * at fire time (the world changes during the delay). Every un-pinged act re-checks all of it:
- * guild still whitelisted, master/row still live, kill switch, strike, guild budget, the poster
+ * guild still whitelisted, master/row still live, kill switch, guild budget, the poster
  * not blocked / opted out / artie-enemy / muted, the thread open and not muted, nothing already
  * claimed, Artie not already in the thread, and the scope under its daily cap.
  *
  * A reason code is returned for the log line. Never message text.
  */
-import { existsSync } from 'fs';
 import type { Client, Guild, Message, ThreadChannel } from 'discord.js';
 import { checkGuildBudget } from '../../shared/guild-budget.js';
 import { BLOCKED_USER_IDS, isBlockedUser } from '../../shared/blocklist.js';
@@ -15,7 +14,6 @@ import { hasArtieEnemyRole } from '../../shared/artie-enemy.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { isGuildWhitelisted } from '../../shared/config/guilds.js';
 import { getKillSwitchPath, isGenerationMuted } from '../../shared/kill-switch.js';
-import { getStrikeMode } from '../../shared/paths.js';
 import { easternDayKey } from '../../shared/eastern-day.js';
 import {
   countPostsToday,
@@ -29,9 +27,6 @@ import type { TrustedGuildId, TrustedUserId } from '../../shared/trusted-ids.js'
 
 /** Per-scope un-pinged acts per Eastern day when no row sets `dailyCap`. */
 export const DEFAULT_DAILY_CAP = 3;
-
-/** The strike is a Subway Builder institution (strike-mode step in on-message.ts). */
-const STRIKE_GUILD_ID = '1420846272545296470';
 
 /** The row scope for a message: the thread's parent forum, or the channel outside threads. */
 export function behaviorScopeId(message: Pick<Message, 'channel' | 'channelId'>): string {
@@ -147,7 +142,6 @@ export async function checkBehaviorGuards(input: GuardInput): Promise<GuardResul
   const rows = liveBehaviorsFor(guildId, scopeId);
   if (rows.length === 0) return no('not-live');
   if (isGenerationMuted(getKillSwitchPath())) return no('kill-switch');
-  if (guildId === STRIKE_GUILD_ID && existsSync(getStrikeMode())) return no('strike');
   if (checkGuildBudget(guildId)?.over) return no('guild-budget');
   if (BLOCKED_USER_IDS.has(posterId)) return no('blocked-user');
   if (isBlockedUser(posterId)) return no('opted-out');

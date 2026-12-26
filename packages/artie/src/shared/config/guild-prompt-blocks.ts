@@ -2,7 +2,7 @@ import { getSyncDb } from '../db/client.js';
 import { logger } from '../logger.js';
 
 /**
- * Guild-context prompt blocks for the Subway Builder guild.
+ * Guild-context prompt blocks for guilds with `houseRules` (config/guilds.ts).
  *
  * These blocks live in the `prompts` DB table (name UNIQUE, is_active=1) and are read
  * here with a ~30s in-memory cache. If a row is absent or empty, the CODE FALLBACK

@@ -16,7 +16,7 @@
  * their cwd is.
  *
  * Env var overrides that existed before this module keep winning, exactly as they did before:
- * `KILL_SWITCH_PATH`, `STRIKE_PATH`, `STEAM_REVIEW_NOTES_PATH`, `CASINO_LEDGER_PATH`,
+ * `KILL_SWITCH_PATH`,`STEAM_REVIEW_NOTES_PATH`, `CASINO_LEDGER_PATH`,
  * `DATABASE_PATH`, `LOGS_DIR`, `APP_ROOT` (guild-knowledge search only — the Docker-era
  * `APP_ROOT`/`/app` fallback for REPO_ROOT itself is gone now that Docker is: see the
  * `findRepoRoot` doc comment).
@@ -89,12 +89,6 @@ export const REPO_ROOT = findRepoRoot(__selfDir);
  * hoisting note above. */
 export function getKillSwitch(): string {
   return process.env.KILL_SWITCH_PATH || join(REPO_ROOT, 'KILL_SWITCH');
-}
-
-/** The self-imposed "won't speak in #prison until defended" strike file. `STRIKE_PATH` env
- * wins. Lazy — see the hoisting note above. */
-export function getStrikeMode(): string {
-  return process.env.STRIKE_PATH || join(REPO_ROOT, 'STRIKE_MODE');
 }
 
 /**

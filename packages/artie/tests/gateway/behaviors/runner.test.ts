@@ -72,7 +72,6 @@ beforeEach(() => {
   vi.useFakeTimers();
   tmp = mkdtempSync(join(tmpdir(), 'bhv-runner-'));
   process.env.KILL_SWITCH_PATH = join(tmp, 'KILL');
-  process.env.STRIKE_PATH = join(tmp, 'STRIKE');
   for (const key of Object.keys(BEHAVIORS)) delete (BEHAVIORS as Record<string, unknown>)[key];
   vi.mocked(checkGuildBudget).mockReturnValue(null);
   vi.mocked(dismissButtonRow).mockClear();
@@ -83,7 +82,6 @@ afterEach(() => {
   resetRunnerForTests();
   vi.useRealTimers();
   delete process.env.KILL_SWITCH_PATH;
-  delete process.env.STRIKE_PATH;
   rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -249,7 +247,6 @@ describe('fire-time guards: each one means no action', () => {
 
   it.each([
     ['kill switch', () => writeFileSync(process.env.KILL_SWITCH_PATH!, 'x')],
-    ['strike', () => writeFileSync(process.env.STRIKE_PATH!, 'x')],
     ['guild budget', () => vi.mocked(checkGuildBudget).mockReturnValue({ guildId: G1, capUsd: 1, spentUsd: 2, over: true })],
     ['opted out', () => vi.mocked(isBlockedUser).mockReturnValueOnce(true)],
     ['user muted', () => muteUser('poster')],

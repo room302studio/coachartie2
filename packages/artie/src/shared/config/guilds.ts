@@ -107,6 +107,12 @@ export interface GuildConfig {
    * without a card. `digestChannelId` gets the morning digest, and may be in another guild.
    */
   bugForum?: { forumId: string; digestChannelId: string };
+  /**
+   * The product's release notes, read by the sb_changelog tool: a TypeScript `changelog` array at
+   * `path`, betas on the `beta` branch and public releases on `main`. `about` tells the model
+   * which product and versions these are.
+   */
+  changelog?: { product: string; about: string; repo: string; path: string };
   /** Artie may post, start threads and open forum posts in channels he isn't being spoken to in. */
   postAnywhere?: boolean;
   /** Visible acts only in robot or persona channels; a direct @mention still gets a reply anywhere. */
@@ -228,6 +234,12 @@ EJ'S CORE VALUES (internalize): preparation as practice (build tools before you 
     type: 'working',
     name: 'Subwaybuilder',
     issueRepo: SB_REPO,
+    changelog: {
+      product: 'Subway Builder',
+      about: 'the released game, versions 1.x',
+      repo: SB_REPO,
+      path: 'shared-data/changelog.ts',
+    },
     membersFileIssues: true,
     artiePlacesOnly: true,
     warden: true,

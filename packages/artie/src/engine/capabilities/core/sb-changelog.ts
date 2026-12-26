@@ -1,17 +1,16 @@
 /**
- * sb_changelog: the real Subway Builder release notes (EJ, 2026-10-29). Asked for "the full list
- * of new features" in the Beta 1.7.27 thread, Artie had nothing to go on and invented
- * subwaybuilder.com/whatsnew (a 404). The canonical notes live in the game repo as
- * Subway-Builder/metro-maker4 shared-data/changelog.ts (beta branch for betas, main for public);
- * the website's changelog page renders that file but client-side, so a plain fetch can't read it.
+ * sb_changelog (named for its first product): a product's real release notes, read from its repo.
+ * Asked for "the full list of new features", Artie once had nothing to go on and invented a page.
+ * Which file to read is a guild's `changelog` setting (shared/config/guilds.ts).
  *
  * The file is TypeScript, so it's parsed with the TypeScript compiler's AST, never evaluated.
  */
 import type { RegisteredCapability } from '../registry.js';
+import { getGuildConfig, GUILD_CONFIGS, type GuildConfig } from '../../../shared/config/guilds.js';
 import { logger } from '../../../shared/logger.js';
 
-const REPO = 'Subway-Builder/metro-maker4';
-const PATH = 'shared-data/changelog.ts';
+type Changelog = NonNullable<GuildConfig['changelog']>;
+const CHANGELOGS: Changelog[] = Object.values(GUILD_CONFIGS).flatMap((c) => c.changelog ?? []);
 const CACHE_MS = 15 * 60_000;
 const SECTIONS: Array<{ label: string; type: string }> = [
   { label: 'Features', type: 'feature' },
@@ -105,8 +104,8 @@ function githubHeaders(): Record<string, string> {
   return headers;
 }
 
-export function formatChangelogEntry(entry: ChangelogEntry, channel: ReleaseChannel): string {
-  let out = `Subway Builder ${entry.version} (${releaseLabel(channel, entry.date)})`;
+export function formatChangelogEntry(product: string, entry: ChangelogEntry, channel: ReleaseChannel): string {
+  let out = `${product} ${entry.version} (${releaseLabel(channel, entry.date)})`;
   if (entry.info) out += `\n${entry.info}`;
   for (const s of SECTIONS) {
     const items = entry.changes.filter((c) => c.type === s.type);
@@ -119,16 +118,17 @@ export function formatChangelogEntry(entry: ChangelogEntry, channel: ReleaseChan
 
 const cache = new Map<string, { at: number; entries: ChangelogEntry[] }>();
 
-async function load(ref: 'beta' | 'main'): Promise<ChangelogEntry[]> {
-  const hit = cache.get(ref);
+async function load({ repo, path }: Changelog, ref: 'beta' | 'main'): Promise<ChangelogEntry[]> {
+  const url = `https://api.github.com/repos/${repo}/contents/${path}?ref=${ref}`;
+  const hit = cache.get(url);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.entries;
-  const res = await fetch(`https://api.github.com/repos/${REPO}/contents/${PATH}?ref=${ref}`, {
+  const res = await fetch(url, {
     headers: githubHeaders(),
     signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) throw new Error(`changelog fetch (${ref}) failed: HTTP ${res.status}`);
   const entries = await parseChangelogSource(await res.text());
-  cache.set(ref, { at: Date.now(), entries });
+  cache.set(url, { at: Date.now(), entries });
   return entries;
 }
 
@@ -137,15 +137,19 @@ export const sbChangelogCapability: RegisteredCapability = {
   emoji: '🚇',
   supportedActions: ['get'],
   description:
-    "The real Subway Builder release notes (the released game, versions 1.x), straight from its changelog, betas included. " +
+    `The real release notes of ${CHANGELOGS.map((c) => `${c.product} (${c.about})`).join(' and ')}, straight from the changelog, betas included. ` +
     "Use it for any what's-new, patch-notes or 'what changed in X' question. " +
     "A name after 'Thanks' was thanked for helping, reporting or asking; the notes don't say which, so never tell them they built or wrote it.",
   examples: ['<capability name="sb_changelog" action="get" version="1.7.27" />', '<capability name="sb_changelog" action="get" />'],
-  handler: async (params) => {
+  handler: async (params, _content, context) => {
     const wanted = requestedVersion(params.version);
+    // This server's own product, or the first one set up when it has none (DMs, the studio).
+    const changelog = getGuildConfig(context?.guildId ?? null)?.changelog ?? CHANGELOGS[0];
+    if (!changelog) return 'No changelog is set up.';
+    const { product } = changelog;
     try {
-      const beta = await load('beta');
-      const pub = await load('main').catch(() => [] as ChangelogEntry[]);
+      const beta = await load(changelog, 'beta');
+      const pub = await load(changelog, 'main').catch(() => [] as ChangelogEntry[]);
       const publicVersions = new Set(pub.map((e) => e.version));
       if (wanted) {
         const entry = beta.find((e) => e.version === wanted) ?? pub.find((e) => e.version === wanted);
@@ -153,17 +157,17 @@ export const sbChangelogCapability: RegisteredCapability = {
           const recent = beta.slice(0, 5).map((e) => e.version).join(', ');
           return `No changelog entry for ${wanted}. Most recent versions: ${recent}.`;
         }
-        return formatChangelogEntry(entry, channelOf(entry.version, publicVersions));
+        return formatChangelogEntry(product, entry, channelOf(entry.version, publicVersions));
       }
       const latest = beta[0] ?? pub[0];
       if (!latest) return 'The changelog is empty or unreadable right now.';
       const latestPublic = pub[0];
-      let out = formatChangelogEntry(latest, channelOf(latest.version, publicVersions));
+      let out = formatChangelogEntry(product, latest, channelOf(latest.version, publicVersions));
       if (latestPublic && latestPublic.version !== latest.version) out += `\n\n(Latest public release: ${latestPublic.version}.)`;
       return out;
     } catch (error) {
       logger.warn('🚇 sb_changelog failed:', error);
-      return "Couldn't read the Subway Builder changelog right now; don't guess, say you'll check.";
+      return `Couldn't read the ${product} changelog right now; don't guess, say you'll check.`;
     }
   },
 };
