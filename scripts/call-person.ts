@@ -9,9 +9,15 @@
  * the call (default: their DM). --record: Twilio records it, and Artie says so first. --retry: if
  * nobody picks up (voicemail counts as nobody), call again this many minutes later, once each.
  *
+ * EJ is never called during a meeting: calls wait for a clear 15 minutes on their calendar, which
+ * their Mac sends to data/owner-busy.json every 10 minutes (times only).
+ *
  * call-person.sh reads the four Twilio values this needs out of .env.production.
  */
 import { readFileSync } from 'fs';
+import { dirname, join } from 'path';
+import { OWNER_USER_ID } from '../packages/artie/src/shared/config/owner.js';
+import { getDatabasePath } from '../packages/artie/src/shared/paths.js';
 import { saveCallJob, type CallJob } from '../packages/artie/src/shared/call-job.js';
 import { findByPhone } from '../packages/artie/src/shared/identity.js';
 import { getSyncDb } from '../packages/artie/src/shared/db/client.js';
@@ -90,13 +96,47 @@ async function pickedUp(callSid: string): Promise<boolean> {
   return true;
 }
 
+const CLEAR_MS = 15 * 60_000; // a call plus a breather before the next meeting
+const STALE_MS = 30 * 60_000;
+const GIVE_UP_AT = Date.now() + 8 * 60 * 60_000;
+
+/** Is EJ's calendar clear for the next 15 minutes? A missing or old list (their Mac sends it) means no. */
+function ownerIsFree(): boolean {
+  try {
+    const list = JSON.parse(readFileSync(join(dirname(getDatabasePath()), 'owner-busy.json'), 'utf8')) as {
+      at: number;
+      busy: Array<[number, number]>;
+    };
+    const now = Date.now();
+    if (!(now - list.at * 1000 < STALE_MS)) return false;
+    return !list.busy.some(([start, end]) => start * 1000 < now + CLEAR_MS && end * 1000 > now);
+  } catch {
+    return false;
+  }
+}
+
+/** EJ is never called during a meeting: wait for a gap, and skip the call if none comes. */
+async function waitUntilFree(): Promise<void> {
+  if (person?.discordUserId !== OWNER_USER_ID || ownerIsFree()) return;
+  console.log('EJ is busy, or their calendar is out of date: waiting');
+  while (!ownerIsFree()) {
+    if (Date.now() > GIVE_UP_AT) {
+      console.log('no gap in 8 hours, not calling');
+      process.exit(0);
+    }
+    await sleep(60_000);
+  }
+}
+
 // No top-level await: tsx runs a .ts file outside the package as CommonJS.
 async function callUntilAnswered(to: string, callerName: string): Promise<void> {
+  await waitUntilFree();
   let callSid = await placeCall(to, callerName);
   for (const minutes of waits) {
     if (callSid && (await pickedUp(callSid))) return;
     console.log(`no answer, trying again in ${minutes} minutes`);
     await sleep(minutes * 60_000);
+    await waitUntilFree();
     callSid = await placeCall(to, callerName);
   }
   if (!callSid) process.exit(1);
