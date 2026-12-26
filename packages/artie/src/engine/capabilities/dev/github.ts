@@ -37,7 +37,7 @@ function requireRepo(params: Record<string, unknown>, action: string): string {
   }
   const repo = raw.trim();
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) {
-    throw new Error(`Invalid repo "${repo}". Use "owner/repository", e.g. "Subway-Builder/metro-maker4".`);
+    throw new Error(`Invalid repo "${repo}". Use "owner/repository", e.g. "octocat/hello-world".`);
   }
   return repo;
 }
@@ -74,7 +74,7 @@ export function withProvenance(body: string): string {
 
 /**
  * One GitHub REST call with Artie's token, for engine jobs that read facts the capability has
- * no action for (a repo's labels, its open issues, merged PRs: jobs/sb2-nightly.ts). `path`
+ * no action for (a repo's labels, its open issues, merged PRs: jobs/bug-forum-sweep.ts). `path`
  * starts at /repos/... Reads, plus creating a label; issue and comment writes go through the
  * capability, where the gate is.
  */
@@ -574,7 +574,7 @@ const githubActions = {
 
       if (!params.query) {
         throw new Error(
-          'Missing required parameter "query". Example: <capability name="github" action="search_repositories" query="subway builder" />'
+          'Missing required parameter "query". Example: <capability name="github" action="search_repositories" query="discord bot" />'
         );
       }
 
@@ -641,7 +641,7 @@ const githubActions = {
       // Validate repo format
       if (!repoName.includes('/')) {
         throw new Error(
-          `Invalid repo format: "${repoName}". The repo parameter must be in "owner/repository" format (e.g., "owner/SubwayBuilder").\n\nTip: Use search_repositories to find the correct repository path.\nExample: <capability name="github" action="search_repositories" query="subway builder" />`
+          `Invalid repo format: "${repoName}". The repo parameter must be in "owner/repository" format (e.g., "octocat/hello-world").\n\nTip: Use search_repositories to find the correct repository path.\nExample: <capability name="github" action="search_repositories" query="discord bot" />`
         );
       }
 
@@ -666,7 +666,7 @@ const githubActions = {
       if (!response.ok) {
         if (response.status === 404) {
           throw new Error(
-            `Repository "${repoName}" not found. Make sure the repository path is correct and you have access to it.\n\nTip: Use search_repositories to find the correct repository path.\nExample: <capability name="github" action="search_repositories" query="subway builder" />`
+            `Repository "${repoName}" not found. Make sure the repository path is correct and you have access to it.\n\nTip: Use search_repositories to find the correct repository path.\nExample: <capability name="github" action="search_repositories" query="discord bot" />`
           );
         }
         throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
@@ -727,7 +727,7 @@ const githubActions = {
 
       if (!repoName.includes('/')) {
         throw new Error(
-          `Invalid repo format: "${repoName}". The repo parameter must be in "owner/repository" format (e.g., "owner/SubwayBuilder").`
+          `Invalid repo format: "${repoName}". The repo parameter must be in "owner/repository" format (e.g., "octocat/hello-world").`
         );
       }
 
@@ -909,7 +909,7 @@ const githubActions = {
 
       if (!repoName.includes('/')) {
         throw new Error(
-          `Invalid repo format: "${repoName}". The repo parameter must be in "owner/repository" format (e.g., "owner/SubwayBuilder").`
+          `Invalid repo format: "${repoName}". The repo parameter must be in "owner/repository" format (e.g., "octocat/hello-world").`
         );
       }
 
@@ -1076,7 +1076,7 @@ const githubActions = {
 
       if (!repoName.includes('/')) {
         throw new Error(
-          `Invalid repo format: "${repoName}". The repo parameter must be in "owner/repository" format (e.g., "owner/SubwayBuilder").`
+          `Invalid repo format: "${repoName}". The repo parameter must be in "owner/repository" format (e.g., "octocat/hello-world").`
         );
       }
 
@@ -1305,7 +1305,7 @@ const githubActions = {
       // Validate repo format
       if (!repoName.includes('/')) {
         throw new Error(
-          `Invalid repo format: "${repoName}". The repo parameter must be in "owner/repository" format (e.g., "owner/SubwayBuilder").`
+          `Invalid repo format: "${repoName}". The repo parameter must be in "owner/repository" format (e.g., "octocat/hello-world").`
         );
       }
 

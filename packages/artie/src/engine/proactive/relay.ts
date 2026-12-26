@@ -192,7 +192,7 @@ export const relayCapability: RegisteredCapability = {
     'Pass a note to EJ; it reaches his DMs in minutes, or at 10am if he is asleep. Timed reminder: scheduler.\n' +
     'Any time you say you will tell, ask or check with EJ, this is how it actually happens. Max 3 per sender per day, 500 chars each; put in what he needs to act on it.',
   examples: [
-    '<capability name="relay" action="add" from="alice" message="the metro-maker deploy is green" />',
+    '<capability name="relay" action="add" from="alice" message="the website deploy is green" />',
     '<capability name="relay" action="add" from="bob" message="needs a review on PR 42" />',
     '<capability name="relay" action="list" />',
   ],

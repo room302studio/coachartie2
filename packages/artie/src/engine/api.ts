@@ -183,7 +183,7 @@ export async function approveFromCard(body: { id: number; userId: string; channe
  */
 export async function closeFiledIssue(body: { id: number; userId: string }): Promise<ApiResult> {
   try {
-    const { closeFiledIssue: close } = await import('./jobs/sb2-nightly.js');
+    const { closeFiledIssue: close } = await import('./jobs/bug-forum-sweep.js');
     return { status: 200, body: { success: true, result: await close(body.id, body.userId) } };
   } catch (error) {
     return { status: 500, body: { success: false, error: String((error as Error)?.message ?? error) } };

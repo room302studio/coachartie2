@@ -12,7 +12,6 @@
  * real send calls capabilityRegistry.execute('email', 'send', …) for exactly that reason.
  */
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
-import { SB2_REPO } from '../../shared/config/guilds.js';
 import type { CapabilityContext } from './registry.js';
 
 /**
@@ -33,7 +32,7 @@ export function isOwnerConfirmed(context: CapabilityContext | undefined, params:
 }
 
 /**
- * A standing exception to the gate: the nightly SB2 sweep (jobs/sb2-nightly.ts) files tester
+ * A standing exception to the gate: the nightly bug-forum sweep (jobs/bug-forum-sweep.ts) files tester
  * reports without a card. EJ, 2026-12-09, about that job: "maybe even more automated? it's
  * easy to close or delete issues, it's bad to miss them." (The other exception, typed issue
  * requests, is issue-filing.ts.)
@@ -42,16 +41,17 @@ export function isOwnerConfirmed(context: CapabilityContext | undefined, params:
  *  - only a context object the sweep itself was handed (object identity in a private WeakSet:
  *    no id, param or HTTP body can reproduce it, so no chat turn or local-API call qualifies);
  *  - only github:create_issue and github:add_comment;
- *  - only in Subway-Builder/subway-builder-2, read from the canonical params (github `prepare`
- *    has already reduced the call to one `repo` key, shared/github-writes.ts).
+ *  - only in the one repo the context was granted for (the swept guild's issueRepo), read from
+ *    the canonical params (github `prepare` has already reduced the call to one `repo` key,
+ *    shared/github-writes.ts).
  * Everything else the sweep might call is gated like any other call. To revert: make
  * isNightlySweepWrite return false.
  */
-const sweepContexts = new WeakSet<object>();
+const sweepRepos = new WeakMap<object, string>();
 const SWEEP_ACTIONS: readonly string[] = ['create_issue', 'add_comment'];
 
-export function grantNightlySweep(context: CapabilityContext): CapabilityContext {
-  sweepContexts.add(context);
+export function grantNightlySweep(context: CapabilityContext, repo: string): CapabilityContext {
+  sweepRepos.set(context, repo);
   return context;
 }
 
@@ -61,7 +61,8 @@ export function isNightlySweepWrite(
   action: string,
   params: unknown
 ): boolean {
-  if (!context || !sweepContexts.has(context)) return false;
-  if (tool !== 'github' || !SWEEP_ACTIONS.includes(action)) return false;
-  return !!params && typeof params === 'object' && (params as Record<string, unknown>).repo === SB2_REPO;
+  if (!context) return false;
+  const granted = sweepRepos.get(context);
+  if (!granted || tool !== 'github' || !SWEEP_ACTIONS.includes(action)) return false;
+  return !!params && typeof params === 'object' && (params as Record<string, unknown>).repo === granted;
 }

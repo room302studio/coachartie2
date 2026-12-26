@@ -7,6 +7,7 @@ import {
   RegisteredCapability,
   CapabilityContext,
 } from '../registry.js';
+import { GUILD_CONFIGS } from '../../../shared/config/guilds.js';
 import { logger } from '../../../shared/logger.js';
 import * as gateway from '../../../gateway/api.js';
 
@@ -31,7 +32,7 @@ export const discordNicknameCapability: RegisteredCapability = {
   requiredParams: [],
   examples: [
     '<capability name="discord-nickname" action="set_nickname" nickname="Timmy Tough Knuckles" />',
-    '<capability name="discord-nickname" action="set_nickname" nickname="jan" guild_id="1420846272545296470" />',
+    '<capability name="discord-nickname" action="set_nickname" nickname="jan" guild_id="123456789012345678" />',
     '<capability name="discord-nickname" action="reset_nickname" />',
   ],
 
@@ -44,7 +45,12 @@ export const discordNicknameCapability: RegisteredCapability = {
       return JSON.stringify({
         success: false,
         error:
-          'No guild in context — in DMs, pass guild_id="..." to say which server to rename yourself in (Subway Builder is 1420846272545296470)',
+          'No guild in context. In DMs, pass guild_id="..." to say which server to rename yourself in: ' +
+          // Only the public server: anyone can DM him, and the others are private.
+          Object.values(GUILD_CONFIGS)
+            .filter((c) => c.artiePlacesOnly)
+            .map((c) => `${c.name} is ${c.id}`)
+            .join(', '),
       });
     }
 

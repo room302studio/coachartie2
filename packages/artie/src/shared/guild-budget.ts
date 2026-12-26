@@ -1,3 +1,4 @@
+import { GUILD_CONFIGS } from './config/guilds.js';
 import { getSyncDb } from './db/client.js';
 import { easternDayBounds, toSqliteUtc } from './eastern-day.js';
 import { GenerationMutedError } from './kill-switch.js';
@@ -7,15 +8,16 @@ import { reportToAnomalywatch } from './anomalywatch.js';
 // PER-GUILD BUDGET SHARES
 // A guild may spend at most a fixed share of the daily budget (ET day). Past it, Artie is
 // silent in THAT guild only — other guilds and DMs keep working — and one note goes to
-// anomalywatch. Why: from Feb to Sep 2026 the Subway Builder server drove ~66% of all spend,
-// with surge days of 1,100+ generations (2026-06-30, 2026-07-02). EJ, 2026-09-29: "a hard 50%
-// of whatever the budget is". Spend is attributed via model_usage_stats.guild_id; background
-// work with no guild context counts toward the overall cap only.
+// anomalywatch. Why: one busy public server can eat the whole day. Spend is attributed via
+// model_usage_stats.guild_id; background work with no guild context counts toward the overall
+// cap only. A guild's share is `budgetShare` in config/guilds.ts.
 // =====================================================
 
-export const SUBWAY_BUILDER_GUILD_ID = '1420846272545296470';
 /** GUILD_BUDGET_SHARES format: "<guildId>:<fraction>,<guildId>:<fraction>". "off" disables. */
-const DEFAULT_GUILD_BUDGET_SHARES = `${SUBWAY_BUILDER_GUILD_ID}:0.5`;
+const DEFAULT_GUILD_BUDGET_SHARES = Object.values(GUILD_CONFIGS)
+  .filter((c) => c.budgetShare)
+  .map((c) => `${c.id}:${c.budgetShare}`)
+  .join(',');
 const DEFAULT_DAILY_BUDGET_USD = 3;
 
 /** DAILY_BUDGET_USD, default 3. 0, a negative number or "off" disables the cap. */

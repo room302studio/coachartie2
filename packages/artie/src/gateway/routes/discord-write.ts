@@ -4,7 +4,7 @@
  *
  *  - the server is always the conversation's (the caller passes it from turn context);
  *  - a thread may be started in the channel he's talking in, anywhere; elsewhere, and forum
- *    posts at all, only in POST_GUILD_IDS (Room 302 Studio, the same whitelist as
+ *    posts at all, only in POST_GUILD_IDS (the same whitelist as
  *    discord-send-message), so he can't seed posts in servers that didn't ask for that;
  *  - he can edit only messages he wrote, in this server;
  *  - nothing he writes pings anyone (allowedMentions parse: []), whatever the text says;
@@ -31,11 +31,15 @@ import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { isBlockedUser, scrubBlockedUserMentions } from '../../shared/blocklist.js';
 import { SNOWFLAKE } from '../../shared/discord-ids.js';
+import { GUILD_CONFIGS } from '../../shared/config/guilds.js';
 
-/** Room 302 Studio and SB2 pre-alpha: where Artie may post, start threads and forum posts on his own. */
+/** Where Artie may post, start threads and forum posts on his own: `postAnywhere` guilds. */
 // The one list (send_message reads it too, through gateway/api.ts mayPostElsewhere).
-// SB2 pre-alpha testing added by EJ, 2026-11-24.
-export const POST_GUILD_IDS = new Set(['932719842522443928', '1561813873089323219']);
+export const POST_GUILD_IDS = new Set(
+  Object.values(GUILD_CONFIGS)
+    .filter((c) => c.postAnywhere)
+    .map((c) => c.id)
+);
 /** Discord's message limit. Longer text is refused, never silently cut (Codex). */
 const MAX_LEN = 2000;
 const TOO_LONG = `that text is over Discord's ${MAX_LEN}-character limit: shorten it or split it`;
@@ -161,7 +165,7 @@ export async function createThread(
       return fail(404, 'no such channel in this server');
     }
     if (ch.id !== fromChannelId && !POST_GUILD_IDS.has(guildId)) {
-      return fail(403, 'outside Room 302 and the SB2 alpha server I only start threads in the channel we are talking in');
+      return fail(403, 'in this server I only start threads in the channel we are talking in');
     }
     if (isForumLike(ch)) {
       return fail(400, 'that is a forum: use discord-forums create-post');
@@ -205,7 +209,7 @@ export async function createThread(
 
 /**
  * POST /api/channels/:channelId/threads, for agents posting as Artie. There is no conversation
- * channel, so the createThread rules leave only POST_GUILD_IDS (Room 302 and SB2 pre-alpha).
+ * channel, so the createThread rules leave only POST_GUILD_IDS.
  */
 export async function createThreadViaApi(
   discordClient: Client,
@@ -243,7 +247,7 @@ export async function createForumPost(discordClient: Client, guildId: string | n
     return fail(400, 'forum posts only work inside a server');
   }
   if (!POST_GUILD_IDS.has(guildId)) {
-    return fail(403, 'I only start forum posts in Room 302 and the SB2 alpha server');
+    return fail(403, 'I may not start forum posts in this server');
   }
   if (tooLong(opts.message)) {
     return fail(400, TOO_LONG);

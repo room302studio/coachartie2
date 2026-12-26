@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Message } from 'discord.js';
-import { checkOutbound, SUBWAY_BUILDER_GUILD_ID } from '../../../src/gateway/4-reply/outbound-gate.js';
+import { checkOutbound } from '../../../src/gateway/4-reply/outbound-gate.js';
+import { GUILD_CONFIGS } from '../../../src/shared/config/guilds.js';
 import { setBehavior } from '../../../src/shared/db/behavior-store.js';
 import { FORUM, G1, G2, makeMessage, makeThread, resetBehaviorTables, turnOn } from '../behaviors/fakes.js';
 import { testGuildId } from '../../test-ids.js';
@@ -36,7 +37,7 @@ describe('behavior-* outbound actions', () => {
         expect(checkOutbound(action, forumMessage(g), { guildId: g, behaviors: [DUPE] }).allowed).toBe(true);
       }
     }
-    expect(G1).toBe(SUBWAY_BUILDER_GUILD_ID);
+    expect(G1).toBe(GUILD_CONFIGS.subwaybuilder.id); // even where artiePlacesOnly is set
   });
 
   it('are per guild and per forum, and every named behavior must be live', () => {

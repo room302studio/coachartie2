@@ -78,7 +78,7 @@ Branch `cost-guardrails-2026-09`. Context is epic #97. Persona and restraint rul
   - the scheduler, `/api/observe` (observation summaries and profiles), memory tagging, reflection and social-media behaviour
   - the morning briefing, plus its OpenAI-direct fallback
   - user scores and email drafting
-  - `/chat` from SMS/IRC/Slack/email/launch-countdown and mention-proxy judgment
+  - `/chat` from SMS/IRC/Slack/email and mention-proxy judgment
   - vision, image-gen, TTS/ElevenLabs, the micro-LLM preflight and the openai-research harness
 
   It is now asserted at every call site (`shared/src/utils/kill-switch.ts`). The capabilities queue also drops jobs while muted.

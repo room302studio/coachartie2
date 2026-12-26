@@ -35,9 +35,7 @@ const JUDGMENT_OUTPUT: JsonOutputSpec = {
   },
 };
 
-function buildHelpCriteria(isRoom302: boolean): string {
-  if (isRoom302) {
-    return `Set answer=true ONLY if:
+const HELP_CRITERIA = `Set answer=true ONLY if:
 - Someone is ASKING a direct question they need help answering
 - Someone describes a problem or blocker and is explicitly looking for solutions
 - Someone is confused or stuck and would welcome input
@@ -53,14 +51,7 @@ Set answer=false if:
 
 KEY TEST: Would a thoughtful coworker jump in here unprompted, or would they just nod and let the person continue? If "nod and listen" — set answer=false.
 
-This is a small working team. You're a teammate, not a supervisor. Respond to questions and requests for help. Do NOT volunteer opinions on other people's work unless asked.`;
-  }
-  return `Set answer=true ONLY if:
-- They're clearly asking a SPECIFIC question about the game
-- They have a bug/issue AND are asking for help
-- Your knowledge base EXPLICITLY covers what they're asking about
-- The message is at least 10 words and contains a clear question`;
-}
+You're a teammate, not a supervisor. Respond to questions and requests for help. Do NOT volunteer opinions on other people's work unless asked.`;
 
 /** How the incoming message reached Artie (on-message's response-conditions step). */
 export interface ResponseConditions {
@@ -185,9 +176,7 @@ export async function shouldProactivelyAnswer(
     // Debug: log what context we have
     logger.info(`🔍 Proactive judgment context length: ${guildContext?.length || 0} chars`);
 
-    // Detect guild type for context-appropriate judgment
     const guildId = message.guild?.id;
-    const isRoom302 = guildId === '932719842522443928';
 
     // Fetch user profile: what do we know about this person?
     let relationshipContext = '';
@@ -201,8 +190,6 @@ export async function shouldProactivelyAnswer(
       // Non-fatal — proceed without profile
     }
 
-    const helpCriteria = buildHelpCriteria(isRoom302);
-
     const prompt = `You are a helper bot deciding whether to engage with a message. Be CONSERVATIVE - only answer clear help requests or questions you can genuinely help with.
 
 YOUR KNOWLEDGE BASE:
@@ -215,7 +202,7 @@ MESSAGE FROM @${message.author.username || message.author.displayName || 'unknow
 Respond with JSON only:
 {"answer": true/false, "confidence": 0.0-1.0, "reason": "brief explanation"}
 
-${helpCriteria}
+${HELP_CRITERIA}
 
 Set answer=false if:
 - Short messages (under 6 words) - these are usually banter

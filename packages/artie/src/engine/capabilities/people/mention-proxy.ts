@@ -305,7 +305,7 @@ export const mentionProxyCapability: RegisteredCapability = {
   requiredParams: [],
   examples: [
     '<capability name="mention_proxy" action="list" />',
-    '<capability name="mention_proxy" action="create" data=\'{"target_user_id":"123456","target_username":"ejfox","guild_id":"789","name":"EJ Subway Builder Rep","response_mode":"direct","trigger_type":"any_mention"}\' />',
+    '<capability name="mention_proxy" action="create" data=\'{"target_user_id":"123456","target_username":"ejfox","guild_id":"789","name":"EJ Rep","response_mode":"direct","trigger_type":"any_mention"}\' />',
     '<capability name="mention_proxy" action="list_for_guild" data=\'{"guild_id":"123456789"}\' />',
     '<capability name="mention_proxy" action="update" data=\'{"rule_id":"proxy-123","enabled":false}\' />',
     '<capability name="mention_proxy" action="delete" data=\'{"rule_id":"proxy-123"}\' />',

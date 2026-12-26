@@ -204,7 +204,7 @@ export async function listForumThreads(discordClient: Client, params: Record<str
       messageCount: thread.messageCount || 0,
       createdAt: thread.createdAt?.toISOString(),
       archived: thread.archived,
-      // Lets a caller tell "nothing new here" without fetching the thread (jobs/sb2-nightly.ts).
+      // Lets a caller tell "nothing new here" without fetching the thread (jobs/bug-forum-sweep.ts).
       lastMessageId: thread.lastMessageId ?? null,
     }));
 
@@ -868,7 +868,7 @@ export function createApiRouter(discordClient: Client): Router {
   router.post('/channels/:channelId/messages', async (req: Request, res: Response) => sendResult(res, await sendChannelMessage(discordClient, req.params, req.body)));
 
   // POST /api/channels/:channelId/threads {name, message?, messageId?} - start a public thread
-  // as Artie, never pinging. Room 302 and SB2 pre-alpha only (rules in discord-write.ts).
+  // as Artie, never pinging. `postAnywhere` guilds only (rules in discord-write.ts).
   router.post('/channels/:channelId/threads', async (req: Request, res: Response) => {
     const { name, message, messageId } = req.body ?? {};
     sendResult(res, await createThreadViaApi(discordClient, req.params.channelId, { name, message, messageId }));

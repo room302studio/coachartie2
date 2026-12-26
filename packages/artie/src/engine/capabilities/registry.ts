@@ -640,7 +640,7 @@ export class CapabilityRegistry {
     // sign-off, unless EJ is the one calling and explicitly confirmed. resolveCapabilityAlias already
     // ran, so `name` is canonical here.
     // Two exceptions, both EJ's decisions of 2026-12-09, both limited to new issues and
-    // comments: the nightly SB2 sweep's own writes (approval-gate.ts), and a typed request
+    // comments: the nightly bug-forum sweep's own writes (approval-gate.ts), and a typed request
     // where his policy says it files at once (issue-filing.ts fileDirectly). Either way the
     // canonical params are what is sent.
     const capabilityForDirect = this.capabilities.get(name);

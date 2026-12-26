@@ -38,8 +38,12 @@ Words: a **capability** is something Artie can do; a **tool** is only the wire f
 - Gated actions (money, anything leaving Discord) queue for EJ's approval; owner-only actions
   refuse everyone else. Don't route around either. Three exceptions, all GitHub create_issue /
   add_comment only (EJ, 2026-12-09; `capabilities/issue-filing.ts`, `approval-gate.ts`): EJ's
-  typed requests, anyone's typed request in a Subway Builder place for that place's own repo
-  (5 a day each, `artie-filed`), and the nightly SB2 sweep. Voice/scribe proposals keep cards.
+  typed requests, anyone's typed request in a guild with `membersFileIssues`, for that place's own
+  repo (5 a day each, `artie-filed`), and the nightly bug-forum sweep. Voice/scribe proposals keep
+  cards.
+- No server's name, id or repo in code or prompts. What differs between servers is a setting on
+  `GuildConfig` (`shared/config/guilds.ts`), and what Artie knows about a project comes from
+  GitHub and its channels.
 
 ## Build, test, deploy
 

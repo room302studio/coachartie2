@@ -5,6 +5,7 @@ import {
   AUTONOMOUS_TIMEOUT_PER_TARGET_PER_DAY,
   AUTONOMOUS_TIMEOUT_PER_GUILD_PER_HOUR,
 } from './moderation-service.js';
+import { GUILD_CONFIGS } from '../../shared/config/guilds.js';
 import { isProtectedUser } from '../../shared/config/protected-users.js';
 import { isStaffRole } from '../../shared/staff-role.js';
 import { type ApiResult, sendResult } from '../../shared/api-result.js';
@@ -25,7 +26,8 @@ import {
 // moderation tool.
 const reply = (status: number, body: any): ApiResult => ({ status, body });
 
-const SUBWAY_BUILDER_GUILD_ID = '1420846272545296470';
+/** The server a call means when it names none (from a DM, say): the one with a warden. */
+const DEFAULT_GUILD_ID = Object.values(GUILD_CONFIGS).find((c) => c.warden)?.id ?? '';
 
 // Discord user IDs that can never be moderated, in addition to the
 // username-based list in config/protected-users.ts
@@ -45,7 +47,7 @@ async function fetchModeratableMember(
   guildId: string,
   userId: string
 ): Promise<{ ok: true; member: any } | { ok: false; error: string; status: number }> {
-  const guild = client.guilds.cache.get(guildId || SUBWAY_BUILDER_GUILD_ID);
+  const guild = client.guilds.cache.get(guildId || DEFAULT_GUILD_ID);
   if (!guild) {
     return { ok: false, error: 'This server is not available to Artie (guild not found in the Discord client).', status: 500 };
   }
@@ -99,7 +101,7 @@ export async function resolveTarget(
   // (a cached nickname may be stale; the member could have renamed) (Codex).
   const searchFresh: MemberCandidate[] = [];
 
-  const guild = client.guilds.cache.get(guildId || SUBWAY_BUILDER_GUILD_ID);
+  const guild = client.guilds.cache.get(guildId || DEFAULT_GUILD_ID);
   if (guild) {
     // Cache first (free), then the REST search (prefix match on username/nickname). Never a
     // full member list fetch: that is huge on a big guild and needs a privileged intent.
@@ -218,11 +220,11 @@ export async function timeoutMember(client: any, body: any): Promise<ApiResult> 
       return reply(gate.status, { error: gate.error });
     }
 
-    // fetchModeratableMember already defaults to Subway Builder when guildId is missing
+    // fetchModeratableMember already defaults to the warden guild when guildId is missing
     // (fetchModeratableMember/resolveUserId both do), so the per-guild counter has to use
-    // the SAME resolved guild — otherwise a no-guild timeout acts in Subway Builder but is
+    // the SAME resolved guild — otherwise a no-guild timeout acts in that guild but is
     // recorded under `null`, never counting toward that guild's hourly cap.
-    const effectiveGuildId = guildId || SUBWAY_BUILDER_GUILD_ID;
+    const effectiveGuildId = guildId || DEFAULT_GUILD_ID;
 
     const now = new Date();
     const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();

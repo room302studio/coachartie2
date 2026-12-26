@@ -99,7 +99,7 @@ export async function pollTarget(params: Record<string, unknown>, context?: Capa
   if (!(await gateway.mayPostElsewhere(guildId)) || !isOwner(String(context?.userId ?? ''))) {
     return {
       ok: false,
-      error: 'I only post polls in the channel we are talking in (EJ can send one elsewhere in Room 302 or the SB2 alpha server)',
+      error: 'I only post polls in the channel we are talking in (EJ can send one elsewhere, in servers that allow it)',
     };
   }
   // Channel privacy: EJ's own request only when the turn hasn't read outside text

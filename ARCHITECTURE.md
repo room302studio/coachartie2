@@ -20,7 +20,7 @@
 packages/artie/        The bot (below).
 packages/brain/        Nuxt dashboard: a submodule, its own PM2 app (coach-artie-brain).
 packages/discord/      Leftovers: register-commands.ts (slash command registration) and data/
-                       (casino ledger, launch state: live, see shared/paths.ts).
+                       (casino ledger: live, see shared/paths.ts).
 docs/                  COST-GUARDRAILS.md (live), notes/ (feature notes, the cutover record),
                        great/, archive/ (superseded; history only).
 reference-docs/        Guild knowledge the model reads at runtime (room302studio/,

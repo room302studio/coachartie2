@@ -16,7 +16,7 @@
  * their cwd is.
  *
  * Env var overrides that existed before this module keep winning, exactly as they did before:
- * `KILL_SWITCH_PATH`, `STRIKE_PATH`, `STEAM_REVIEW_NOTES_PATH`, `CASINO_LEDGER_PATH`,
+ * `KILL_SWITCH_PATH`,`STEAM_REVIEW_NOTES_PATH`, `CASINO_LEDGER_PATH`,
  * `DATABASE_PATH`, `LOGS_DIR`, `APP_ROOT` (guild-knowledge search only — the Docker-era
  * `APP_ROOT`/`/app` fallback for REPO_ROOT itself is gone now that Docker is: see the
  * `findRepoRoot` doc comment).
@@ -91,12 +91,6 @@ export function getKillSwitch(): string {
   return process.env.KILL_SWITCH_PATH || join(REPO_ROOT, 'KILL_SWITCH');
 }
 
-/** The self-imposed "won't speak in #prison until defended" strike file. `STRIKE_PATH` env
- * wins. Lazy — see the hoisting note above. */
-export function getStrikeMode(): string {
-  return process.env.STRIKE_PATH || join(REPO_ROOT, 'STRIKE_MODE');
-}
-
 /**
  * The Steam review intelligence notes file. `STEAM_REVIEW_NOTES_PATH` env overrides the
  * *relative* suffix (today's default: `reference-docs/subwaybuilder/steam-review-notes.md`),
@@ -117,10 +111,6 @@ export function getCasinoLedger(): string {
     process.env.CASINO_LEDGER_PATH || join(REPO_ROOT, 'packages/discord/data/casino-ledger.json')
   );
 }
-
-/** The Steam launch countdown's posted-milestones state. No env override existed before, so
- * this is safe as an eager const. */
-export const LAUNCH_STATE = join(REPO_ROOT, 'packages/discord/data/launch-countdown-state.json');
 
 /** The sqlite DB. `DATABASE_PATH` env wins, same as before. Lazy — see the hoisting note above;
  * this is the export the hoisting trap bites hardest, since `test-setup.ts` sets

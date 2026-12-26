@@ -8,9 +8,10 @@
  *    the turn has read outside content (taint) AND the repo is not this place's own repo, the
  *    card from #108 stays, because that is the one case where injected text could aim a write
  *    somewhere he did not expect.
- *  - Anyone else, typed, in a Subway Builder place (one whose issues go to subway-builder-2 or
- *    metro-maker4): the same two actions file immediately, only in that place's repo, at most
- *    5 a person a day. Past that, or for any other repo, it is gated exactly as before.
+ *  - Anyone else, typed, in a place that has its own issue repo in a guild with
+ *    `membersFileIssues` (shared/config/guilds.ts): the same two actions file immediately, only
+ *    in that place's repo, at most 5 a person a day. Past that, or for any other repo, it is
+ *    gated exactly as before.
  *  - Everything else is as before: other places, other actions (close, update, labels), other
  *    tools. The scribe's voice-chat proposals keep their Create/Skip cards: they are not a
  *    typed turn, so nothing here applies to them.
@@ -28,7 +29,7 @@
 import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { isOwner } from '../../shared/config/owner.js';
-import { issueRepoFor, SB2_REPO, SB_REPO } from '../../shared/config/guilds.js';
+import { getGuildConfig, issueRepoFor } from '../../shared/config/guilds.js';
 import { plainForGitHub } from '../../shared/github-writes.js';
 import { filedCloseRow } from '../../shared/filed-issue-buttons.js';
 import { filedSince, recordFiled } from '../../shared/db/filed-issues-store.js';
@@ -38,7 +39,6 @@ import * as gateway from '../../gateway/api.js';
 export const CHAT_SOURCE = 'chat';
 export const AUTO_FILED_LABEL = 'artie-filed';
 const DIRECT_ACTIONS: readonly string[] = ['create_issue', 'add_comment'];
-const SUBWAY_BUILDER_REPOS: readonly string[] = [SB2_REPO, SB_REPO];
 const MAX_PER_PERSON_PER_DAY = 5;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SAME_CALL_MS = 10 * 60 * 1000;
@@ -69,10 +69,10 @@ export function placeRepo(context: Place | undefined): string | null {
   return issueRepoFor(context.guildId, channelName);
 }
 
-/** True where issues go to one of the Subway Builder repos. */
-export function inSubwayBuilderPlace(context: Place | undefined): boolean {
-  const repo = placeRepo(context);
-  return repo !== null && SUBWAY_BUILDER_REPOS.includes(repo);
+/** True where anyone may file: the place has its own repo and its guild allows it. */
+export function membersMayFile(context: Place | undefined): boolean {
+  if (!context?.guildId || !getGuildConfig(context.guildId)?.membersFileIssues) return false;
+  return placeRepo(context) !== null;
 }
 
 /**
@@ -122,7 +122,7 @@ export function fileDirectly(
   const place = placeRepo(context);
   const owner = isOwner(userId);
   if (owner && tainted && repo !== place) return null;
-  if (!owner && (place === null || !SUBWAY_BUILDER_REPOS.includes(place) || repo !== place)) return null;
+  if (!owner && (!membersMayFile(context) || repo !== place)) return null;
 
   const title = filedTitle(action, params);
   const key = JSON.stringify([userId, repo, action, params.issueNumber ?? null, title]);
@@ -262,7 +262,7 @@ export async function prepareDirectFiling(
     })
     .join('\n');
   out.body =
-    `${body.trimEnd()}\n\n---\n<sub>Filed by Coach Artie from a request in the Subway Builder Discord, ` +
+    `${body.trimEnd()}\n\n---\n<sub>Filed by Coach Artie from a request on Discord, ` +
     `not reviewed by a person. If this is noise, close it.</sub>\n${ARTIE_WRITE_MARKER}`;
   if (action === 'create_issue') {
     out.title = breakMentions(String(params.title ?? ''));

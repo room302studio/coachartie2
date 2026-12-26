@@ -92,7 +92,7 @@ export const discordSendMessageCapability: RegisteredCapability = {
   },
   supportedActions: ['send_message', 'edit_message', 'delete_message', 'pin_message', 'unpin_message'],
   description:
-    'send_message: post to a channel in Room 302 or the SB2 pre-alpha server (from a conversation in that ' +
+    'send_message: post to another channel, in servers that allow it (from a conversation in that ' +
     'server; EJ may also do it from his DM); ' +
     'add buttons and/or options to put clickable buttons, form buttons or a dropdown under the post. ' +
     'edit_message: fix a message YOU already sent in this server (channelId + messageId + message, ' +

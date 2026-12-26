@@ -1,6 +1,7 @@
 import { logger } from '../../../shared/logger.js';
 import { getSyncDb } from '../../../shared/db/client.js';
-import { RegisteredCapability } from '../registry.js';
+import { GUILD_CONFIGS } from '../../../shared/config/guilds.js';
+import type { CapabilityContext, RegisteredCapability } from '../registry.js';
 
 /**
  * Community Analytics capability
@@ -69,10 +70,9 @@ function timeAgo(dateStr: string): string {
 
 // ── Guild ID resolution (messages table stores both names and snowflakes) ──
 
-const GUILD_MAP: Record<string, string[]> = {
-  '932719842522443928': ['932719842522443928', 'Room 302 Studio'],
-  '1420846272545296470': ['1420846272545296470', 'Subway Builder', 'Subwaybuilder'],
-};
+const GUILD_MAP: Record<string, string[]> = Object.fromEntries(
+  Object.values(GUILD_CONFIGS).map((c) => [c.id, [c.id, c.name]])
+);
 
 function getGuildVariants(guildId: string): string[] {
   // Direct match on ID
@@ -624,7 +624,7 @@ Actions:
 - engagement_summary: Community health dashboard — DAU trends, conversation stats, growth
 
 Parameters (all optional):
-- guild_id: Discord guild snowflake ID (defaults to context guild)
+- guild_id: Discord server id or name (defaults to this server; needed in a DM)
 - time_range: "7d", "30d", "90d", "365d", "all", "1w", "3mo", "1y" etc.
 - user_id: Discord user snowflake ID (for user_profile)
 - limit: max results for top-N queries (default 10)
@@ -632,7 +632,7 @@ Parameters (all optional):
 Use this when someone asks about community patterns, user activity, popular channels, or engagement metrics.`,
   requiredParams: [],
   examples: [
-    '<capability name="community-analytics" action="activity_patterns" data=\'{"guild_id":"1420846272545296470","time_range":"90d"}\' />',
+    '<capability name="community-analytics" action="activity_patterns" data=\'{"guild_id":"123456789012345678","time_range":"90d"}\' />',
     '<capability name="community-analytics" action="top_contributors" data=\'{"time_range":"30d","limit":10}\' />',
     '<capability name="community-analytics" action="engagement_summary" data=\'{"time_range":"90d"}\' />',
     '<capability name="community-analytics" action="user_profile" data=\'{"user_id":"272782606347796481"}\' />',
@@ -641,7 +641,7 @@ Use this when someone asks about community patterns, user activity, popular chan
     '<capability name="community-analytics" action="topic_trends" data=\'{"time_range":"30d"}\' />',
   ],
 
-  handler: async (params: any) => {
+  handler: async (params: any, _content: string | undefined, context?: CapabilityContext) => {
     const {
       action = 'engagement_summary',
       guild_id,
@@ -650,7 +650,11 @@ Use this when someone asks about community patterns, user activity, popular chan
       limit = 10,
     } = params as AnalyticsParams;
 
-    const guildId = guild_id || params.context?.guildId || params.guildId || '1420846272545296470';
+    const guildId: string = guild_id || context?.guildId || params.guildId || '';
+    if (!guildId && action !== 'github_activity') {
+      const names = Object.values(GUILD_CONFIGS).map((c) => c.name);
+      return `Which server? Pass guild_id as one of: ${names.join(', ')}.`;
+    }
 
     logger.info(`📈 Community analytics: ${action} (guild=${guildId}, range=${time_range})`);
 

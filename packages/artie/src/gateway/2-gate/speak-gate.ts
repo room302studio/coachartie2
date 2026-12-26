@@ -6,7 +6,7 @@ import type { Message } from 'discord.js';
  *
  * Opus runs only when Artie was addressed: @mentioned, replied to, or DMed. Anything else that
  * the existing routing would have answered unprompted (a proactive answer, a respondToAll
- * persona, the strike-lift bit) must first get a YES from the cheap pre-generation judgment,
+ * persona) must first get a YES from the cheap pre-generation judgment,
  * and if that judgment errors the answer is NO. "When in doubt, stay quiet" — the standing
  * constraint from #97: fewer, better-timed messages, never a more talkative bot.
  *

@@ -54,16 +54,10 @@ import { getJarTippedUsd } from '../budget/jar-earnings.js';
 import { addPeople } from './sources/people.js';
 import { getLastTimeFacts, lastTimeLine, promisesLine } from './sources/last-time.js';
 import { listOpenPromises, withApprovalStatus } from '../../shared/db/promise-store.js';
-import { issueRepoFor, issueRepoLine } from '../../shared/config/guilds.js';
+import { getGuildConfig, issueRepoFor, issueRepoLine } from '../../shared/config/guilds.js';
 import { followedReposLine } from '../followed-repos.js';
 import { isSmsChannelKey, recentTexts } from '../../shared/sms-history.js';
 import { audienceFor, destinationOfTurn } from '../privacy.js';
-
-// Guild ID to context path mapping (mirrors Discord guild-whitelist.ts)
-const GUILD_CONTEXT_PATHS: Record<string, string> = {
-  '1420846272545296470': 'reference-docs/guild-prompts/subwaybuilder.md',
-  '932719842522443928': 'reference-docs/guild-prompts/room302studio.md',
-};
 
 /** Source name for guild knowledge, which gets its own cached system message. */
 const GUILD_KNOWLEDGE_SOURCE = 'guild_knowledge';
@@ -917,7 +911,7 @@ Important:
     }
 
     // Look up path
-    const contextPath = GUILD_CONTEXT_PATHS[guildId];
+    const contextPath = getGuildConfig(guildId)?.contextPath;
     if (!contextPath) {
       return null;
     }

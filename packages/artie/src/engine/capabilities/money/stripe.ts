@@ -80,7 +80,7 @@ export const stripePaymentsCapability: RegisteredCapability = {
     'Use deactivate_payment_link with linkId to kill a link you regret.',
   requiredParams: [],
   examples: [
-    '<capability name="stripe" action="create_payment_link" name="Subway Builder Map Commission" amount="25" description="Custom map review by Artie" />',
+    '<capability name="stripe" action="create_payment_link" name="Portfolio Review" amount="25" description="Written review by Artie" />',
     '<capability name="stripe" action="deactivate_payment_link" linkId="plink_abc123" />',
   ],
 

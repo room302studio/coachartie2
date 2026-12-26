@@ -107,7 +107,7 @@ export function canonicalGithubWrite(
   if (!repo) {
     problems.push(`Missing required parameter "repo" (owner/repository) for github:${action}.`);
   } else if (!REPO_FORMAT.test(repo)) {
-    problems.push(`Invalid repo "${repo}". Use "owner/repository", e.g. "Subway-Builder/metro-maker4".`);
+    problems.push(`Invalid repo "${repo}". Use "owner/repository", e.g. "octocat/hello-world".`);
   } else {
     params.repo = repo;
   }
