@@ -280,7 +280,7 @@ export function prefixIsWarm(prefix: string, now: number = Date.now()): boolean 
  * only pays when another request reads the prefix back, so each round asks whether one is in
  * sight:
  *  - an earlier round of this turn already marked it: keep reading that entry;
- *  - the message reads like a tool request, or the thread is busy: mark from round 1;
+ *  - the message carries a link or a file to read, or the thread is busy: mark from round 1;
  *  - otherwise the turn was expected to be a lone answer. If it loops anyway, the usual shape
  *    is one call and then the answer, and a write on that answer round is read by nobody. Only
  *    a round that loaded tools or made two or more calls points at a further round.

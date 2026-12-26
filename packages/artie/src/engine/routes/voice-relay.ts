@@ -49,15 +49,16 @@ const HELLO_WAIT_MS = 2_500;
 const RECALL_BUDGET_MS = 300;
 // Memories once at the start and again on each turn: first word still 0.67-0.76 s (2026-12-21).
 const MEMORY_TOKENS = 600;
-// Only a goodbye at the end of what they said ("ok, talk soon!"), not "don't hang up yet".
-const GOODBYE = /\b(good ?bye|bye( bye| now)?|talk (to you )?(soon|later)|gotta go)[\s.!,]*$/i;
+// The model ends its reply with this when the call is over. One character, so stripping it
+// per token keeps it off the line without holding any words back.
+const HANG_UP_MARK = '§';
 
 const RULES = `You are on a live phone call. Everything you write is spoken aloud the moment you write it.
 - Talk like a person on the phone: one or two short sentences, under about 30 words, then let them talk. Go longer only if they ask for a story or detail.
 - Never use lists, markdown, emoji, links, stage directions or anything that can't be said out loud. Say numbers and times the way people say them.
 - Just talk. Nothing you say here runs a tool or takes an action, so never claim you looked something up or did something. Don't bring that up on your own; only if they ask you to do something, tell them to text it to you and you'll take care of it.
 - The words you hear came from speech-to-text and can be wrong; if something sounds garbled, ask.
-- If they say goodbye, say a short warm goodbye.`;
+- If they're ending the call now, say a short warm goodbye and end your reply with ${HANG_UP_MARK}, which hangs up and is never spoken. Only then: not when they just mention goodbyes or aren't done yet.`;
 
 interface ExpectedCall {
   person: Person;
@@ -143,7 +144,7 @@ function socketKey(req: IncomingMessage): string {
 
 /** Strip what a voice can't say. Applied per token, so only single characters. */
 function speakable(token: string): string {
-  return token.replace(/[*_`#~|]/g, '');
+  return token.replace(/[*_`#~|]/g, '').replaceAll(HANG_UP_MARK, '');
 }
 
 function send(ws: WebSocket, message: Record<string, unknown>): void {
@@ -338,7 +339,7 @@ class Call {
     logger.warn(
       `Voice relay: ${this.person.name} heard the first word in ${firstTokenMs} ms (memory ${recallMs} ms, ${spoken.length} chars, ${Date.now() - started} ms total)`
     );
-    if (GOODBYE.test(text)) {
+    if (spoken.includes(HANG_UP_MARK)) {
       // Let the goodbye finish playing first: ending the session cuts the audio.
       const speakMs = 800 + spoken.length * 70;
       this.goodbye = setTimeout(() => this.hangUp('goodbye'), speakMs);

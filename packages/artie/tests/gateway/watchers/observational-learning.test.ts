@@ -62,13 +62,9 @@ describe('observer scope (OBSERVATION_GUILD_IDS, OBSERVATION_PROFILES_ONLY)', ()
 });
 
 describe('isNonEventSummary', () => {
-  it('rejects summaries that record nothing happened', () => {
-    expect(
-      isNonEventSummary(
-        'In the previous dialogue between Coach Artie and the user, no specific background details or user tendencies were mentioned. No correlations…'
-      )
-    ).toBe(true);
-    expect(isNonEventSummary('Nothing notable was discussed in this brief exchange.')).toBe(true);
+  it('rejects the NOTHING reply and empty summaries', () => {
+    expect(isNonEventSummary('NOTHING')).toBe(true);
+    expect(isNonEventSummary('Nothing.\n')).toBe(true);
     expect(isNonEventSummary('')).toBe(true);
   });
 
