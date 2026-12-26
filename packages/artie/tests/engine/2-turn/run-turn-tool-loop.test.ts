@@ -3,7 +3,7 @@
  *
  * The real pipeline runs (context assembly against the in-memory DB, the real registry, the
  * real openrouter request path); only the OpenAI client (the HTTP boundary) and the model
- * catalog are mocked. Messages are under 20 chars, so preflight skips its micro-LLM.
+ * catalog are mocked.
  */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 
@@ -108,6 +108,8 @@ describe('the native tool loop', () => {
       'discord-ui',
       'memory',
       'promises',
+      'relay',
+      'scheduler',
       'web',
       'load_tools',
     ]);
@@ -233,9 +235,8 @@ describe('the native tool loop', () => {
 
   it('an auto-routed turn is routed once: later rounds go to the model that answered, auto only if it fails', async () => {
     const spec = 'auto:high:anthropic/claude-opus-5.5,anthropic/claude-sonnet-5';
-    const before = { smart: process.env.SMART_MODEL, simple: process.env.SIMPLE_CHAT_MODEL };
+    const before = process.env.SMART_MODEL;
     process.env.SMART_MODEL = spec;
-    process.env.SIMPLE_CHAT_MODEL = spec;
     const tasks = capabilityRegistry.get('tasks', 'list');
     const handler = vi.spyOn(tasks, 'handler').mockResolvedValue('3 open todos');
     const toolCall = (id: string) =>
@@ -272,12 +273,10 @@ describe('the native tool loop', () => {
       expect(fourth.plugins[0]).toMatchObject({ id: 'auto-router' });
     } finally {
       handler.mockRestore();
-      for (const [key, value] of [['SMART_MODEL', before.smart], ['SIMPLE_CHAT_MODEL', before.simple]] as const) {
-        if (value === undefined) {
-          delete process.env[key];
-        } else {
-          process.env[key] = value;
-        }
+      if (before === undefined) {
+        delete process.env.SMART_MODEL;
+      } else {
+        process.env.SMART_MODEL = before;
       }
     }
   }, 30000);

@@ -181,7 +181,8 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
         }
       }
 
-      if (message.source === 'sms') {
+      // The turn after a phone call isn't something they texted; the call is already stored.
+      if (message.source === 'sms' && message.context?.fromCall !== true) {
         storeText(message.userId, 'them', message.message);
       }
 

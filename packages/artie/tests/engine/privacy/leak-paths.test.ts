@@ -842,6 +842,9 @@ describe('the destination: an owner id is not EJ\'s DM unless the channel is one
     expect(privacy.destinationFor(await privacy.ownDmPlace(ALICE))).toEqual({ kind: 'dm', userId: ALICE, channelId: `dm-${ALICE}` });
     // The DM can't be found: no channel, fail closed.
     gatewayMock.state.dmOf = {};
+    // Their own text thread is as private as the DM; someone else's thread is not theirs.
+    expect(privacy.destinationFor({ userId: OWNER_USER_ID, channelId: `sms:${OWNER_USER_ID}` })).toEqual({ kind: 'owner-dm' });
+    expect(privacy.destinationFor({ userId: OWNER_USER_ID, channelId: `sms:${ALICE}` })).not.toEqual({ kind: 'owner-dm' });
     const lost = await privacy.ownDmPlace(OWNER_USER_ID);
     expect(lost).toEqual({ userId: OWNER_USER_ID });
     expect(privacy.destinationFor(lost).kind).not.toBe('owner-dm');

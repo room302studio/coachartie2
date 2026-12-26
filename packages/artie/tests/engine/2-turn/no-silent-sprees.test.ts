@@ -157,7 +157,7 @@ afterEach(() => {
 });
 
 describe('a one-word DM that sets off a tool spree', () => {
-  it('is cut short, capped on load_tools, and still answered', async () => {
+  it('is cut short and still answered', async () => {
     scriptedModel('Why what? Nothing in the logs or my notes points at a question I left open.');
 
     const reply = await turnRunner.orchestrateMessage(dm() as never);
@@ -167,8 +167,9 @@ describe('a one-word DM that sets off a tool spree', () => {
     const looping = requests.filter((p) => p.tool_choice === 'auto');
     const finals = requests.filter((p) => p.tool_choice === 'none');
 
-    // Seven different tools and no text by round 4 (of the nine that ran in prod): final answer.
-    expect(looping).toHaveLength(4);
+    // Seven different tools and no text by round 5 (of the nine that ran in prod): final answer.
+    // Loading a tool doesn't count as using one.
+    expect(looping).toHaveLength(5);
     // The forced final came back as tool calls and no text, so one named model was asked once.
     expect(finals.map((p) => p.model)).toEqual([expect.not.stringMatching(NAMED), NAMED]);
     for (const final of finals) {
@@ -177,16 +178,6 @@ describe('a one-word DM that sets off a tool spree', () => {
     // It answers from what the tools returned.
     const toolResults = finals[1].messages.filter((m) => m.role === 'tool').map((m) => String(m.content));
     expect(toolResults.some((r) => r.includes('Nothing relevant found.'))).toBe(true);
-
-    // load_tools: two calls load, six tools at most, and the third is told the budget is spent.
-    const loadResults = toolResults.filter((r) => /^(Loaded|Already loaded|Not available|Not loaded|The tool budget)/.test(r));
-    expect(loadResults).toHaveLength(3);
-    expect(loadResults[2]).toBe('The tool budget for this turn is spent; answer with what you have.');
-    const loadedNames = loadResults.flatMap((r) => (/Loaded: ([^.]*)\./.exec(r)?.[1] ?? '').split(', ').filter(Boolean));
-    expect(loadedNames.length).toBeGreaterThan(0);
-    expect(loadedNames.length).toBeLessThanOrEqual(6);
-    const offeredAtTheEnd = (finals[1].tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
-    expect(offeredAtTheEnd).not.toContain('scheduler');
   }, 30000);
 
   it('stays silent only when the named model has nothing either', async () => {
@@ -195,7 +186,7 @@ describe('a one-word DM that sets off a tool spree', () => {
     expect(String(reply ?? '').trim()).toBe('');
     const requests = createMock.mock.calls.map((c) => c[0] as WireRequest).filter((p) => p.tools);
     // One retry, one model, one request: its empty answer is final. No ladder, no new rounds.
-    expect(requests.filter((p) => p.tool_choice === 'auto')).toHaveLength(4);
+    expect(requests.filter((p) => p.tool_choice === 'auto')).toHaveLength(5);
     const finals = requests.filter((p) => p.tool_choice === 'none').map((p) => p.model);
     expect(finals.slice(1)).toEqual([NAMED]);
 

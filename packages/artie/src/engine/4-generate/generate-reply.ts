@@ -4,7 +4,6 @@ import { stripChatPrefixes, stripInternalMarkup } from '../../shared/clean-llm-o
 import { openRouterService } from './openrouter.js';
 import { promptStore } from '../3-context/prompt-store.js';
 import { contextAssembler } from '../3-context/assemble.js';
-import { preflightAnalyzer } from './preflight.js';
 import { getBrownoutMode, applyBrevityNote, brownoutRoute } from '../budget/brownout.js';
 import { isAutoRouted, resolveModelSpec } from '../../shared/model-spec.js';
 import { experimentManager } from '../3-context/experiments.js';
@@ -57,8 +56,8 @@ class ReplyGenerator {
   }
 
   /**
-   * The native tool turn: the prepared prompt (preflight, context assembly, complexity route,
-   * brownout model/max_tokens/brevity note), then runToolLoop with openrouter's
+   * The native tool turn: the prepared prompt (context assembly, brownout
+   * model/max_tokens/brevity note), then runToolLoop with openrouter's
    * generateWithTools and the given executeTool. Tool turns are non-streaming; the caller
    * hands the final text to onPartialResponse.
    *
@@ -222,7 +221,8 @@ class ReplyGenerator {
           },
           deadlineAt: deps.deadlineAt,
           countAs: (toolName) => {
-            if (toolName === LOAD_TOOLS) return LOAD_TOOLS;
+            // Picking up a tool isn't using one.
+            if (toolName === LOAD_TOOLS) return undefined;
             const name = String(resolveCapabilityAlias(toolName, '', undefined, { log: false }).name);
             if (capabilityRegistry.has(name)) return name;
             return undefined;
@@ -308,8 +308,8 @@ class ReplyGenerator {
   }
 
   /**
-   * Everything before the first generate: preflight, the base system prompt, context
-   * assembly, the complexity route and brownout (model, max_tokens, brevity).
+   * Everything before the first generate: the base system prompt, context assembly, and
+   * brownout (model, reasoning, brevity).
    */
   private async prepareTurn(
     message: IncomingMessage,
@@ -321,10 +321,6 @@ class ReplyGenerator {
     brownout: Awaited<ReturnType<typeof getBrownoutMode>>;
   }> {
     {
-      // Use micro LLM for smart preflight analysis
-      // No regex heuristics - let a cheap fast model make intelligent decisions
-      const preflight = await preflightAnalyzer.analyze(message.message);
-
       // Get base capability instructions template
       const baseInstructions = await promptStore.getCapabilityInstructions(message.message);
 
@@ -381,21 +377,10 @@ class ReplyGenerator {
         }
       );
 
-      // Complexity-routed model selection (Anthropic "routing" pattern): the preflight
-      // micro-LLM already classifies every message, but we were sending EVERYTHING to
-      // SMART_MODEL — every one-liner in a busy channel rode Opus, which is where the
-      // 180s job deadline kept killing replies. Simple banter now takes a fast-but-good
-      // model; anything moderate/complex (or unclassified) keeps the smart model.
-      const simpleChatModel = process.env.SIMPLE_CHAT_MODEL || 'anthropic/claude-sonnet-5';
-      // Texts always get the smart model: they're one-on-one with someone EJ introduced, and the
-      // short questions were the ones that came back cold from the router's pick (2026-12-21).
-      const routeSimple = preflight.complexity === 'simple' && message.source !== 'sms';
-      let smartModel: string;
-      if (routeSimple) {
-        smartModel = simpleChatModel;
-      } else {
-        smartModel = openRouterService.selectSmartModel();
-      }
+      // One model for every message. Short ones used to go to a cheaper pick, so he changed
+      // voice between one line and the next, and the short questions ("who is this?") were the
+      // ones that most needed him. Cost is brownout's job, below.
+      let smartModel = openRouterService.selectSmartModel();
 
       // Brownout (see brownout.ts): the mode is the more conservative of credit runway and
       // today's spend vs DAILY_BUDGET_USD. Lean/critical = brevity note + reasoning off; the
@@ -421,15 +406,7 @@ class ReplyGenerator {
         brownout.mode
       );
 
-      let routeLabel: string;
-      if (routeSimple) {
-        routeLabel = 'SIMPLE';
-      } else {
-        routeLabel = preflight.complexity.toUpperCase();
-      }
-      logger.warn(
-        `🎯 Model route: ${routeLabel} → ${smartModel} (${modelAwareMessages.length} messages)`
-      );
+      logger.info(`🎯 Model: ${smartModel} (${modelAwareMessages.length} messages)`);
 
       // No maxTokens here: the wire ceiling is openrouter.ts wireMaxTokens, high enough never
       // to bind. Length is steered by the brevity note; thinking gets its own budget so it can

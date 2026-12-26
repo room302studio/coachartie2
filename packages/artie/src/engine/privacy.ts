@@ -20,6 +20,7 @@ import * as gateway from '../gateway/api.js';
 import { isOwner } from '../shared/config/owner.js';
 import { ensureOriginColumns, type LabeledTable } from '../shared/db/origin-columns.js';
 import { isTaintedTurn } from '../shared/pending-actions.js';
+import { smsChannelKey } from '../shared/sms-history.js';
 import {
   mayShow,
   needsPublicSideMark,
@@ -97,7 +98,7 @@ export function originFor(place: Place | null | undefined): Origin {
 /**
  * Where a reply to `place` lands. In a guild, a channel the gateway can't place is treated
  * as public. With no guild it is a DM: EJ's sees everything, but only when the gateway says
- * the channel really is a DM; an owner id with a channel nobody can place (or none) gets
+ * the channel really is a DM, or it is their own text thread; an owner id with a channel nobody can place (or none) gets
  * public rows only (fail closed: a tool or job passing EJ's id is not EJ's DM). Anyone
  * else's DM sees public rows and their own.
  */
@@ -116,7 +117,8 @@ export function destinationFor(place: Place | null | undefined): Destination {
   if (!guildId) {
     const userId = String(place?.userId || '');
     if (userId && isOwner(userId)) {
-      if (known && known.dm) {
+      // Texts and calls: the reply goes to the number linked to them, so it is as private as a DM.
+      if ((known && known.dm) || channelId === smsChannelKey(userId)) {
         return { kind: 'owner-dm' };
       }
       return { kind: 'dm', userId: NOBODY, channelId: null };

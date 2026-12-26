@@ -4,10 +4,14 @@ import { randomBytes } from 'crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { logger } from '../../shared/logger.js';
 import { canonicalUserId, type Person } from '../../shared/identity.js';
+import { isOk } from '../../shared/api-result.js';
+import { recentTexts, smsChannelKey, storeText, textContext } from '../../shared/sms-history.js';
+import { submitTurn } from '../1-intake/turns.js';
 import { openRouterService } from '../4-generate/openrouter.js';
 import { promptStore } from '../3-context/prompt-store.js';
 import { stripUserMessagePlaceholder } from '../3-context/prompt-cache.js';
 import { peopleLine } from '../3-context/sources/people.js';
+import { stripXmlToolTeaching } from '../3-context/xml-teaching.js';
 import { MemoryRecaller } from '../memory/recall.js';
 import { SEES_EVERYTHING, type Destination } from '../privacy.js';
 import { isOwner } from '../../shared/config/owner.js';
@@ -17,16 +21,18 @@ import { signatureOk } from './sms-inbound.js';
  * Live phone calls over Twilio ConversationRelay. Twilio does the ears and the mouth
  * (Deepgram speech-to-text, ElevenLabs voice, barge-in); this socket only gets finished
  * sentences and streams Artie's words back as the model writes them, so he starts talking
- * well under a second after you stop. The old Gather path (voice-call.ts) waited for a whole
- * engine turn and then a whole Polly read, which is the 1990s delay EJ rated a C-.
+ * well under a second after you stop.
  *
  * Locks: Twilio's signature on the upgrade, and a one-time key in the socket URL that
  * /voice/answer minted for that call (an outbound call Artie placed to a linked person). The
  * key makes every signature unique and is spent on setup, so a captured header can't reopen
- * a call. No tools run from a call: speech-to-text mishears, and nobody typed anything.
+ * a call. No tools run during a call. When it ends, the transcript becomes one ordinary text
+ * turn (followUp), so the call is in the same history as their texts and he can keep his word.
+ * Speech-to-text mishears and nobody typed anything, so that turn is tainted (run-turn.ts):
+ * his own notes and reminders work, anything that reaches further is refused or needs a card.
  *
  * Env: VOICE_MODEL and VOICE_REASONING (default Opus 5, thinking off), VOICE_RELAY_VOICE
- * (Twilio's ElevenLabs voice string), VOICE_RELAY=off for the old Gather loop.
+ * (Twilio's ElevenLabs voice string).
  */
 
 const PATH = '/voice/relay';
@@ -36,7 +42,10 @@ const PATH = '/voice/relay';
 const DEFAULT_MODEL = 'anthropic/claude-opus-5';
 // Artie's own ElevenLabs voice (capabilities/speech.ts), on the v4 model Twilio calls fastest.
 const DEFAULT_VOICE = 'khYwAWwYSjlxlcrwGQ16-v4';
-const HISTORY_TURNS = 24;
+// A 20-minute call fits; it used to forget its own beginning after a dozen exchanges.
+const HISTORY_TURNS = 200;
+const TEXTS_BEFORE_CALL = 12;
+const TRANSCRIPT_CHARS = 8_000;
 const SETUP_WAIT_MS = 10_000;
 const IDLE_END_MS = 2 * 60_000;
 const MAX_CALL_MS = 20 * 60_000;
@@ -56,7 +65,7 @@ const HANG_UP_MARK = '§';
 const RULES = `You are on a live phone call. Everything you write is spoken aloud the moment you write it.
 - Talk like a person on the phone: one or two short sentences, under about 30 words, then let them talk. Go longer only if they ask for a story or detail.
 - Never use lists, markdown, emoji, links, stage directions or anything that can't be said out loud. Say numbers and times the way people say them.
-- Just talk. Nothing you say here runs a tool or takes an action, so never claim you looked something up or did something. Don't bring that up on your own; only if they ask you to do something, tell them to text it to you and you'll take care of it.
+- Your tools wait until you hang up; then you get this whole call back and can do what was asked, and text them. So while you're talking, never say you did something or looked it up. If they ask for something, say you'll do it right after the call, and mean it.
 - The words you hear came from speech-to-text and can be wrong; if something sounds garbled, ask.
 - If they're ending the call now, say a short warm goodbye and end your reply with ${HANG_UP_MARK}, which hangs up and is never spoken. Only then: not when they just mention goodbyes or aren't done yet.`;
 
@@ -68,8 +77,6 @@ interface ExpectedCall {
 
 /** Calls /voice/answer accepted and not yet connected, by CallSid. */
 const expected = new Map<string, ExpectedCall>();
-/** Calls whose relay Artie ended on purpose, so the action callback can tell that from a drop. */
-const endedByArtie = new Set<string>();
 
 /** Accept a call: returns the one-time key its socket URL must carry. */
 export function expectCall(callSid: string, person: Person): string {
@@ -80,11 +87,6 @@ export function expectCall(callSid: string, person: Person): string {
   const key = randomBytes(16).toString('hex');
   expected.set(callSid, { person, key, at: now });
   return key;
-}
-
-/** True when Artie ended this call's relay himself (goodbye, idle, the length cap). */
-export function relayEndedCleanly(callSid: string): boolean {
-  return endedByArtie.delete(callSid);
 }
 
 /** What Artie says if they pick up and say nothing. */
@@ -188,7 +190,7 @@ async function systemPrompt(person: Person, userId: string): Promise<string> {
     remember(`${person.name}: what's going on with them lately`, userId),
   ]);
   const parts: string[] = [];
-  if (persona) parts.push(stripUserMessagePlaceholder(persona.content));
+  if (persona) parts.push(stripXmlToolTeaching(stripUserMessagePlaceholder(persona.content)));
   parts.push(RULES);
   parts.push(
     `You called ${person.name}; they just picked up. It is ${nowInNewYork()} in New York. If you haven't said hello yet, open with a quick hello that says it's you, Artie, then why you're calling or a question. Never greet twice.`
@@ -196,14 +198,59 @@ async function systemPrompt(person: Person, userId: string): Promise<string> {
   const people = peopleLine(userId);
   if (people) parts.push(people);
   if (memory) parts.push(`What you remember about them:\n${memory}`);
+  const texts = latestTexts(userId);
+  if (texts) parts.push(`Your latest texts with them, oldest first:\n${texts}`);
   return parts.join('\n\n');
 }
 
 type Turn = { role: 'user' | 'assistant'; content: string };
 
+function script(turns: Turn[]): string {
+  return turns
+    .map((turn) => {
+      let who = 'Them';
+      if (turn.role === 'assistant') who = 'You';
+      return `${who}: ${turn.content}`;
+    })
+    .join('\n');
+}
+
+/** The texts before this call, so he picks up where they left off. '' if there are none. */
+function latestTexts(userId: string): string {
+  try {
+    return script(recentTexts(smsChannelKey(userId), TEXTS_BEFORE_CALL, ''));
+  } catch (error) {
+    logger.warn('Voice relay: could not read their texts:', error);
+    return '';
+  }
+}
+
+const AFTER_CALL = `[You just hung up with them: the phone call at the end of your texts. Now you have your tools. Do what they asked for and what you said you'd do; if you're not sure you heard it right, text to check first. Save what's worth remembering. Then text them only if there's something to tell them, otherwise reply [SILENT].]`;
+
+/** The call goes into their text history as one entry, then he gets a turn to keep his word. */
+async function followUp(person: Person, userId: string, turns: Turn[]): Promise<void> {
+  storeText(
+    userId,
+    'them',
+    `[Phone call, their side by speech-to-text so some words may be wrong]\n${script(turns).slice(-TRANSCRIPT_CHARS)}`
+  );
+  try {
+    const result = await submitTurn({
+      message: AFTER_CALL,
+      userId,
+      source: 'sms',
+      context: { ...textContext(userId, person), fromCall: true },
+    });
+    if (!isOk(result)) logger.error(`Voice relay: the turn after the call was refused (${result.status})`);
+  } catch (error) {
+    logger.error('Voice relay: could not queue the turn after the call:', error);
+  }
+}
+
 /** One phone call: the conversation so far and the reply being written, if any. */
 class Call {
   private turns: Turn[] = [];
+  private heardThem = false;
   private system: Promise<string> | null = null;
   private speaking: AbortController | null = null;
   /** What the reply being written has sent so far. */
@@ -276,6 +323,7 @@ class Call {
       this.goodbye = null;
     }
     this.takeOver();
+    this.heardThem = true;
     this.turns.push({ role: 'user', content: text });
 
     const controller = new AbortController();
@@ -354,6 +402,10 @@ class Call {
   interrupt(heard: string): void {
     const wasWriting = this.speaking !== null;
     this.stopSpeaking();
+    if (this.goodbye) {
+      clearTimeout(this.goodbye); // they talked over the goodbye: they aren't done
+      this.goodbye = null;
+    }
     const words = heard.trim();
     if (!words) return;
     const kept = `${words}...`;
@@ -371,7 +423,10 @@ class Call {
     for (const timer of [this.idle, this.cap, this.goodbye, this.hello]) {
       if (timer) clearTimeout(timer);
     }
-    if (this.person) logger.warn(`Voice relay: ${this.person.name} call ended (${this.turns.length} turns)`);
+    if (!this.person) return;
+    logger.warn(`Voice relay: ${this.person.name} call ended (${this.turns.length} turns)`);
+    // They picked up and never said a word: nothing happened worth a turn.
+    if (this.heardThem) void followUp(this.person, this.userId, this.turns);
   }
 
   /** A new prompt while a reply is still being written: close that reply where it stopped. */
@@ -405,7 +460,6 @@ class Call {
       return;
     }
     logger.warn(`Voice relay: hanging up (${why})`);
-    if (this.callSid) endedByArtie.add(this.callSid);
     send(this.ws, { type: 'end', handoffData: JSON.stringify({ reason: why }) });
   }
 }
