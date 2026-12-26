@@ -225,6 +225,21 @@ describe('a message that is only a mention of Artie', () => {
     expect(handleMessageAsIntent).toHaveBeenCalledTimes(1);
   });
 
+  it('the question typed right after a bare ping still gets through', async () => {
+    const ping = incoming(PING);
+    await deliver(ping);
+    await deliver({ ...ping, id: 'question', content: `${PING} can you cut this video?` });
+    expect(handleMessageAsIntent).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(handleMessageAsIntent).mock.calls[1][1]).toBe('can you cut this video?');
+  });
+
+  it('a bare ping right after a real question is dropped: the question has its answer coming', async () => {
+    const question = incoming(`${PING} can you cut this video?`);
+    await deliver(question);
+    await deliver({ ...question, id: 'nudge', content: PING });
+    expect(handleMessageAsIntent).toHaveBeenCalledTimes(1);
+  });
+
   it('a banned author gets nothing', async () => {
     await deliver(
       incoming(PING, [{ authorId: 'SELF', content: 'a question', agoMs: 4_000 }], {

@@ -679,12 +679,12 @@ function emptyMention(turn: Turn): StepResult {
   }
 }
 
-function burstGuard({ message, shortId, shouldRespond, responseConditions }: Turn): StepResult {
+function burstGuard({ message, shortId, shouldRespond, responseConditions, bareMention }: Turn): StepResult {
   // CONCURRENCY GUARD: throttle a single user's rapid-fire mentions so one spammer can't
   // trigger duplicate/parallel replies — but keyed PER USER so distinct people are still
   // answered (a per-channel key muted everyone when one person spammed). DMs exempt (1:1).
   if (shouldRespond && !responseConditions.isDM) {
-    if (isBurstRepeat(message, shortId)) return 'stop';
+    if (isBurstRepeat(message, shortId, bareMention)) return 'stop';
   }
 }
 
@@ -984,8 +984,9 @@ function textWithoutArtieMention(message: Message, botId: string): string {
  * What a message that is only "@Artie" asks for: its author's own last few messages in this
  * channel from the last few minutes, oldest first. Never anyone else's words: the turn runs
  * under the pinger's identity. A message that already reached Artie (it mentioned him or
- * replied to him) had its own turn, so it and anything before it are left out. A Discord reply is not looked up here:
- * build-request.ts already hands the replied-to message to the engine as replyContext.
+ * replied to him) had its own turn, so it and anything before it are left out. A Discord reply
+ * is not looked up here: build-request.ts already hands the replied-to message to the engine as
+ * replyContext.
  *
  * With nothing of theirs to read, the request is a plain note that he was pinged, so he
  * answers the ping instead of staying silent. Without the MessageContent intent that is every
