@@ -1,5 +1,5 @@
 /**
- * The nightly SB2 sweep against a fake forum and a fake GitHub. Only the edges are fake: the
+ * The nightly bug-forum sweep against a fake forum and a fake GitHub. Only the edges are fake: the
  * gateway's Discord calls, GitHub over fetch, and the one model call. The registry, the gate
  * and the store are real.
  */
@@ -21,20 +21,21 @@ vi.mock('../../../src/gateway/api.js', async (original) => ({
   botUserId: () => 'bot-1',
 }));
 
-import { SB2_ENGINEERING_CHANNEL, closeFiledIssue, runSb2Nightly } from '../../../src/engine/jobs/sb2-nightly.js';
+import { closeFiledIssue, runBugForumSweeps } from '../../../src/engine/jobs/bug-forum-sweep.js';
 import { AUTO_FILED_LABEL } from '../../../src/engine/capabilities/issue-filing.js';
 import { capabilityRegistry } from '../../../src/engine/capabilities/registry.js';
 import { githubCapability } from '../../../src/engine/capabilities/dev/github.js';
 import { openRouterService } from '../../../src/engine/4-generate/openrouter.js';
 import { handleFiledCloseButton } from '../../../src/gateway/1-receive/on-filed-close-click.js';
-import { getThread, resetFiledIssuesStore } from '../../../src/shared/db/filed-issues-store.js';
+import { getThread, resetFiledIssuesStore, saveThread } from '../../../src/shared/db/filed-issues-store.js';
 import { listPendingActions } from '../../../src/shared/pending-actions.js';
 import { getSyncDb } from '../../../src/shared/db/client.js';
 import { GUILD_CONFIGS, SB2_REPO } from '../../../src/shared/config/guilds.js';
 import { OWNER_USER_ID } from '../../../src/shared/config/owner.js';
 import { testGuildId, testUserId } from '../../test-ids.js';
 
-const SEEDED = '1579562936299560987'; // linked to #931 by hand on 2026-12-07
+const DIGEST_CHANNEL = GUILD_CONFIGS.sb2_alpha.bugForum!.digestChannelId;
+const SEEDED = '1579562936299560987'; // linked to #931 by hand: no last message known
 const NEW_BUG = '1580000000000000001';
 const KNOWN_BUG = '1580000000000000002';
 const ARCHIVED = '1580000000000000003';
@@ -195,7 +196,9 @@ function fakeModel() {
 }
 
 const NOW = Date.parse('2026-12-09T08:30:00Z');
-const run = () => runSb2Nightly({ now: NOW, pauseMs: 0, searchPauseMs: 0 });
+/** One guild has a bugForum today, so its result is the whole run. */
+const sweep = async (opts: Parameters<typeof runBugForumSweeps>[0]) => (await runBugForumSweeps(opts))[SB2_REPO];
+const run = () => sweep({ now: NOW, pauseMs: 0, searchPauseMs: 0 });
 
 beforeAll(() => {
   if (!capabilityRegistry.has('github')) capabilityRegistry.register(githubCapability);
@@ -218,7 +221,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('nightly SB2 sweep', () => {
+describe('nightly bug-forum sweep', () => {
   it('files the new bug, comments on the known one, leaves linked and archived threads alone, and a re-run files nothing', async () => {
     const threads = [
       thread(SEEDED, 'old report', [msg('1579562936299560990', 'old')]),
@@ -229,6 +232,14 @@ describe('nightly SB2 sweep', () => {
       thread(ARCHIVED, 'archived thing', [msg('1580000000000000300', 'ignore me')], true),
     ];
     fakeForum(threads);
+    saveThread({
+      thread_id: SEEDED,
+      status: 'created',
+      issue_number: 931,
+      issue_url: `https://github.com/${SB2_REPO}/issues/931`,
+      last_message_id: null,
+      replied: 1,
+    });
     const writes = fakeGitHub();
     const model = fakeModel();
 
@@ -259,7 +270,7 @@ describe('nightly SB2 sweep', () => {
     expect(writes[2].body.body).toContain('train went through it');
 
     // Each tester got one reply with the link; the seeded and archived threads got nothing.
-    const replies = gw.sendChannelMessage.mock.calls.filter(([id]) => id !== SB2_ENGINEERING_CHANNEL);
+    const replies = gw.sendChannelMessage.mock.calls.filter(([id]) => id !== DIGEST_CHANNEL);
     expect(replies.map(([id]) => id).sort()).toEqual([NEW_BUG, KNOWN_BUG]);
     expect(replies.find(([id]) => id === NEW_BUG)![1].content).toContain(`https://github.com/${SB2_REPO}/issues/950`);
     expect(gw.getForumThread.mock.calls.map(([id]) => id).sort()).toEqual([NEW_BUG, KNOWN_BUG]);
@@ -268,14 +279,14 @@ describe('nightly SB2 sweep', () => {
 
     // The digest: facts from GitHub, then one message with a Close button for the new issue.
     const digest = String(gw.sendChunkedChannelMessage.mock.calls[0][1]);
-    expect(gw.sendChunkedChannelMessage.mock.calls[0][0]).toBe(SB2_ENGINEERING_CHANNEL);
+    expect(gw.sendChunkedChannelMessage.mock.calls[0][0]).toBe(DIGEST_CHANNEL);
     expect(digest).toContain('Open issues: 3 · new since yesterday: 1');
     expect(digest).toContain('#500 and #501');
     expect(digest).toContain('#500 is still open; merged PR #610 says "Fixes #500"');
     expect(digest).not.toContain('#611');
     expect(digest).toContain('1 new, 1 comment(s)');
     expect(digest).toContain('comment on #500');
-    const cards = gw.sendChannelMessage.mock.calls.filter(([id]) => id === SB2_ENGINEERING_CHANNEL);
+    const cards = gw.sendChannelMessage.mock.calls.filter(([id]) => id === DIGEST_CHANNEL);
     expect(cards).toHaveLength(1);
     expect(cards[0][1].content).toContain('#950');
     expect(JSON.stringify(cards[0][1].components)).toContain(`afc:${first.created[0].id}`);
@@ -286,7 +297,7 @@ describe('nightly SB2 sweep', () => {
     expect(second.plan).toEqual([]);
     expect(writes).toHaveLength(3);
     expect(model.mock.calls.length).toBe(modelCalls);
-    expect(gw.sendChannelMessage.mock.calls.filter(([id]) => id !== SB2_ENGINEERING_CHANNEL)).toHaveLength(2);
+    expect(gw.sendChannelMessage.mock.calls.filter(([id]) => id !== DIGEST_CHANNEL)).toHaveLength(2);
 
     // "thanks" later is not a comment; it is marked seen, so it is not judged again.
     threads[1].messages.push(msg('1580000000000000800', 'thanks!! +1'));
@@ -335,7 +346,7 @@ describe('nightly SB2 sweep', () => {
 
     // A second run the same night is still over the cap; the next night takes the rest.
     expect((await run()).created).toHaveLength(0);
-    const next = await runSb2Nightly({ now: NOW + 24 * 60 * 60 * 1000, pauseMs: 0, searchPauseMs: 0 });
+    const next = await sweep({ now: NOW + 24 * 60 * 60 * 1000, pauseMs: 0, searchPauseMs: 0 });
     expect(next.created).toHaveLength(2);
     expect(writes.filter((w) => w.url.endsWith('/issues'))).toHaveLength(17);
   });
@@ -348,8 +359,8 @@ describe('nightly SB2 sweep', () => {
     fakeGitHub();
     fakeModel();
 
-    const dry = runSb2Nightly({ dry: true, now: NOW, searchPauseMs: 40 });
-    const real = await runSb2Nightly({ now: NOW, pauseMs: 0, searchPauseMs: 40 });
+    const dry = sweep({ dry: true, now: NOW, searchPauseMs: 40 });
+    const real = await sweep({ now: NOW, pauseMs: 0, searchPauseMs: 40 });
     expect(real.skipped).toBeNull();
     expect(real.created).toHaveLength(3);
     expect((await dry).plan).toHaveLength(3);
@@ -376,7 +387,7 @@ describe('nightly SB2 sweep', () => {
     const noDiscord = await run();
     expect(noDiscord.skipped).toContain('gateway not ready');
 
-    const dry = await runSb2Nightly({ dry: true, now: NOW, searchPauseMs: 0 });
+    const dry = await sweep({ dry: true, now: NOW, searchPauseMs: 0 });
     expect(dry.plan).toMatchObject([{ kind: 'create', title: 'Save file corrupts after autosave' }]);
 
     expect(writes).toEqual([]);

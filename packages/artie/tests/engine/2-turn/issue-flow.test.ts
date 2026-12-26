@@ -55,7 +55,7 @@ import { getPendingAction, listPendingActions } from '../../../src/shared/pendin
 import { getSyncDb } from '../../../src/shared/db/client.js';
 import { filedSince } from '../../../src/shared/db/filed-issues-store.js';
 import { CHAT_SOURCE } from '../../../src/engine/capabilities/issue-filing.js';
-import { closeFiledIssue } from '../../../src/engine/jobs/sb2-nightly.js';
+import { closeFiledIssue } from '../../../src/engine/jobs/bug-forum-sweep.js';
 import type { OrchestrationContext } from '../../../src/engine/2-turn/types.js';
 
 const SB2_GUILD = GUILD_CONFIGS.sb2_alpha.id;

@@ -1,4 +1,5 @@
 import { logger } from '../../../shared/logger.js';
+import { getGuildConfig } from '../../../shared/config/guilds.js';
 import { getSyncDb } from '../../../shared/db/client.js';
 import { scrubBlockedUserMentions } from '../../../shared/blocklist.js';
 import { assertGenerationAllowed } from '../../../shared/kill-switch.js';
@@ -58,7 +59,7 @@ async function getGenrePool(): Promise<string[]> {
     const controller = new AbortController();
     const t = setTimeout(() => controller.abort(), 4000);
     const resp = await fetch('https://musicbrainz.org/ws/2/genre/all?fmt=txt', {
-      headers: { 'User-Agent': 'CoachArtie/1.0 (Subway Builder Discord bot)' },
+      headers: { 'User-Agent': 'CoachArtie/1.0 (Discord bot)' },
       signal: controller.signal,
     }).finally(() => clearTimeout(t));
     if (resp.ok) {
@@ -208,11 +209,15 @@ async function composeBulletin(
     anglePrefix = '';
   }
 
+  let home = "this Discord server's";
+  const guildName = getGuildConfig(guildId ?? null)?.name;
+  if (guildName) home = `the ${guildName} community's`;
+
   const script = await openRouterService.generateFromMessageChain(
     [
       {
         role: 'system',
-        content: `You are Coach Artie, the Subway Builder community's bot, writing the script for a ${BULLETIN_WORDS} word (~30 second) radio bulletin. Lowercase-casual, wry, dense with real specifics — a vibe report, not a news parody.
+        content: `You are Coach Artie, ${home} bot, writing the script for a ${BULLETIN_WORDS} word (~30 second) radio bulletin. Lowercase-casual, wry, dense with real specifics — a vibe report, not a news parody.
 
 Cover BOTH: (1) what's actually happening in this channel right now (topics, moods, running bits), (2) the guild as a whole (activity level, anything brewing elsewhere). Use the provided data only; don't invent events. Refer to people sparingly and never @ anyone. If a banned user comes up, call them "the banned one". Output ONLY the spoken script — no stage directions, no headers, no emoji.`,
       },
@@ -243,7 +248,7 @@ export const ttsCapability: RegisteredCapability = {
   requiredParams: [],
   examples: [
     '<capability name="tts" action="vibe_report" />',
-    '<capability name="tts" action="speak" data=\'{"text":"good morning subway builders, the trains run on time and so do I"}\' />',
+    '<capability name="tts" action="speak" data=\'{"text":"good morning everyone, the coffee is on and so am I"}\' />',
     '<capability name="tts" action="sing" style="over-the-top motivational anthem, huge choir">\nWE ARE COACHARTIE\nwe carry the trains\n\n[Chorus]\nno viable path but we ride anyway\n</capability>',
     '<capability name="tts" action="sfx" data=\'{"description":"vintage NYC subway train arriving at platform, brakes squealing, doors chime", "seconds":8}\' />',
   ],

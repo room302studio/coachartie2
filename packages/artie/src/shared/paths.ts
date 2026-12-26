@@ -118,10 +118,6 @@ export function getCasinoLedger(): string {
   );
 }
 
-/** The Steam launch countdown's posted-milestones state. No env override existed before, so
- * this is safe as an eager const. */
-export const LAUNCH_STATE = join(REPO_ROOT, 'packages/discord/data/launch-countdown-state.json');
-
 /** The sqlite DB. `DATABASE_PATH` env wins, same as before. Lazy — see the hoisting note above;
  * this is the export the hoisting trap bites hardest, since `test-setup.ts` sets
  * `DATABASE_PATH=':memory:'` for every test run. */

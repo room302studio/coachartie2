@@ -265,7 +265,7 @@ Use it for community quirks, recurring questions, solutions that worked. Facts a
     `<capability name="scratchpad" action="section" section="Community Members" content="Hudson - very active modder, helpful to newcomers" />`,
 
     // Noting a recurring issue
-    `<capability name="scratchpad" action="section" section="Recurring Topics" content="License transfer questions come up often - direct to support@subwaybuilder.com" />`,
+    `<capability name="scratchpad" action="section" section="Recurring Topics" content="Billing questions come up often - point people to the pinned support post" />`,
 
     // Reading back
     '<capability name="scratchpad" action="read" />',

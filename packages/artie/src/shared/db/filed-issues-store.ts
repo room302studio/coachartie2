@@ -3,20 +3,15 @@
  *
  * Two tables, both created on first touch (additive; nothing existing changes):
  *
- *  - `sb2_forum_threads`: one row per #testing-bugs thread the nightly sweep
- *    (engine/jobs/sb2-nightly.ts) has handled: the issue it became or was linked to, the last
+ *  - `sb2_forum_threads` (named for its first server): one row per bug-forum thread, from any
+ *    server, that the nightly sweep (engine/jobs/bug-forum-sweep.ts) has handled: the issue it became or was linked to, the last
  *    message the sweep has seen there, and whether the thread got its reply. A thread with a
  *    row is never filed twice.
  *  - `artie_filed_issues`: one row per write (an issue created, a comment added). It is the
  *    nightly cap's counter, the digest's "what was filed" list, and what the one-tap Close
  *    button checks: only an issue with a 'create' row here can be closed by that button.
- *
- * Seeded once with the 23 threads a one-off script linked by hand on 2026-12-07 (16 new issues
- * #931 to #946, 7 threads attached to existing issues), so the sweep does not file them again.
- * Thread ids and issue numbers only: no titles, no tester text.
  */
 import { getSyncDb } from './client.js';
-import { SB2_REPO } from '../config/guilds.js';
 
 /**
  * intent-*: about to write (set before the GitHub call, so a crash between the write and the
@@ -30,7 +25,7 @@ export interface ThreadRow {
   status: ThreadStatus;
   issue_number: number | null;
   issue_url: string | null;
-  /** Null on a seeded row: the first run adopts whatever is newest as the baseline. */
+  /** Null on a thread linked by hand: the first run adopts whatever is newest as the baseline. */
   last_message_id: string | null;
   replied: number;
   updated_at: number;
@@ -49,34 +44,6 @@ export interface FiledRow {
   at: number;
   closed_at: number | null;
 }
-
-/** thread id → issue number, from the 2026-12-07 run. */
-const SEED_2026_12_07: Array<[string, number]> = [
-  ['1579562936299560987', 931],
-  ['1575937145619746886', 932],
-  ['1575936525529518250', 933],
-  ['1575936373469356103', 934],
-  ['1575936257995968632', 935],
-  ['1575935853966917652', 936],
-  ['1575935172371550271', 937],
-  ['1575934493611524168', 938],
-  ['1575063009393512469', 939],
-  ['1573375269572714769', 940],
-  ['1573366305610797188', 941],
-  ['1573349878522978384', 942],
-  ['1572351062608973864', 943],
-  ['1570461324524130536', 944],
-  ['1569579382626852884', 945],
-  ['1569193499591708732', 946],
-  ['1579053142379732992', 927],
-  ['1575680072445329468', 770],
-  ['1571236448697450526', 770],
-  ['1570852156792381532', 770],
-  ['1572625840209137705', 444],
-  ['1573011664427679784', 309],
-  ['1571239244079567008', 145],
-];
-const SEED_FIRST_CREATED = 931;
 
 let ensured = false;
 
@@ -109,17 +76,6 @@ function ensureTables(): void {
       closed_at INTEGER
     )
   `);
-  for (const [threadId, issue] of SEED_2026_12_07) {
-    let status: ThreadStatus = 'commented';
-    if (issue >= SEED_FIRST_CREATED) {
-      status = 'created';
-    }
-    db.run(
-      `INSERT OR IGNORE INTO sb2_forum_threads (thread_id, status, issue_number, issue_url, last_message_id, replied, updated_at)
-       VALUES (?, ?, ?, ?, NULL, 1, 0)`,
-      [threadId, status, issue, `https://github.com/${SB2_REPO}/issues/${issue}`]
-    );
-  }
   ensured = true;
 }
 

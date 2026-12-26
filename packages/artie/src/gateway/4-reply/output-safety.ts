@@ -17,7 +17,7 @@ export const INTERNAL_LEAK_BLOCKLIST =
 
 /**
  * Shared output safety floor for anything Artie posts OUTSIDE the normal reply
- * pipeline (e.g. scheduled launch-countdown posts). Same rule as replies:
+ * pipeline (e.g. polls). Same rule as replies:
  * a match means suppress the message entirely, never post a censored version.
  */
 export function violatesOutputSafety(text: string): boolean {

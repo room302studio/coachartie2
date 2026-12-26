@@ -7,7 +7,6 @@ import {
   getStrikeMode,
   getSteamReviewNotes,
   getCasinoLedger,
-  LAUNCH_STATE,
   getDatabasePath,
   GUILD_NOTES_DIR,
   MENTION_PROXY_DATA,
@@ -74,12 +73,6 @@ describe('single files', () => {
   it('getCasinoLedger() resolves to <repo>/packages/discord/data/casino-ledger.json', () => {
     delete process.env.CASINO_LEDGER_PATH;
     expect(getCasinoLedger()).toBe(join(REPO_ROOT, 'packages/discord/data/casino-ledger.json'));
-  });
-
-  it('LAUNCH_STATE resolves to <repo>/packages/discord/data/launch-countdown-state.json', () => {
-    expect(LAUNCH_STATE).toBe(
-      join(REPO_ROOT, 'packages/discord/data/launch-countdown-state.json')
-    );
   });
 
   it('getDatabasePath() resolves to <repo>/data/coachartie.db when DATABASE_PATH is unset', () => {

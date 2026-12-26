@@ -100,6 +100,23 @@ export interface GuildConfig {
    * wins over the guild's issueRepo. Names, not ids: these are the channels people call by name.
    */
   channelIssueRepos?: Record<string, string>;
+  /** Anyone's typed request may file in this place's own repo without a card (issue-filing.ts). */
+  membersFileIssues?: boolean;
+  /**
+   * A forum of bug reports that the nightly sweep (jobs/bug-forum-sweep.ts) files into issueRepo
+   * without a card. `digestChannelId` gets the morning digest, and may be in another guild.
+   */
+  bugForum?: { forumId: string; digestChannelId: string };
+  /** Artie may post, start threads and open forum posts in channels he isn't being spoken to in. */
+  postAnywhere?: boolean;
+  /** Visible acts only in robot or persona channels; a direct @mention still gets a reply anywhere. */
+  artiePlacesOnly?: boolean;
+  /** Artie may time people out here. A moderation call that names no server means this one. */
+  warden?: boolean;
+  /** Replies here carry the house rules in guild-prompt-blocks.ts (short, staff respect, clap-back). */
+  houseRules?: boolean;
+  /** Most of the daily budget this guild may use, 0 to 1. GUILD_BUDGET_SHARES overrides them all. */
+  budgetShare?: number;
   /**
    * Channel privacy (shared/channel-privacy.ts). `mode`:
    * - 'enforce': a channel is public only in a 🌐 sidebar group that @everyone can view; a
@@ -130,6 +147,7 @@ export interface GuildConfig {
   };
 }
 
+// For this file and tests: other code asks the guild's settings, never compares with these.
 export const SB_REPO = 'Subway-Builder/metro-maker4';
 export const SB2_REPO = 'Subway-Builder/subway-builder-2';
 
@@ -174,6 +192,8 @@ export const GUILD_CONFIGS: Record<string, GuildConfig> = {
     // Strict mention/reply/DM (EJ, 2026-10-21): the cheap "should I speak?" judge isn't consulted.
     ambientMode: 'never',
     // No guild-wide repo: the studio talks about many projects. Only the game channels have one.
+    membersFileIssues: true,
+    postAnywhere: true,
     channelIssueRepos: {
       'subwaybuilder-2': SB2_REPO,
       'sb2-engineering': SB2_REPO,
@@ -208,6 +228,12 @@ EJ'S CORE VALUES (internalize): preparation as practice (build tools before you 
     type: 'working',
     name: 'Subwaybuilder',
     issueRepo: SB_REPO,
+    membersFileIssues: true,
+    artiePlacesOnly: true,
+    warden: true,
+    houseRules: true,
+    // Feb to Sep 2026 this server drove ~66% of all spend, with days of 1,100+ generations.
+    budgetShare: 0.5,
     // MENTION-ONLY (EJ, 2026-07-19): no unprompted jump-ins anywhere. He was chiming into
     // 🤖prison-yard chatter every 3 min ("why is he talking about riga") via respondToAll.
     proactiveAnswering: false,
@@ -262,13 +288,19 @@ Keep it short, keep it unhinged, keep it warm underneath.`,
   // EJ, 2026-11-24: Artie already answered here (DISCORD_GUILD_WHITELIST in .env.production)
   // but had no config, so no channel digests and no posting beyond the channel he's in.
   // Mention-only, as before; digests on for every channel he can see; posting allowed like
-  // Room 302 (discord-write.ts POST_GUILD_IDS).
+  // Room 302 (postAnywhere).
   sb2_alpha: {
     id: '1561813873089323219',
     type: 'working',
     name: 'Subway Builder 2 - pre-Alpha Testing',
     issueRepo: SB2_REPO,
     knownRepos: [SB2_REPO, SB_REPO],
+    membersFileIssues: true,
+    postAnywhere: true,
+    bugForum: {
+      forumId: '1566120769979682836', // #testing-bugs
+      digestChannelId: '1565387787484790886', // #sb2-engineering in Room 302
+    },
     observationChannels: [],
     proactiveAnswering: false,
     proactiveChannels: [],

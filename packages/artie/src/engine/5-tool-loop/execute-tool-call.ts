@@ -9,7 +9,7 @@ import { ExtractedCapability, OrchestrationContext } from '../2-turn/types.js';
 import { isOwner } from '../../shared/config/owner.js';
 import { approvalCardDescribes } from '../../shared/approval-buttons.js';
 import { noteTaintedTurn } from '../../shared/pending-actions.js';
-import { inSubwayBuilderPlace } from '../capabilities/issue-filing.js';
+import { membersMayFile } from '../capabilities/issue-filing.js';
 
 // =====================================================
 // NATIVE TOOL EXECUTION
@@ -100,11 +100,11 @@ function checkTaintBlock(
     noteTaintedTurn(context.messageId);
     return null;
   }
-  // An issue or comment asked for in a Subway Builder place goes on to the registry too (EJ,
+  // An issue or comment asked for where members may file goes on to the registry too (EJ,
   // 2026-12-09, issue-filing.ts): there it files in that place's repo, or, when the policy
   // says no (another repo, over the daily cap), is dropped as a tainted call with no card.
   const directAction = capName === 'github' && (actionName === 'create_issue' || actionName === 'add_comment');
-  if (directAction && isTypedTurn(context) && inSubwayBuilderPlace(context.discord_context)) {
+  if (directAction && isTypedTurn(context) && membersMayFile(context.discord_context)) {
     noteTaintedTurn(context.messageId);
     return null;
   }

@@ -18,7 +18,7 @@
 import { GuildMember, Message } from 'discord.js';
 import { logger } from '../../shared/logger.js';
 import { mentionsArtie } from '../../shared/mentions.js';
-import { getChannelPersona } from '../../shared/config/guilds.js';
+import { getChannelPersona, getGuildConfig } from '../../shared/config/guilds.js';
 import { isStaffRole } from '../../shared/staff-role.js';
 import { isGuildWhitelisted } from '../../shared/config/guilds.js';
 import { isBehaviorLive } from '../../shared/db/behavior-store.js';
@@ -40,10 +40,6 @@ const BEHAVIOR_ACTIONS: ReadonlySet<OutboundAction> = new Set([
   'behavior-reaction',
   'behavior-tag',
 ]);
-
-// Subway Builder — the public guild where Artie is only allowed to be visibly
-// active in coach-artie places. Other guilds (Room 302 etc.) and DMs are open.
-export const SUBWAY_BUILDER_GUILD_ID = '1420846272545296470';
 
 // What counts as a coach-artie place: robot-ish channel names, or a channel
 // with a configured persona (Judge Artie in #litigation, etc.). This is the
@@ -98,14 +94,15 @@ export function checkOutbound(
     return checkBehaviorOutbound(action, message, behavior);
   }
 
-  // CHANNEL INVARIANT: in the public Subway Builder guild, visible actions
+  // CHANNEL INVARIANT: in an `artiePlacesOnly` guild, visible actions
   // require a coach-artie place — with ONE exception (EJ, 2026-07-24, after a
   // community vote): a direct @mention of Artie authorizes a REPLY in any
   // channel. He's been battle-tested by the yard's most annoying trolls.
   // Everything else — reactions, timeouts, proxy-replies, and any unprompted
   // speech — still requires a coach-artie place, so the warden powers and
   // ambient presence stay contained even when the reply happens in #general.
-  if (message.guildId === SUBWAY_BUILDER_GUILD_ID && !message.channel.isDMBased()) {
+  const guild = getGuildConfig(message.guildId);
+  if (guild?.artiePlacesOnly && !message.channel.isDMBased()) {
     let chName: string;
     if ('name' in message.channel) {
       chName = message.channel.name || '';
@@ -120,15 +117,15 @@ export function checkOutbound(
       (message.mentions.users.has(message.client.user.id) ||
         mentionsArtie(message, message.client.user.id));
     if (!isCoachArtiePlace && !mentionedReply) {
-      return deny(action, message, `#${chName} is not a coach-artie place in Subway Builder`);
+      return deny(action, message, `#${chName} is not a coach-artie place in ${guild.name}`);
     }
   }
 
-  // TARGET INVARIANT (timeouts only): the warden power is Subway Builder only,
+  // TARGET INVARIANT (timeouts only): the warden power exists only in a `warden` guild,
   // and never lands on bots, protected users, or staff.
   if (action === 'timeout') {
-    if (message.guildId !== SUBWAY_BUILDER_GUILD_ID) {
-      return deny(action, message, 'timeouts are Subway Builder only');
+    if (!guild?.warden) {
+      return deny(action, message, 'no timeouts in this server');
     }
     if (!message.member) {
       return deny(action, message, 'no guild member on message');

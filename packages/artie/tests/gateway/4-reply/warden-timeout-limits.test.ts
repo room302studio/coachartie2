@@ -6,7 +6,9 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { getRawDb } from '../../../src/shared/db/client.js';
 import { wardenTimeout } from '../../../src/gateway/4-reply/discord-reply.js';
-import { SUBWAY_BUILDER_GUILD_ID } from '../../../src/gateway/4-reply/outbound-gate.js';
+import { GUILD_CONFIGS } from '../../../src/shared/config/guilds.js';
+
+const WARDEN_GUILD = GUILD_CONFIGS.subwaybuilder.id;
 
 // prod's `.schema moderation_audit`, verbatim (nothing in the codebase creates it)
 beforeAll(() => {
@@ -39,11 +41,11 @@ function makeMessage(timeoutImpl: () => Promise<unknown> = async () => undefined
     user: { bot: false, username: `spammer${n}`, tag: `spammer${n}#0001` },
     displayName: `spammer${n}`,
     roles: { cache: { some: () => false } },
-    guild: { id: SUBWAY_BUILDER_GUILD_ID },
+    guild: { id: WARDEN_GUILD },
     timeout: vi.fn(timeoutImpl),
   };
   const message = {
-    guildId: SUBWAY_BUILDER_GUILD_ID,
+    guildId: WARDEN_GUILD,
     channel: { isDMBased: () => false, name: 'coach-artie' },
     author: { tag: member.user.tag, id },
     member,

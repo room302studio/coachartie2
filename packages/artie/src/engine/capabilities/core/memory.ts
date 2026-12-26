@@ -1601,7 +1601,7 @@ export const memoryCapability: RegisteredCapability = {
             'Where the fact may travel. In a DM, me (this person or this conversation) or self. ' +
             'self = about you, Artie: how you work, what you learned, what you want. Shows where it was written (everywhere if written with EJ); never another person\'s details. ' +
             'me = true anywhere (pronouns, timezone, "hates long replies"); it follows the person to every server. ' +
-            'here = server-specific, even about a person ("Jan builds Tokyo maps in Subway Builder"); it stays in this server. ' +
+            'here = server-specific, even about a person ("Sam runs the Friday events here"); it stays in this server. ' +
             'Unsure: here (a wrong here stays put, a wrong me leaks across servers).',
           required: true,
         },

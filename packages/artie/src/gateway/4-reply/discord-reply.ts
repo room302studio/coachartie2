@@ -11,7 +11,8 @@ import { logger } from '../../shared/logger.js';
 import { chunkMessage } from './chunks.js';
 import { isSilent } from './control-tokens.js';
 import { telemetry } from '../telemetry.js';
-import { checkOutbound, isProtectedTimeoutTarget, SUBWAY_BUILDER_GUILD_ID } from './outbound-gate.js';
+import { getGuildConfig } from '../../shared/config/guilds.js';
+import { checkOutbound, isProtectedTimeoutTarget } from './outbound-gate.js';
 import { recordWheelVictim } from '../games/casino.js';
 import {
   moderationService,
@@ -149,8 +150,8 @@ async function spinWheelOfFate(
   const stake = Math.min(WHEEL_MAX_STAKE_S, Math.max(5, Math.floor(seconds || 60)));
   const miss = { target: null, roll: 0, boxed: false, landed: false, stake };
   try {
-    // The wheel spins only where the reply gate already let Artie speak, and only in SB.
-    if (message.guildId !== SUBWAY_BUILDER_GUILD_ID || !('messages' in message.channel)) {
+    // The wheel spins only where the reply gate already let Artie speak, in a warden guild.
+    if (!getGuildConfig(message.guildId)?.warden ||!('messages' in message.channel)) {
       return miss;
     }
     const recent = await (message.channel as any).messages.fetch({ limit: 50 });

@@ -459,7 +459,7 @@ export class SchedulerService {
         // rest days, because EJ asked for this job by name (2026-12-09). It never throws, so
         // the queue never retries a half-finished sweep.
         case 'sb2-nightly':
-          await (await import('./sb2-nightly.js')).runSb2Nightly();
+          await (await import('./bug-forum-sweep.js')).runBugForumSweeps();
           break;
 
         default:
@@ -971,7 +971,8 @@ export class SchedulerService {
     });
     logger.info(`☀️ Owner morning briefing scheduled at ${morningBriefingCron} (America/New_York)`);
 
-    // Nightly SB2 sweep: #testing-bugs threads into issues, then a digest (jobs/sb2-nightly.ts).
+    // Nightly bug-forum sweeps: threads into issues, then a digest (jobs/bug-forum-sweep.ts).
+    // The id is a stored job key, so it keeps its first name.
     await this.scheduleTask({
       id: 'sb2-nightly',
       name: 'sb2-nightly',

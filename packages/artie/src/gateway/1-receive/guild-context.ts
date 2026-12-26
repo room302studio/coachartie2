@@ -10,7 +10,7 @@ import { join } from 'path';
 import { logger } from '../../shared/logger.js';
 import { getGuildDocsRoot } from '../../shared/paths.js';
 import { isStaffRole } from '../../shared/staff-role.js';
-import type { ChannelPersona, GuildConfig } from '../../shared/config/guilds.js';
+import { getGuildConfig, type ChannelPersona, type GuildConfig } from '../../shared/config/guilds.js';
 import { seesUnplacedStoresAt, type LabelableChannel } from '../channel-label.js';
 import {
   getShortRulesBlock,
@@ -157,8 +157,8 @@ ${channelPersona.systemPrompt}
 
   // 😤 CLAP-BACK: if a user is hostile/trolling/baiting/creepy toward Artie, he can be
   // really mean right back. Reactive only — normal users get normal Artie. Slur/hate
-  // blocklist still enforced on output. Scoped to the Subway Builder guild.
-  if (message.guildId === '1420846272545296470') {
+  // blocklist still enforced on output. Only in a guild with `houseRules`.
+  if (getGuildConfig(message.guildId)?.houseRules) {
     guildContextToPass = getShortRulesBlock() + (guildContextToPass || '');
     const _ju = (message.author.username || '').toLowerCase();
     const _jd = (message.author.displayName || '').toLowerCase();
