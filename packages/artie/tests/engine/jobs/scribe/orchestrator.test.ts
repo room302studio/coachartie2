@@ -31,9 +31,7 @@ vi.mock('../../../../src/engine/budget/brownout.js', () => ({
 }));
 vi.mock('../../../../src/gateway/api.js', () => ({
   sendChunkedChannelMessage: sendChunkedChannelMessageMock,
-  sendChannelMessage: sendChannelMessageMock,
-  guildChannelEntries: () => [{ id: 'text-sb2', name: '🚇sb2-engineering', public: true }],
-}));
+  sendChannelMessage: sendChannelMessageMock,}));
 
 import {
   scribeCanStart,
@@ -42,7 +40,6 @@ import {
   stopScribeSession,
   getScribeStatus,
   scribeMaxAudioSeconds,
-  defaultScribeRepo,
 } from '../../../../src/engine/jobs/scribe/orchestrator.js';
 import { optOut, optIn } from '../../../../src/shared/privacy-opt-out.js';
 import { addScribeUsage, getScribeSession } from '../../../../src/shared/db/scribe-store.js';
@@ -67,12 +64,23 @@ beforeEach(() => {
   sendChannelMessageMock.mockReset().mockResolvedValue({ status: 200, body: {} });
 });
 
-describe('defaultScribeRepo', () => {
-  it("is the meeting channel's issue repo, else the guild's first synced repo", () => {
-    const room302 = '932719842522443928';
-    expect(defaultScribeRepo(room302, 'text-sb2')).toBe('Subway-Builder/subway-builder-2');
-    expect(defaultScribeRepo(room302, 'some-other-channel')).toBe('Subway-Builder/metro-maker4');
-    expect(defaultScribeRepo('no-such-guild')).toBeNull();
+describe('a proposal whose game nobody could tell', () => {
+  it('is named under the summary for EJ to sort', async () => {
+    const { sessionId } = freshSession();
+    await submitScribeUtterance({
+      sessionId,
+      userId: `user-${randomUUID()}`,
+      displayName: 'Dev',
+      wavBase64: 'AAAA',
+      startedAt: new Date().toISOString(),
+      durationSeconds: 1,
+    });
+    generateScribeSummaryMock.mockResolvedValue({
+      summaryText: 'Notes.',
+      proposals: [{ kind: 'create', repo: null, title: 'Tracks look odd', body: 'b' }],
+    });
+    await stopScribeSession(sessionId, 'test');
+    expect(sendChunkedChannelMessageMock.mock.calls[0][1]).toContain('Tell me SB1 or SB2:\n- Tracks look odd');
   });
 });
 

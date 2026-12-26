@@ -104,8 +104,8 @@ summarize, propose GitHub changes through the approval gate. No TTS, no live cap
   `SCRIBE_AUTO_TEXT_CHANNEL_ID` (where the summary goes), `SCRIBE_AUTO_WINDOWS` (`always` or
   time windows), `SCRIBE_AUTO_MIN_HUMANS` (default 2). Prod 2026-11-17: Studio +
   studio-private, `always`, summary to EJ's DM.
-- `SCRIBE_ISSUE_REPO` — repo for meeting issue callouts when the voice channel's chat has no
-  single watched repo (default `Subway-Builder/metro-maker4`).
+- Proposed issues: the model picks the game per item from `BOTH_GAMES` (`shared/config/guilds.ts`),
+  or none, in which case the title is listed under the summary instead of guessed at.
 
 ## Meeting issue callouts (2026-11-17)
 
@@ -115,8 +115,8 @@ only counts right after a cue word, so "30 minutes" never fires). Each number is
 GitHub and posted once per meeting as a dense card (same renderer as the GitHub feed,
 `watchers/github/cards.ts cardToEmbed`) in the **voice channel's own chat**, not the summary
 destination. Max 3 per utterance; no model call. The repo is the one repo watched in that
-channel, else `SCRIBE_ISSUE_REPO`, never both (so #12 can't pull a same-numbered issue from
-another repo). Cue words and limits are constants at the top of the file.
+channel, else the channel's own issue repo. A channel with neither (both games meet in Studio)
+gets both games' #12 in one message, each naming its repo. Cue words and limits are constants at the top of the file.
 
 ## Cost estimate
 

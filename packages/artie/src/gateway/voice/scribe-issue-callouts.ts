@@ -6,15 +6,13 @@
  */
 import type { Client, EmbedBuilder } from 'discord.js';
 import { logger } from '../../shared/logger.js';
-import { issueRepoFor } from '../../shared/config/guilds.js';
+import { issueRepoFor, SB2_REPO, SB_REPO } from '../../shared/config/guilds.js';
 import { guildChannelEntries } from '../api.js';
 import { getGitHubIntegrationSafe } from '../watchers/github/issue-sync.js';
 import { listGuildWatches } from '../watchers/github/watch-list.js';
 import { cardToEmbed, numbered, truncate } from '../watchers/github/cards.js';
 
 // --- tunables ---------------------------------------------------------------------------
-/** Repo for numbers said in a channel with no (or several) watched repos. Env: SCRIBE_ISSUE_REPO. */
-const DEFAULT_REPO = 'Subway-Builder/metro-maker4';
 /** Cards per utterance, so a rattled-off list doesn't flood the chat. */
 const MAX_PER_UTTERANCE = 3;
 const MAX_LABELS_SHOWN = 4;
@@ -79,23 +77,23 @@ export function extractIssueRefs(text: string): number[] {
 }
 
 /**
- * The repo a meeting's numbers refer to: the one repo watched in its text channel, or (only if
- * the channel has none, or several) the channel's issue repo from guild config, then
- * SCRIBE_ISSUE_REPO / metro-maker4. Never more than one: a number
- * missing from the channel's repo must not pull a same-numbered issue from another one.
+ * The repos a meeting's numbers may refer to: the one repo watched in its text channel, or (only
+ * if the channel has none, or several) the channel's issue repo from guild config. A channel
+ * with a repo never shows another one's same-numbered issue. A channel with none (a voice
+ * channel both games meet in) gets both games' issues in one message, each naming its repo.
  */
-function meetingRepo(guildId: string, textChannelId: string): string {
+function meetingRepos(guildId: string, textChannelId: string): string[] {
   const inChannel = listGuildWatches(guildId, textChannelId).filter((w) => w.isActive);
   if (inChannel.length === 1) {
-    return inChannel[0].repo;
+    return [inChannel[0].repo];
   }
   // Then the channel's own issue repo (#sb2-engineering means subway-builder-2 numbers).
   const channelName = guildChannelEntries(guildId).find((c) => c.id === textChannelId)?.name;
   const here = issueRepoFor(guildId, channelName);
   if (here) {
-    return here;
+    return [here];
   }
-  return process.env.SCRIBE_ISSUE_REPO || DEFAULT_REPO;
+  return [SB2_REPO, SB_REPO];
 }
 
 interface CalloutIssue {
@@ -191,8 +189,7 @@ export async function postIssueCallouts(opts: {
     state.inFlight.add(n);
   }
 
-  const fullRepo = meetingRepo(opts.guildId, opts.textChannelId);
-  const [owner, repo] = fullRepo.split('/');
+  const repos = meetingRepos(opts.guildId, opts.textChannelId);
   let posted = 0;
   try {
     const channel = await opts.client.channels.fetch(opts.textChannelId).catch(() => null);
@@ -200,18 +197,25 @@ export async function postIssueCallouts(opts: {
       return 0;
     }
     for (const n of fresh) {
-      const issue = await github.getIssueInfo(owner, repo, n);
+      const embeds: EmbedBuilder[] = [];
+      for (const fullRepo of repos) {
+        const [owner, repo] = fullRepo.split('/');
+        const issue = await github.getIssueInfo(owner, repo, n);
+        if (issue) {
+          embeds.push(calloutEmbed(fullRepo, issue));
+        }
+      }
       // The meeting ended while we were looking it up: say nothing.
-      if (!issue || meetings.get(opts.sessionId) !== state) {
+      if (embeds.length === 0 || meetings.get(opts.sessionId) !== state) {
         continue;
       }
       try {
-        await channel.send({ embeds: [calloutEmbed(fullRepo, issue)] });
+        await channel.send({ embeds });
         state.posted.add(n);
         posted++;
-        logger.info(`🎙️ Meeting callout: ${fullRepo}#${n} in ${opts.textChannelId}`);
+        logger.info(`🎙️ Meeting callout: #${n} (${embeds.length} repo) in ${opts.textChannelId}`);
       } catch (error) {
-        logger.warn(`🎙️ Meeting callout post failed for ${fullRepo}#${n}:`, error);
+        logger.warn(`🎙️ Meeting callout post failed for #${n}:`, error);
       }
     }
   } finally {

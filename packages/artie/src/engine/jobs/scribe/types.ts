@@ -20,7 +20,8 @@ export interface ScribeUtteranceInput {
 
 export interface ScribeProposal {
   kind: 'create' | 'update';
-  repo: string;
+  /** null = the transcript doesn't say which game (or project) it belongs to. */
+  repo: string | null;
   title: string;
   body: string;
   issueNumber?: number;

@@ -54,7 +54,7 @@ import { getJarTippedUsd } from '../budget/jar-earnings.js';
 import { addPeople } from './sources/people.js';
 import { getLastTimeFacts, lastTimeLine, promisesLine } from './sources/last-time.js';
 import { listOpenPromises, withApprovalStatus } from '../../shared/db/promise-store.js';
-import { issueRepoFor, issueRepoLine } from '../../shared/config/guilds.js';
+import { gamesLine, issueRepoFor, issueRepoLine } from '../../shared/config/guilds.js';
 import { isSmsChannelKey, recentTexts } from '../../shared/sms-history.js';
 import { audienceFor, destinationOfTurn } from '../privacy.js';
 
@@ -557,6 +557,18 @@ Important:
         priority: 88,
         tokenWeight: estimateTokens(line),
         content: line,
+        category: 'system',
+      });
+    }
+
+    // Which game is which, as much as this place may know (guilds.ts gamesLine).
+    const games = gamesLine(dest);
+    if (games) {
+      sources.push({
+        name: 'games',
+        priority: 87,
+        tokenWeight: estimateTokens(games),
+        content: games,
         category: 'system',
       });
     }
