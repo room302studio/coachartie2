@@ -15,9 +15,8 @@ import { logger } from '../../../shared/logger.js';
 import { mintTrusted } from '../../../shared/trusted-ids.js';
 import { getErrorMessage } from '../../../shared/errors.js';
 import { isBlockedUser } from '../../../shared/blocklist.js';
-import { GUILD_CONFIGS, issueRepoFor } from '../../../shared/config/guilds.js';
 import { OWNER_USER_ID } from '../../../shared/config/owner.js';
-import { guildChannelEntries, sendChannelMessage, sendChunkedChannelMessage } from '../../../gateway/api.js';
+import { sendChannelMessage, sendChunkedChannelMessage } from '../../../gateway/api.js';
 import { getPendingAction } from '../../../shared/pending-actions.js';
 import { approvalCard } from '../../../shared/approval-buttons.js';
 import {
@@ -48,21 +47,6 @@ export function scribeMaxAudioSeconds(env: NodeJS.ProcessEnv = process.env): num
   const minutes = parseFloat(env.SCRIBE_MAX_AUDIO_MIN || '');
   if (Number.isFinite(minutes) && minutes > 0) return minutes * 60;
   return 180 * 60;
-}
-
-/** Room 302's configured GitHub-sync repo — the "most plausible configured repo" the build
- *  spec asks for when a proposal doesn't name one explicitly. */
-export function defaultScribeRepo(guildId: string, textChannelId?: string): string | null {
-  // The meeting's own channel first (issueRepoFor: #sb2-engineering files to subway-builder-2,
-  // not the guild's first synced repo, which was always metro-maker4).
-  let channelName: string | undefined;
-  if (textChannelId) {
-    channelName = guildChannelEntries(guildId).find((c) => c.id === textChannelId)?.name;
-  }
-  const here = issueRepoFor(guildId, channelName);
-  if (here) return here;
-  const config = Object.values(GUILD_CONFIGS).find((c) => c.id === guildId);
-  return config?.githubSync?.repos?.[0]?.repo ?? null;
 }
 
 export async function scribeCanStart(): Promise<{ allowed: boolean; reason?: string }> {
@@ -217,10 +201,10 @@ async function summarizeAndFinish(
 ): Promise<StopScribeSessionResult> {
   const { sessionId } = session;
   const utterances = listScribeUtterances(sessionId);
-  const defaultRepo = defaultScribeRepo(session.guildId, session.textChannelId) ?? 'room302studio/coachartie2';
 
   let summaryText: string;
   let pendingIds: number[] = [];
+  let unsure: string[] = [];
   const summaryOnly = summaryOnlySessions.delete(sessionId);
   try {
     const { summaryText: text, proposals } = await generateScribeSummary({
@@ -228,10 +212,10 @@ async function summarizeAndFinish(
       sessionId,
       userId: session.startedBy,
       guildId: session.guildId,
-      defaultRepo,
       utterances,
     });
     summaryText = text;
+    unsure = proposals.filter((p) => p.repo === null).map((p) => p.title);
 
     if (proposals.length > 0 && !summaryOnly) {
       const outcomes = await submitScribeProposals(
@@ -262,7 +246,11 @@ async function summarizeAndFinish(
   if (pendingIds.length > 0) {
     approvalsNote = `\n\n⏸️ ${pendingIds.length} proposed GitHub change(s) below: Create or Skip each one.`;
   }
-  const fullText = `📝 **Scribe summary**\n\n${summaryText}${cappedNote}${approvalsNote}`;
+  let unsureNote = '';
+  if (unsure.length > 0) {
+    unsureNote = `\n\nI couldn't tell which game these are for, so I didn't propose them. Tell me SB1 or SB2:\n${unsure.map((t) => `- ${t}`).join('\n')}`;
+  }
+  const fullText = `📝 **Scribe summary**\n\n${summaryText}${cappedNote}${unsureNote}${approvalsNote}`;
 
   let posted = false;
   try {

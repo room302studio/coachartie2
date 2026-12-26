@@ -2,11 +2,12 @@ import { describe, it, expect } from 'vitest';
 import {
   buildTranscriptBlock,
   buildSummaryPrompt,
-  parseScribeSummaryResponse,
+  parseProposals,
   windowUtterances,
   parseWindowFacts,
   concatWindowFacts,
 } from '../../../../src/engine/jobs/scribe/summary.js';
+import { BOTH_GAMES } from '../../../../src/shared/config/guilds.js';
 import type { ScribeUtterance } from '../../../../src/shared/db/scribe-store.js';
 
 function utterance(overrides: Partial<ScribeUtterance> = {}): ScribeUtterance {
@@ -64,34 +65,31 @@ describe('fact summary: window → concat', () => {
 });
 
 describe('buildSummaryPrompt', () => {
-  it('names the default repo in the instructions', () => {
-    const prompt = buildSummaryPrompt({ defaultRepo: 'room302studio/coachartie2', transcript: 'EJ: hi' });
-    expect(prompt).toContain('room302studio/coachartie2');
-    expect(prompt).toContain('"summary"');
-    expect(prompt).toContain('"proposals"');
+  it('describes both games and offers no default repo', () => {
+    const prompt = buildSummaryPrompt('EJ: hi');
+    expect(prompt).toContain(BOTH_GAMES);
+    expect(prompt).toContain('use null');
+    expect(prompt.toLowerCase()).not.toContain('default repo');
   });
 });
 
-describe('parseScribeSummaryResponse: tolerates junk', () => {
-  it('parses a well-formed response', () => {
+describe('parseProposals: tolerates junk', () => {
+  it('parses a well-formed response, and keeps one whose game is unknown', () => {
     const raw = JSON.stringify({
-      summary: 'Decisions: shipped it.',
-      proposals: [{ kind: 'create', repo: 'owner/repo', title: 'Bug', body: 'Fix the thing' }],
+      proposals: [
+        { kind: 'create', repo: 'owner/repo', title: 'Bug', body: 'Fix the thing' },
+        { kind: 'create', repo: null, title: 'Which game?', body: 'Nobody said' },
+      ],
     });
-    const result = parseScribeSummaryResponse(raw);
-    expect(result.summaryText).toBe('Decisions: shipped it.');
-    expect(result.proposals).toHaveLength(1);
+    expect(parseProposals(raw).map((p) => p.repo)).toEqual(['owner/repo', null]);
   });
 
-  it('falls back to raw text, empty proposals, when the reply is not JSON at all', () => {
-    const result = parseScribeSummaryResponse('the model just chatted instead of returning JSON');
-    expect(result.summaryText).toContain('the model just chatted');
-    expect(result.proposals).toEqual([]);
+  it('is empty when the reply is not JSON at all', () => {
+    expect(parseProposals('the model just chatted instead of returning JSON')).toEqual([]);
   });
 
   it('drops malformed proposal entries instead of throwing', () => {
     const raw = JSON.stringify({
-      summary: 'ok',
       proposals: [
         { kind: 'create', repo: 'owner/repo', title: 'Good one', body: 'fine' },
         { kind: 'update', repo: 'owner/repo', title: 'Missing issue number', body: 'no issueNumber field' },
@@ -101,29 +99,19 @@ describe('parseScribeSummaryResponse: tolerates junk', () => {
         null,
       ],
     });
-    const result = parseScribeSummaryResponse(raw);
-    expect(result.proposals).toHaveLength(1);
-    expect(result.proposals[0].title).toBe('Good one');
+    expect(parseProposals(raw).map((p) => p.title)).toEqual(['Good one']);
   });
 
-  it('handles proposals missing entirely, or not an array', () => {
-    expect(parseScribeSummaryResponse(JSON.stringify({ summary: 'ok' })).proposals).toEqual([]);
-    expect(parseScribeSummaryResponse(JSON.stringify({ summary: 'ok', proposals: 'nope' })).proposals).toEqual([]);
+  it('handles proposals missing entirely, not an array, or a JSON array reply', () => {
+    expect(parseProposals('{}')).toEqual([]);
+    expect(parseProposals(JSON.stringify({ proposals: 'nope' }))).toEqual([]);
+    expect(parseProposals('[1,2,3]')).toEqual([]);
   });
 
-  it('handles a response that is JSON but not an object (array)', () => {
-    const result = parseScribeSummaryResponse('[1,2,3]');
-    expect(result.proposals).toEqual([]);
-    expect(result.summaryText.length).toBeGreaterThan(0);
-  });
-
-  it('requires an issueNumber for update proposals specifically', () => {
+  it('keeps an update that has an issueNumber', () => {
     const raw = JSON.stringify({
-      summary: 'ok',
       proposals: [{ kind: 'update', repo: 'owner/repo', issueNumber: 42, title: 't', body: 'b' }],
     });
-    const result = parseScribeSummaryResponse(raw);
-    expect(result.proposals).toHaveLength(1);
-    expect(result.proposals[0].issueNumber).toBe(42);
+    expect(parseProposals(raw)[0].issueNumber).toBe(42);
   });
 });

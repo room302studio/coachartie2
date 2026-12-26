@@ -1,14 +1,15 @@
 /**
  * Turn a scribe summary's proposed GitHub changes into real tool calls, routed through the
  * EXACT SAME entry point the live tool loop uses: capabilityRegistry.execute(). Called
- * without `confirmed`, every one of these hits the approval gate (github writes are effect 'outside')
- * (create_issue/update_issue are both gated) and comes back queued as a pending_actions row —
- * no new approval logic, no bypass. EJ reviews and runs them with the `approvals` tool.
+ * without `confirmed`, every one of these hits the approval gate (github writes are effect
+ * 'outside') and comes back queued as a pending_actions row: no new approval logic, no bypass.
+ * EJ taps Create or Skip on each card.
  */
 import { logger } from '../../../shared/logger.js';
 import { getErrorMessage } from '../../../shared/errors.js';
 import { capabilityRegistry } from '../../capabilities/registry.js';
 import type { CapabilityContext } from '../../capabilities/registry.js';
+import { alreadyFiledNotes } from './already-filed.js';
 import type { ScribeProposal } from './types.js';
 
 interface ProposalOutcome {
@@ -29,42 +30,35 @@ function extractPendingId(message: string): number | null {
   return null;
 }
 
-/** Create -> create_issue, update -> update_issue; both are in approval-gate.ts's gated set. */
-function githubActionFor(kind: ScribeProposal['kind']): 'create_issue' | 'update_issue' {
-  if (kind === 'create') {
-    return 'create_issue';
+/** A new issue, or a comment on an existing one: a meeting never rewrites an issue's own text. */
+function paramsFor(proposal: ScribeProposal, body: string): Record<string, unknown> & { action: string } {
+  if (proposal.kind === 'update') {
+    return { action: 'add_comment', repo: proposal.repo, issueNumber: proposal.issueNumber, body };
   }
-  return 'update_issue';
+  return { action: 'create_issue', repo: proposal.repo, title: proposal.title, body };
 }
 
 /**
- * Runs every proposal through the gate. Context carries the session's starter (always the
- * owner, since only the owner can run /scribe start) but deliberately NO `confirmed` —
- * approval-gate.ts's isOwnerConfirmed() requires that flag explicitly, and it must never be
- * set from an automated path like this one.
+ * Runs every proposal that has a repo through the gate. Context carries the session's starter
+ * (always the owner, since only the owner can run /scribe start) but deliberately NO
+ * `confirmed`: approval-gate.ts's isOwnerConfirmed() requires that flag explicitly, and it
+ * must never be set from an automated path like this one.
  */
 export async function submitScribeProposals(
-  proposals: ScribeProposal[],
+  all: ScribeProposal[],
   context: CapabilityContext
 ): Promise<ProposalOutcome[]> {
+  const proposals = all.filter((p) => p.repo !== null);
+  const notes = await alreadyFiledNotes(proposals, context);
   const outcomes: ProposalOutcome[] = [];
-  for (const proposal of proposals) {
-    const action = githubActionFor(proposal.kind);
-    const params: Record<string, unknown> = {
-      action,
-      repo: proposal.repo,
-      title: proposal.title,
-      body: proposal.body,
-    };
-    if (proposal.kind === 'update') {
-      params.issueNumber = proposal.issueNumber;
-      params.description = proposal.body;
-    }
+  for (const [i, proposal] of proposals.entries()) {
+    const body = `${proposal.body}${notes[i]}`;
+    const params = paramsFor(proposal, body);
     try {
-      const message = await capabilityRegistry.execute('github', action, params, proposal.body, context);
+      const message = await capabilityRegistry.execute('github', params.action, params, body, context);
       outcomes.push({ proposal, message, pendingId: extractPendingId(message) });
     } catch (error) {
-      logger.warn(`🐙 Scribe GitHub proposal failed (${action} ${proposal.repo}):`, getErrorMessage(error));
+      logger.warn(`🐙 Scribe GitHub proposal failed (${params.action} ${proposal.repo}):`, getErrorMessage(error));
       outcomes.push({ proposal, message: `❌ ${getErrorMessage(error)}`, pendingId: null });
     }
   }

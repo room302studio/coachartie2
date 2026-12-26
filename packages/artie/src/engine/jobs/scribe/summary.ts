@@ -9,6 +9,8 @@ import { logger } from '../../../shared/logger.js';
 import { parseModelJson } from '../../../shared/model-json.js';
 import type { JsonOutputSpec } from '../../../shared/structured-output.js';
 import type { ScribeUtterance } from '../../../shared/db/scribe-store.js';
+import { BOTH_GAMES } from '../../../shared/config/guilds.js';
+import { getErrorMessage } from '../../../shared/errors.js';
 import { openRouterService } from '../../4-generate/openrouter.js';
 import type { ScribeProposal, ScribeSummaryResult } from './types.js';
 
@@ -28,27 +30,25 @@ export function buildTranscriptBlock(utterances: ScribeUtterance[]): string {
   return `…(earlier lines truncated)…\n${joined.slice(-MAX_TRANSCRIPT_CHARS)}`;
 }
 
-export function buildSummaryPrompt(args: {
-  defaultRepo: string;
-  transcript: string;
-}): string {
-  return `You just listened to a meeting in Discord voice chat and have a speaker-attributed transcript. Write a summary and propose any GitHub issue changes that came out of it.
+export function buildSummaryPrompt(transcript: string): string {
+  return `You just listened to a meeting in Discord voice chat and have a speaker-attributed transcript. Propose any GitHub issue changes that came out of it. The meeting's summary is written separately.
+
+${BOTH_GAMES}
 
 TRANSCRIPT:
-${args.transcript}
+${transcript}
 
 Return JSON only, this exact shape:
 {
-  "summary": "...",
   "proposals": [
     { "kind": "create", "repo": "owner/repo", "title": "...", "body": "..." },
     { "kind": "update", "repo": "owner/repo", "issueNumber": 123, "title": "...", "body": "..." }
   ]
 }
 
-"summary": plain text, three sections in this order — Decisions, Action items (name the owner by their display name from the transcript, never invent a name), Open questions. Skip a section with nothing in it. No preamble.
+"proposals": only for things someone explicitly asked to be filed or updated as a GitHub issue, or a clear bug/feature that came up as actionable work — not every topic discussed. Empty array is normal and expected for a meeting that didn't produce any. "update" adds "body" as a comment on that issue, and requires a real issue number mentioned in the transcript; if unsure whether something is a create or an update, use "create". Keep "body" to a few sentences: what, why, and who asked for it.
 
-"proposals": only for things someone explicitly asked to be filed or updated as a GitHub issue, or a clear bug/feature that came up as actionable work — not every topic discussed. Empty array is normal and expected for a meeting that didn't produce any. Default repo when none was named: "${args.defaultRepo}". "update" requires a real issue number mentioned in the transcript; if unsure whether something is a create or an update, use "create". Keep "body" to a few sentences: what, why, and who asked for it.`;
+"repo": decide it for each item on its own, since one meeting often covers both games. Use everything said around it. If you can't tell which game it is, or it belongs to some other project whose repo nobody named, use null: a person will sort it, and that is better than a guess.`;
 }
 
 const SCRIBE_SUMMARY_OUTPUT: JsonOutputSpec = {
@@ -56,14 +56,13 @@ const SCRIBE_SUMMARY_OUTPUT: JsonOutputSpec = {
   schema: {
     type: 'object',
     properties: {
-      summary: { type: 'string' },
       proposals: {
         type: 'array',
         items: {
           type: 'object',
           properties: {
             kind: { type: 'string', enum: ['create', 'update'] },
-            repo: { type: 'string' },
+            repo: { type: ['string', 'null'] },
             title: { type: 'string' },
             body: { type: 'string' },
             issueNumber: { type: ['number', 'null'] },
@@ -73,7 +72,7 @@ const SCRIBE_SUMMARY_OUTPUT: JsonOutputSpec = {
         },
       },
     },
-    required: ['summary', 'proposals'],
+    required: ['proposals'],
     additionalProperties: false,
   },
 };
@@ -82,7 +81,7 @@ function isScribeProposal(value: unknown): value is ScribeProposal {
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
   if (v.kind !== 'create' && v.kind !== 'update') return false;
-  if (typeof v.repo !== 'string' || !v.repo.includes('/')) return false;
+  if (v.repo !== null && (typeof v.repo !== 'string' || !v.repo.includes('/'))) return false;
   if (typeof v.title !== 'string' || v.title.trim().length === 0) return false;
   if (typeof v.body !== 'string' || v.body.trim().length === 0) return false;
   if (v.kind === 'update' && typeof v.issueNumber !== 'number') return false;
@@ -90,23 +89,14 @@ function isScribeProposal(value: unknown): value is ScribeProposal {
 }
 
 /** Tolerant of junk: a missing/garbled "proposals" array just means no proposals, never a
- *  thrown error — one malformed entry doesn't sink the whole summary. */
-export function parseScribeSummaryResponse(raw: string): ScribeSummaryResult {
-  const parsed = parseModelJson<{ summary?: unknown; proposals?: unknown }>(raw, 'object');
-  if (!parsed) {
-    return { summaryText: raw.trim().slice(0, 4000), proposals: [] };
+ *  thrown error, and one malformed entry doesn't sink the rest. */
+export function parseProposals(raw: string): ScribeProposal[] {
+  const parsed = parseModelJson<{ proposals?: unknown }>(raw, 'object');
+  if (!parsed || !Array.isArray(parsed.proposals)) {
+    logger.warn('📝 Scribe proposals unreadable, so none were made');
+    return [];
   }
-  let summaryText = '';
-  if (typeof parsed.summary === 'string' && parsed.summary.trim().length > 0) {
-    summaryText = parsed.summary.trim();
-  } else {
-    summaryText = raw.trim().slice(0, 4000);
-  }
-  let proposals: ScribeProposal[] = [];
-  if (Array.isArray(parsed.proposals)) {
-    proposals = parsed.proposals.filter(isScribeProposal);
-  }
-  return { summaryText, proposals };
+  return parsed.proposals.filter(isScribeProposal);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -274,7 +264,6 @@ export async function generateScribeSummary(args: {
   sessionId: string;
   userId: string;
   guildId: string;
-  defaultRepo: string;
   utterances: ScribeUtterance[];
   /** false = summary only (auto-scribe): skip the GitHub-proposal call entirely. */
   withProposals?: boolean;
@@ -286,26 +275,25 @@ export async function generateScribeSummary(args: {
   if (args.withProposals === false) {
     return { summaryText, proposals: [] };
   }
-  const transcript = buildTranscriptBlock(args.utterances);
-  const prompt = buildSummaryPrompt({ defaultRepo: args.defaultRepo, transcript });
-
-  const raw = await openRouterService.generateFromMessageChain(
-    [{ role: 'user', content: prompt }],
-    args.userId,
-    args.sessionId,
-    summaryModel(),
-    {
-      guildId: args.guildId,
-      maxTokens: 1200,
-      stepType: 'scribe_summary',
-      jsonOutput: SCRIBE_SUMMARY_OUTPUT,
-    }
-  );
-
-  const result = parseScribeSummaryResponse(raw);
-  logger.info(
-    `📝 Scribe summary for session ${args.sessionId}: ${result.proposals.length} GitHub proposal(s)`
-  );
-  // The posted summary is always the windowed fact summary; this call only contributes proposals.
-  return { summaryText, proposals: result.proposals };
+  // The summary is already written: a failed proposal call must not cost the meeting its notes.
+  let proposals: ScribeProposal[] = [];
+  try {
+    const raw = await openRouterService.generateFromMessageChain(
+      [{ role: 'user', content: buildSummaryPrompt(buildTranscriptBlock(args.utterances)) }],
+      args.userId,
+      args.sessionId,
+      summaryModel(),
+      {
+        guildId: args.guildId,
+        maxTokens: 2400,
+        stepType: 'scribe_summary',
+        jsonOutput: SCRIBE_SUMMARY_OUTPUT,
+      }
+    );
+    proposals = parseProposals(raw);
+  } catch (error) {
+    logger.error(`📝 Scribe proposals failed for session ${args.sessionId}:`, getErrorMessage(error));
+  }
+  logger.info(`📝 Scribe summary for session ${args.sessionId}: ${proposals.length} GitHub proposal(s)`);
+  return { summaryText, proposals };
 }

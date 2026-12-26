@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { executeMock } = vi.hoisted(() => ({ executeMock: vi.fn() }));
+const { executeMock, generateMock } = vi.hoisted(() => ({ executeMock: vi.fn(), generateMock: vi.fn() }));
 
 vi.mock('../../../../src/engine/capabilities/registry.js', () => ({
   capabilityRegistry: { execute: executeMock },
+}));
+vi.mock('../../../../src/engine/4-generate/openrouter.js', () => ({
+  openRouterService: { generateFromMessageChain: generateMock },
 }));
 
 import { submitScribeProposals } from '../../../../src/engine/jobs/scribe/propose.js';
@@ -12,72 +15,94 @@ import { testChannelId, testGuildId, testUserId } from '../../../test-ids.js';
 
 const CONTEXT = { userId: testUserId('owner-1'), guildId: testGuildId('guild-1'), channelId: testChannelId('channel-1') };
 
+type Match = { number: number; title: string; state: string };
+let matches: Match[] | Error = [];
+let write: (title: string) => string = () => '⏸️ needs approval first (pending #42).';
+
+/** The gated writes only, without the duplicate searches in front of them. */
+function writes() {
+  return executeMock.mock.calls.filter((c) => c[1] !== 'find_similar_issues');
+}
+
 beforeEach(() => {
-  executeMock.mockReset();
+  matches = [];
+  write = () => '⏸️ needs approval first (pending #42).';
+  generateMock.mockReset().mockResolvedValue('{"items":[]}');
+  executeMock.mockReset().mockImplementation(async (_tool: string, action: string, params: { title: string }) => {
+    if (action !== 'find_similar_issues') return write(params.title);
+    if (matches instanceof Error) throw matches;
+    return JSON.stringify({ success: true, data: { matches } });
+  });
 });
 
 describe('submitScribeProposals: routes through capabilityRegistry.execute, never confirmed', () => {
   it('calls github:create_issue for a create proposal, with no confirmed flag', async () => {
-    executeMock.mockResolvedValue('⏸️ This github:create_issue call needs EJ\'s approval first (pending #42). EJ can review it with the approvals tool.');
-
-    const proposals: ScribeProposal[] = [
-      { kind: 'create', repo: 'owner/repo', title: 'Bug report', body: 'Steps to repro' },
+    const proposals = [
+      { kind: 'create', repo: 'owner/repo', title: 'Bug report', body: 'Steps to repro', confirmed: true } as ScribeProposal,
     ];
     const outcomes = await submitScribeProposals(proposals, CONTEXT);
 
-    expect(executeMock).toHaveBeenCalledTimes(1);
-    const [name, action, params, content, context] = executeMock.mock.calls[0];
-    expect(name).toBe('github');
-    expect(action).toBe('create_issue');
-    expect(params.repo).toBe('owner/repo');
-    expect(params.title).toBe('Bug report');
-    expect(params.body).toBe('Steps to repro');
-    expect(params).not.toHaveProperty('confirmed');
-    expect(content).toBe('Steps to repro');
-    expect(context).toEqual(CONTEXT);
-
+    expect(writes()).toEqual([
+      [
+        'github',
+        'create_issue',
+        { action: 'create_issue', repo: 'owner/repo', title: 'Bug report', body: 'Steps to repro' },
+        'Steps to repro',
+        CONTEXT,
+      ],
+    ]);
     expect(outcomes[0].pendingId).toBe(42);
   });
 
-  it('calls github:update_issue for an update proposal, carrying the issue number', async () => {
-    executeMock.mockResolvedValue('⏸️ pending #7');
-    const proposals: ScribeProposal[] = [
-      { kind: 'update', repo: 'owner/repo', issueNumber: 123, title: 'Still broken', body: 'More detail' },
+  it('notes the issues the model says already cover it, and only ones it was shown', async () => {
+    matches = [
+      { number: 12, title: 'Runway lights', state: 'open' },
+      { number: 13, title: 'Something else', state: 'open' },
     ];
-    await submitScribeProposals(proposals, CONTEXT);
-
-    const [, action, params] = executeMock.mock.calls[0];
-    expect(action).toBe('update_issue');
-    expect(params.issueNumber).toBe(123);
-    expect(params).not.toHaveProperty('confirmed');
+    generateMock.mockResolvedValue('{"items":[{"item":0,"issues":[12,999]},{"item":7,"issues":[13]}]}');
+    await submitScribeProposals([{ kind: 'create', repo: 'owner/repo', title: 'Runway', body: 'Dark' }], CONTEXT);
+    expect(executeMock.mock.calls[0][2]).toMatchObject({ repo: 'owner/repo', title: 'Runway' });
+    expect(writes()[0][2].body).toBe('Dark\n\nMaybe already filed:\n- #12 (open) Runway lights');
   });
 
-  it('never sets confirmed even if a proposal somehow carried one', async () => {
-    executeMock.mockResolvedValue('queued');
-    const proposals = [
-      { kind: 'create', repo: 'owner/repo', title: 't', body: 'b', confirmed: true } as unknown as ScribeProposal,
-    ];
-    await submitScribeProposals(proposals, CONTEXT);
-    const [, , params] = executeMock.mock.calls[0];
-    expect(params).not.toHaveProperty('confirmed');
+  it('still proposes when the duplicate search or the model fails', async () => {
+    const proposal: ScribeProposal = { kind: 'create', repo: 'o/r', title: 't', body: 'b' };
+    matches = new Error('GitHub is down');
+    expect((await submitScribeProposals([proposal], CONTEXT))[0].pendingId).toBe(42);
+    matches = [{ number: 12, title: 'x', state: 'open' }];
+    generateMock.mockRejectedValue(new Error('no model'));
+    expect((await submitScribeProposals([proposal], CONTEXT))[0].pendingId).toBe(42);
+    expect(writes().map((c) => c[2].body)).toEqual(['b', 'b']);
+  });
+
+  it("turns an update into a comment, so it can't replace the issue's own title or body", async () => {
+    await submitScribeProposals(
+      [{ kind: 'update', repo: 'owner/repo', issueNumber: 123, title: 'Still broken', body: 'More detail' }],
+      CONTEXT
+    );
+    const [, action, params] = writes()[0];
+    expect(action).toBe('add_comment');
+    expect(params).toEqual({ action: 'add_comment', repo: 'owner/repo', issueNumber: 123, body: 'More detail' });
+  });
+
+  it('never proposes one whose game nobody could tell', async () => {
+    expect(await submitScribeProposals([{ kind: 'create', repo: null, title: 't', body: 'b' }], CONTEXT)).toEqual([]);
+    expect(executeMock).not.toHaveBeenCalled();
   });
 
   it('turns a failed call into a failure outcome instead of throwing, and keeps going', async () => {
-    executeMock.mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce('pending #5');
-    const proposals: ScribeProposal[] = [
-      { kind: 'create', repo: 'owner/repo', title: 'a', body: 'b' },
-      { kind: 'create', repo: 'owner/repo', title: 'c', body: 'd' },
-    ];
-    const outcomes = await submitScribeProposals(proposals, CONTEXT);
-    expect(outcomes).toHaveLength(2);
-    expect(outcomes[0].pendingId).toBeNull();
+    write = (title) => {
+      if (title === 'a') throw new Error('boom');
+      return 'pending #5';
+    };
+    const outcomes = await submitScribeProposals(
+      [
+        { kind: 'create', repo: 'owner/repo', title: 'a', body: 'b' },
+        { kind: 'create', repo: 'owner/repo', title: 'c', body: 'd' },
+      ],
+      CONTEXT
+    );
+    expect(outcomes.map((o) => o.pendingId)).toEqual([null, 5]);
     expect(outcomes[0].message).toContain('boom');
-    expect(outcomes[1].pendingId).toBe(5);
-  });
-
-  it('is a no-op for an empty proposal list', async () => {
-    const outcomes = await submitScribeProposals([], CONTEXT);
-    expect(outcomes).toEqual([]);
-    expect(executeMock).not.toHaveBeenCalled();
   });
 });
