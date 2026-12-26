@@ -138,7 +138,8 @@ export const sbChangelogCapability: RegisteredCapability = {
   supportedActions: ['get'],
   description:
     "The real Subway Builder release notes, straight from the game's changelog (betas and public releases). " +
-    "Use it for any what's-new, patch-notes or 'what changed in X' question.",
+    "Use it for any what's-new, patch-notes or 'what changed in X' question. " +
+    "A name after 'Thanks' was thanked for helping, reporting or asking; the notes don't say which, so never tell them they built or wrote it.",
   examples: ['<capability name="sb_changelog" action="get" version="1.7.27" />', '<capability name="sb_changelog" action="get" />'],
   handler: async (params) => {
     const wanted = requestedVersion(params.version);

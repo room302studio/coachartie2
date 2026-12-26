@@ -22,6 +22,7 @@ import { NATIVE_TOOL_MAX_ITERATIONS, PER_REQUEST_TIMEOUT_MS } from '../5-tool-lo
 import { isOwner } from '../../shared/config/owner.js';
 import { capabilityRegistry, resolveCapabilityAlias } from '../capabilities/registry.js';
 import { getErrorMessage } from '../../shared/errors.js';
+import { historyChannelId } from '../../shared/sms-history.js';
 
 /** Per-turn options handed to every openRouterService call in this turn. */
 interface TurnGenerationOptions {
@@ -368,7 +369,7 @@ class ReplyGenerator {
         {
           source: message.source,
           capabilityContext: capabilityNames, // Pass capability names to enable capability learnings
-          channelId: message.context?.channelId,
+          channelId: historyChannelId(message),
           // Pass Discord channel history - source of truth for DMs (includes webhook/n8n messages)
           discordChannelHistory: message.context?.channelHistory,
           // Pass full Discord context for guild knowledge, proactive answering, etc.
@@ -386,7 +387,9 @@ class ReplyGenerator {
       // 180s job deadline kept killing replies. Simple banter now takes a fast-but-good
       // model; anything moderate/complex (or unclassified) keeps the smart model.
       const simpleChatModel = process.env.SIMPLE_CHAT_MODEL || 'anthropic/claude-sonnet-5';
-      const routeSimple = preflight.complexity === 'simple';
+      // Texts always get the smart model: they're one-on-one with someone EJ introduced, and the
+      // short questions were the ones that came back cold from the router's pick (2026-12-21).
+      const routeSimple = preflight.complexity === 'simple' && message.source !== 'sms';
       let smartModel: string;
       if (routeSimple) {
         smartModel = simpleChatModel;
