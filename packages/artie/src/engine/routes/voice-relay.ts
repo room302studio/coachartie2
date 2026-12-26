@@ -225,18 +225,16 @@ function latestTexts(userId: string): string {
   }
 }
 
-const AFTER_CALL = `[You just hung up with them: the last phone call in your texts. Now you have your tools. Do what they asked for and what you said you'd do on that call (you already followed up on any earlier ones); if you're not sure you heard it right, text to check first. Save what's worth remembering. Then text them only if there's something to tell them, otherwise reply [SILENT].]`;
+const AFTER_CALL = `[You just hung up with them. Now you have your tools. Do what they asked for and what you said you'd do on this call, and only this one: earlier calls in your texts were dealt with when they ended. If you're not sure you heard it right, text to check first. Save what's worth remembering. Then text them only if there's something to tell them, otherwise reply [SILENT].]`;
 
 /** The call goes into their text history as one entry, then he gets a turn to keep his word. */
 async function followUp(person: Person, userId: string, turns: Turn[]): Promise<void> {
-  storeText(
-    userId,
-    'them',
-    `[Phone call, their side by speech-to-text so some words may be wrong]\n${script(turns).slice(-TRANSCRIPT_CHARS)}`
-  );
+  const call = `[Phone call, their side by speech-to-text so some words may be wrong]\n${script(turns).slice(-TRANSCRIPT_CHARS)}`;
+  storeText(userId, 'them', call);
   try {
     const result = await submitTurn({
-      message: AFTER_CALL,
+      // The call itself goes in the message: told to look for it in his texts, he redid old calls too.
+      message: `${AFTER_CALL}\n\n${call}`,
       userId,
       source: 'sms',
       context: { ...textContext(userId, person), fromCall: true },

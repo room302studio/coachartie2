@@ -143,6 +143,7 @@ describe('voice relay', () => {
     await until(() => submitTurn.mock.calls.length > 0);
     const turn = submitTurn.mock.calls[0][0];
     expect(turn).toMatchObject({ source: 'sms', context: { phoneNumber: person.phone, fromCall: true } });
+    expect(turn.message).toContain('Them: remind me friday');
     // What was said is one entry in their text history, without the instructions around it.
     const { recentTexts, smsChannelKey } = await import('../../../src/shared/sms-history.js');
     const latest = recentTexts(smsChannelKey(canonicalUserId(person)), 10, '').at(-1);
