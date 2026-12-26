@@ -983,8 +983,8 @@ function textWithoutArtieMention(message: Message, botId: string): string {
 /**
  * What a message that is only "@Artie" asks for: its author's own last few messages in this
  * channel from the last few minutes, oldest first. Never anyone else's words: the turn runs
- * under the pinger's identity. Messages that already reached Artie (they mentioned him or
- * replied to him) had their own turn and are left out. A Discord reply is not looked up here:
+ * under the pinger's identity. A message that already reached Artie (it mentioned him or
+ * replied to him) had its own turn, so it and anything before it are left out. A Discord reply is not looked up here:
  * build-request.ts already hands the replied-to message to the engine as replyContext.
  *
  * With nothing of theirs to read, the request is a plain note that he was pinged, so he
@@ -1000,21 +1000,22 @@ async function bareMentionRequest(
   if (!message.reference) {
     const window = await fetchChannelWindow(message, shortId);
     const since = message.createdTimestamp - BARE_MENTION_LOOKBACK_MS;
-    const own: Message[] = [];
+    let theirs: Message[] = [];
     if (window) {
-      for (const earlier of window.values()) {
-        if (earlier.author.id !== message.author.id) continue;
-        if (earlier.createdTimestamp < since) continue;
-        if (mentionsArtie(earlier, botId)) continue;
-        if (earlier.mentions.repliedUser?.id === botId) continue;
-        own.push(earlier);
+      theirs = [...window.values()]
+        .filter((m) => m.author.id === message.author.id && m.createdTimestamp >= since)
+        .sort((a, b) => b.createdTimestamp - a.createdTimestamp);
+    }
+    // Newest first, up to the last one that reached him: that one and everything before it
+    // already had its turn (an earlier bare ping included).
+    const texts: string[] = [];
+    for (const earlier of theirs) {
+      if (mentionsArtie(earlier, botId) || earlier.mentions.repliedUser?.id === botId) break;
+      const text = textWithoutArtieMention(earlier, botId);
+      if (text.length > 0 && texts.length < BARE_MENTION_MAX_MESSAGES) {
+        texts.unshift(text);
       }
     }
-    const texts = own
-      .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
-      .map((earlier) => textWithoutArtieMention(earlier, botId))
-      .filter((text) => text.length > 0)
-      .slice(-BARE_MENTION_MAX_MESSAGES);
     if (texts.length > 0) {
       logger.info(`🫵 Bare mention: answering ${texts.length} earlier message(s) from its author [${shortId}]`);
       return { text: texts.join('\n'), ownWords: true };

@@ -181,6 +181,17 @@ describe('a message that is only a mention of Artie', () => {
     expect(requestContext()).toMatchObject({ addressed: true, typedMessage: false });
   });
 
+  it('a second bare ping asks only what came after the first one', async () => {
+    await deliver(
+      incoming(PING, [
+        { authorId: 'SELF', content: 'second question', agoMs: 5_000 },
+        { authorId: 'SELF', content: PING, agoMs: 60_000 },
+        { authorId: 'SELF', content: 'first question', agoMs: 65_000 },
+      ])
+    );
+    expect(requestText()).toBe('second question');
+  });
+
   it('with nothing recent, answers the ping instead of staying silent', async () => {
     await deliver(incoming(PING));
     expect(handleMessageAsIntent).toHaveBeenCalledTimes(1);
@@ -233,6 +244,14 @@ describe('what stays as it was', () => {
   it('a blank no-ping reply to him still stops', async () => {
     const message = incoming('', [], { referenceId: 'his-message' });
     message.mentions.repliedUser = { id: BOT };
+    await deliver(message);
+    expect(handleMessageAsIntent).not.toHaveBeenCalled();
+  });
+
+  it("a ping of his role whose text Discord withheld still stops: there is no knowing it was bare", async () => {
+    const message = incoming('');
+    (message as { guild: unknown }).guild = { members: { me: { roles: { botRole: { id: '800000000000000001' } } } } };
+    message.mentions.roles.has = () => true;
     await deliver(message);
     expect(handleMessageAsIntent).not.toHaveBeenCalled();
   });
