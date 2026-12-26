@@ -10,6 +10,7 @@
  * Never twice: each message is claimed in the row before it is sent, and a failed send gives
  * the claim back. A restart therefore repeats nothing, and update times missed while down are
  * covered by one message. The cost: a crash between claim and send drops that one message.
+ * An update for a channel that is gone or closed to him is not retried.
  *
  * Honest: the update carries the latest status line as written. When nothing new has been
  * reported since the last update, it says that.
@@ -18,7 +19,7 @@
  * because going quiet is the failure this fixes. The owner's DM waits until 10:00, like relay.
  */
 
-import { MessageFlags, type Client } from 'discord.js';
+import { MessageFlags, RESTJSONErrorCodes, type Client } from 'discord.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { isQuietHours } from '../../shared/eastern-day.js';
 import { logger } from '../../shared/logger.js';
@@ -99,11 +100,24 @@ function ownerText(job: JobRow, now: number): string {
   return `◇ J${job.id} "${job.title}" in <#${job.channel_id}> for <@${job.requester_id}> is still open after ${span(now - job.created_at)}. Scheduled updates there have stopped. ${status}`;
 }
 
+class CannotPost extends Error {}
+
+/** The channel is gone or closed to him, so trying again in five minutes can't help. */
+function isPermanent(error: unknown): boolean {
+  if (error instanceof CannotPost) return true;
+  const code = (error as { code?: unknown } | null)?.code;
+  return (
+    code === RESTJSONErrorCodes.UnknownChannel ||
+    code === RESTJSONErrorCodes.MissingAccess ||
+    code === RESTJSONErrorCodes.MissingPermissions
+  );
+}
+
 /** Post in the job's own channel. Only the requester can be pinged, whatever the text holds. */
 async function post(client: Client, job: JobRow, text: string, now: number): Promise<void> {
   const channel = await client.channels.fetch(job.channel_id);
   if (!channel || !channel.isTextBased() || !('send' in channel)) {
-    throw new Error(`job ${job.id}: its channel is not one that can be posted in`);
+    throw new CannotPost(`job ${job.id}: its channel is not one that can be posted in`);
   }
   let users: string[] = [];
   if (canTag(job.requester_id)) users = [job.requester_id];
@@ -137,6 +151,11 @@ export async function sendJobUpdates(client: Client, now: number = Date.now()): 
       await post(client, job, updateText(job, now), now);
       sent++;
     } catch (error) {
+      if (isPermanent(error)) {
+        // Counts as sent: the schedule runs out and the owner hears the job is still open.
+        logger.warn(`jobs: J${job.id}'s channel can't be posted in, skipping this update`, error);
+        continue;
+      }
       releaseUpdate(job);
       logger.warn(`jobs: update for J${job.id} failed, will retry`, error);
     }

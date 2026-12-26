@@ -119,6 +119,17 @@ describe('update schedule', () => {
     expect(await sendJobUpdates(ok.client, T0 + 25 * MIN)).toBe(0);
   });
 
+  it('a deleted channel is not retried forever, and the owner still hears the job is open', async () => {
+    const id = begin();
+    const gone = fakeClient(async () => {
+      throw Object.assign(new Error('Unknown Channel'), { code: 10003 });
+    });
+    await runJobUpdates(gone.client, T0 + 15 * MIN);
+    expect(getJob(id)?.updates_sent).toBe(1);
+    await runJobUpdates(gone.client, T0 + 240 * MIN);
+    expect(gone.dms.filter((text) => text.includes('still open after 4h'))).toHaveLength(1);
+  });
+
   it('says so when there is nothing new, instead of implying progress', async () => {
     const id = begin();
     const { client, posts } = fakeClient();
