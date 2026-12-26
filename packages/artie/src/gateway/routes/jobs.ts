@@ -8,12 +8,10 @@
  * `text` and `result` are posted to the person who asked exactly as written, with no model in
  * between. Write them frankly and for that reader: say "we", and leave out how the work is done.
  *
- * On the gateway port on purpose. The engine's port is published through a tunnel, where the
- * token alone lets a remote caller in, and these routes read briefs from private channels and
- * put text and links into them. The gateway's port is not published; it does bind 0.0.0.0, so
- * anything that can route to the box still needs the token (shared/require-api-token.ts). The
- * worker calls from the box itself over ssh, which that gate passes as a direct local call, so
- * no token leaves the box. The gateway also holds the Discord client that posts the result.
+ * On the gateway port because it holds the Discord client that posts the result. That port
+ * answers from outside the box, so a remote caller needs the token (shared/require-api-token.ts).
+ * The worker calls from the box itself over ssh, which that gate passes as a direct local call,
+ * so no token leaves the box.
  */
 
 import { Router, type Request, type Response } from 'express';

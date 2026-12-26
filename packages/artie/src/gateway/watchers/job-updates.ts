@@ -1,7 +1,7 @@
 /**
  * What an open job's channel hears while the work runs (shared/db/jobs-store.ts), with no model
- * call: an update at each of UPDATE_MINUTES after the start, the finish or failure once, and a
- * DM to the owner when a job is still open after the last update.
+ * call: an update at each of UPDATE_MINUTES after the start, and the finish or failure once. The
+ * owner gets a DM when someone else starts a job, and when one is still open after the last update.
  *
  * Called on every tick of the five-minute loop (ej-asks-loop.ts), next to relay, so it runs
  * with the classifier off and under the kill switch: these are answers to something a person
@@ -23,20 +23,23 @@ import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { isQuietHours } from '../../shared/eastern-day.js';
 import { logger } from '../../shared/logger.js';
 import {
+  MAX_LINE_CHARS,
   UPDATE_MINUTES,
   claimFinishPost,
-  claimOwnerTold,
+  claimOwnerNotice,
   claimUpdate,
   finishedUnposted,
   jobsNeedingUpdate,
+  jobsToAnnounceToOwner,
   jobsToTellOwner,
   linksOf,
   releaseFinishPost,
-  releaseOwnerTold,
+  releaseOwnerNotice,
   releaseUpdate,
   span,
   updatesDue,
   type JobRow,
+  type OwnerNotice,
 } from '../../shared/db/jobs-store.js';
 
 /** A Discord user id (a snowflake). A stand-in id for someone not on Discord can't be tagged. */
@@ -79,6 +82,13 @@ function finishText(job: JobRow): string {
   const links = linksOf(job);
   if (links.length > 0) text += `\n${links.join('\n')}`;
   return text;
+}
+
+/** Nobody does the work until someone knows about it, so the owner hears of each new job. */
+function startedText(job: JobRow, now: number): string {
+  let brief = job.brief;
+  if (brief.length > MAX_LINE_CHARS) brief = `${brief.slice(0, MAX_LINE_CHARS)}…`;
+  return `◇ New job J${job.id} "${job.title}" from <@${job.requester_id}> in <#${job.channel_id}>, ${span(now - job.created_at)} ago: ${brief}`;
 }
 
 function ownerText(job: JobRow, now: number): string {
@@ -134,22 +144,25 @@ export async function sendJobUpdates(client: Client, now: number = Date.now()): 
   return sent;
 }
 
-/** DM the owner about jobs still open after the last update. Waits out quiet hours. Never throws. */
-async function tellOwnerOfLongJobs(client: Client, now: number = Date.now()): Promise<number> {
-  if (isQuietHours(new Date(now))) return 0;
-  let sent = 0;
-  for (const job of jobsToTellOwner()) {
-    if (!claimOwnerTold(job.id, now)) continue;
+/** DM the owner, once per job and notice. Waits out quiet hours. Never throws. */
+async function tellOwner(
+  client: Client,
+  jobs: JobRow[],
+  notice: OwnerNotice,
+  textOf: (job: JobRow, now: number) => string,
+  now: number
+): Promise<void> {
+  if (isQuietHours(new Date(now))) return;
+  for (const job of jobs) {
+    if (!claimOwnerNotice(job.id, notice, now)) continue;
     try {
       const owner = await client.users.fetch(OWNER_USER_ID);
-      await owner.send(ownerText(job, now));
-      sent++;
+      await owner.send(textOf(job, now));
     } catch (error) {
-      releaseOwnerTold(job.id);
+      releaseOwnerNotice(job.id, notice);
       logger.warn(`jobs: owner DM for J${job.id} failed, will retry`, error);
     }
   }
-  return sent;
 }
 
 /** Everything due now: finishes first, so a job that just closed gets no stale update. */
@@ -157,7 +170,8 @@ export async function runJobUpdates(client: Client, now: number = Date.now()): P
   try {
     await postFinished(client, now);
     await sendJobUpdates(client, now);
-    await tellOwnerOfLongJobs(client, now);
+    await tellOwner(client, jobsToAnnounceToOwner(OWNER_USER_ID), 'start_told_at', startedText, now);
+    await tellOwner(client, jobsToTellOwner(), 'owner_told_at', ownerText, now);
   } catch (error) {
     logger.warn('jobs: update pass failed', error);
   }

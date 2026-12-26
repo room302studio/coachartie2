@@ -4,6 +4,7 @@
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageFlags } from 'discord.js';
+import { OWNER_USER_ID } from '../../../src/shared/config/owner.js';
 import { getSyncDb, initializeDb } from '../../../src/shared/db/client.js';
 import {
   finishJob,
@@ -143,9 +144,21 @@ describe('update schedule', () => {
     await runJobUpdates(client, T0 + 245 * MIN);
     await runJobUpdates(client, T0 + 600 * MIN);
     expect(posts).toHaveLength(1);
+    const long = dms.filter((text) => text.includes('still open after 4h'));
+    expect(long).toHaveLength(1);
+    expect(long[0]).toContain('No status was ever reported');
+  });
+
+  it('tells the owner once that someone started a job, and not about their own', async () => {
+    begin();
+    startJob({ requesterId: OWNER_USER_ID, guildId: 'g1', channelId: 'edit-room', title: 'Mine', brief: 'Mine.' }, T0);
+    const { client, posts, dms } = fakeClient();
+    await runJobUpdates(client, T0 + MIN);
+    await runJobUpdates(client, T0 + 6 * MIN);
+    expect(posts).toEqual([]);
     expect(dms).toHaveLength(1);
-    expect(dms[0]).toContain('still open after 4h');
-    expect(dms[0]).toContain('No status was ever reported');
+    expect(dms[0]).toContain('"Recut of the intro"');
+    expect(dms[0]).toContain('Trim it.');
   });
 
   it('in quiet hours posts without a notification, and holds the owner DM until morning', async () => {
@@ -156,7 +169,7 @@ describe('update schedule', () => {
     expect(posts[0].flags).toEqual([MessageFlags.SuppressNotifications]);
     expect(dms).toEqual([]);
     await runJobUpdates(client, T0);
-    expect(dms).toHaveLength(1);
+    expect(dms).toHaveLength(2); // the start and the overrun, both held
 
     begin(T0);
     await sendJobUpdates(client, T0 + 15 * MIN);

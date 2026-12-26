@@ -74,6 +74,9 @@ export interface JobRow {
   updates_sent: number;
   last_update_at: number | null;
   finish_posted_at: number | null;
+  /** When the owner was told someone else started it. */
+  start_told_at: number | null;
+  /** When the owner was told it outlived its updates. */
   owner_told_at: number | null;
 }
 
@@ -103,6 +106,7 @@ function db() {
         updates_sent INTEGER NOT NULL DEFAULT 0,
         last_update_at INTEGER,
         finish_posted_at INTEGER,
+        start_told_at INTEGER,
         owner_told_at INTEGER
       )
     `);
@@ -322,18 +326,24 @@ export function releaseFinishPost(id: number): void {
   db().prepare(`UPDATE jobs SET finish_posted_at = NULL WHERE id = ?`).run(id);
 }
 
+/** Open jobs someone other than the owner started, that the owner hasn't heard of. */
+export function jobsToAnnounceToOwner(ownerId: string): JobRow[] {
+  return listOpenJobs().filter((job) => job.requester_id !== ownerId && job.start_told_at === null);
+}
+
 /** Still open after the last update, and the owner hasn't been told. */
 export function jobsToTellOwner(): JobRow[] {
   return listOpenJobs().filter((job) => job.updates_sent >= UPDATE_MINUTES.length && job.owner_told_at === null);
 }
 
-export function claimOwnerTold(id: number, now: number): boolean {
-  const info = db()
-    .prepare(`UPDATE jobs SET owner_told_at = ? WHERE id = ? AND owner_told_at IS NULL`)
-    .run(now, id);
+/** The two things the owner is told about a job, each once: it started, and it ran long. */
+export type OwnerNotice = 'start_told_at' | 'owner_told_at';
+
+export function claimOwnerNotice(id: number, notice: OwnerNotice, now: number): boolean {
+  const info = db().prepare(`UPDATE jobs SET ${notice} = ? WHERE id = ? AND ${notice} IS NULL`).run(now, id);
   return info.changes > 0;
 }
 
-export function releaseOwnerTold(id: number): void {
-  db().prepare(`UPDATE jobs SET owner_told_at = NULL WHERE id = ?`).run(id);
+export function releaseOwnerNotice(id: number, notice: OwnerNotice): void {
+  db().prepare(`UPDATE jobs SET ${notice} = NULL WHERE id = ?`).run(id);
 }
