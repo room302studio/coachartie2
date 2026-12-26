@@ -225,7 +225,7 @@ function latestTexts(userId: string): string {
   }
 }
 
-const AFTER_CALL = `[You just hung up with them: the phone call at the end of your texts. Now you have your tools. Do what they asked for and what you said you'd do; if you're not sure you heard it right, text to check first. Save what's worth remembering. Then text them only if there's something to tell them, otherwise reply [SILENT].]`;
+const AFTER_CALL = `[You just hung up with them: the last phone call in your texts. Now you have your tools. Do what they asked for and what you said you'd do on that call (you already followed up on any earlier ones); if you're not sure you heard it right, text to check first. Save what's worth remembering. Then text them only if there's something to tell them, otherwise reply [SILENT].]`;
 
 /** The call goes into their text history as one entry, then he gets a turn to keep his word. */
 async function followUp(person: Person, userId: string, turns: Turn[]): Promise<void> {
