@@ -84,7 +84,14 @@ voiceRouter.post('/answer', form, (req, res) => {
     reply(res, '<Hangup/>');
     return;
   }
-  const socketUrl = relaySocketUrl(expectCall(params.CallSid, person, readCallJob(req.query.job)));
+  const job = readCallJob(req.query.job);
+  if (!job) {
+    // Twilio may be recording and we can't tell, so nobody could warn them: no call.
+    logger.error('Voice call: hung up, its job could not be read');
+    reply(res, '<Hangup/>');
+    return;
+  }
+  const socketUrl = relaySocketUrl(expectCall(params.CallSid, person, job));
   if (!socketUrl) {
     reply(res, '<Hangup/>');
     return;

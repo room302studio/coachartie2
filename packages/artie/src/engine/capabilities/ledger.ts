@@ -209,8 +209,11 @@ export function setLedgerNameCheck(check: NameCheck | null): void {
   nameCheck = check;
 }
 
+/** Tools outside the registry whose names are fixed in code (routes/voice-tools.ts). */
+const FIXED_NAMES = new Set(['send_to_discord:send']);
+
 function safeNames(tool: string, action: string): { tool: string; action: string } {
-  if (!nameCheck) {
+  if (!nameCheck || FIXED_NAMES.has(`${tool}:${action}`)) {
     return { tool: clip(tool, MAX_NAME_CHARS), action: clip(action, MAX_NAME_CHARS) };
   }
   const known = nameCheck(tool, action);

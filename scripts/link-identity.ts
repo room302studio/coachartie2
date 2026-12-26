@@ -1,6 +1,7 @@
 /**
  * Link a person's phone, Discord ID and Discord handle so a text and a Discord message from
- * them are the same Artie user. Running it again with one more field fills it in.
+ * them are the same Artie user. To add a field later, pass it with one they already have
+ * (the phone, say); that's how it finds them.
  *
  *   cd packages/artie && npx tsx ../../scripts/link-identity.ts \
  *     --name "Name" [--phone "+15551234567"] [--discord-id 123] [--discord-handle someone] \

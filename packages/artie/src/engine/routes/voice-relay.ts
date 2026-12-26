@@ -68,6 +68,9 @@ const HANG_UP_MARK = '§';
 // Rounds of tools for one thing they said, before he has to answer with what he has.
 const TOOL_ROUNDS = 3;
 const RECORD_CHARS = 500;
+const DONE_SOUND_MS = 2_000;
+// Long enough to finish what they started saying over the goodbye.
+const AFTER_NOISE_MS = 30_000;
 
 const RULES = `You are on a live phone call. Everything you write is spoken aloud the moment you write it.
 - Talk like a person on the phone: one or two short sentences, under about 30 words, then let them talk. Go longer only if they ask for a story or detail.
@@ -164,6 +167,17 @@ function send(ws: WebSocket, message: Record<string, unknown>): void {
   if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message));
 }
 
+/**
+ * Play <VOICE_SOUNDS_URL>/<name>.mp3 on the line; without that env there are no sounds. Their
+ * voice stops it, like it stops his. Returns whether one was sent.
+ */
+function playSound(ws: WebSocket, name: 'hello' | 'landed' | 'done'): boolean {
+  const base = process.env.VOICE_SOUNDS_URL;
+  if (!base) return false;
+  send(ws, { type: 'play', source: `${base}/${name}.mp3`, interruptible: true });
+  return true;
+}
+
 function nowInNewYork(): string {
   return new Date().toLocaleString('en-US', {
     timeZone: 'America/New_York',
@@ -195,7 +209,10 @@ async function remember(query: string, userId: string): Promise<string> {
   return Promise.race([recall, late]);
 }
 
-async function systemPrompt(person: Person, userId: string, job: CallJob): Promise<string> {
+const RECORDED =
+  'This call is being recorded. Say so in your first sentence. If they mind, say sorry, pass EJ a note that they said no, and end the call.';
+
+async function systemPrompt(person: Person, userId: string, job: CallJob, postsTo: string): Promise<string> {
   const [persona, memory] = await Promise.all([
     promptStore.getPrompt('PROMPT_SYSTEM').catch(() => null),
     remember(`${person.name}: what's going on with them lately`, userId),
@@ -206,10 +223,9 @@ async function systemPrompt(person: Person, userId: string, job: CallJob): Promi
   parts.push(
     `You called ${person.name}; they just picked up. It is ${nowInNewYork()} in New York. If you haven't said hello yet, open with a quick hello that says it's you, Artie, then why you're calling or a question. Never greet twice.`
   );
-  if (job.recorded) {
-    parts.push('This call is being recorded. Say so in your first sentence. If they mind, say sorry and end the call.');
-  }
+  if (job.recorded) parts.push(RECORDED);
   if (job.brief) parts.push(`Why you're calling:\n${job.brief}`);
+  if (postsTo) parts.push(postsTo);
   const people = peopleLine(userId);
   if (people) parts.push(people);
   if (memory) parts.push(`What you remember about them:\n${memory}`);
@@ -245,13 +261,15 @@ function latestTexts(userId: string): string {
 const AFTER_CALL = `[You just hung up with them. Now you have your tools. Do what they asked for and what you said you'd do on this call, except what a [You used ...] line shows you already did: never do that twice. Only this call: earlier ones in your texts were dealt with when they ended. If you're not sure you heard it right, text to check first. Save what's worth remembering. Then text them only if there's something to tell them, otherwise reply [SILENT].]`;
 
 /** The call goes into their text history as one entry, then he gets a turn to keep his word. */
-async function followUp(person: Person, userId: string, turns: Turn[]): Promise<void> {
+async function followUp(person: Person, userId: string, turns: Turn[], brief: string | undefined): Promise<void> {
+  let why = '';
+  if (brief) why = `\n\nWhy you called, including anything to do afterwards:\n${brief}`;
   const call = `[Phone call, their side by speech-to-text so some words may be wrong]\n${script(turns).slice(-TRANSCRIPT_CHARS)}`;
   storeText(userId, 'them', call);
   try {
     const result = await submitTurn({
       // The call itself goes in the message: told to look for it in his texts, he redid old calls too.
-      message: `${AFTER_CALL}\n\n${call}`,
+      message: `${AFTER_CALL}${why}\n\n${call}`,
       userId,
       source: 'sms',
       context: { ...textContext(userId, person), fromCall: true },
@@ -280,6 +298,8 @@ class Call {
   private userId = '';
   private job: CallJob = {};
   private tools: CallTools | null = null;
+  /** Tools still running. The turn after the call waits for them, so it sees how each one went. */
+  private running = new Set<Promise<string>>();
 
   constructor(
     private ws: WebSocket,
@@ -307,13 +327,15 @@ class Call {
     this.job = call.job;
     this.tools = new CallTools(callSid, call.person, this.userId, call.job);
     // Loads while the greeting plays, so the first answer doesn't wait on it.
-    this.system = systemPrompt(call.person, this.userId, call.job).catch((error) => {
+    this.system = systemPrompt(call.person, this.userId, call.job, this.tools.where()).catch((error) => {
       logger.error('Voice relay: prompt load failed, using the bare rules:', error);
+      if (call.job.recorded) return `${RULES}\n\n${RECORDED}`;
       return RULES;
     });
     this.cap = setTimeout(() => this.hangUp('call hit the length cap'), MAX_CALL_MS);
     this.hello = setTimeout(() => this.sayHello(), HELLO_WAIT_MS);
     this.touch();
+    playSound(this.ws, 'hello');
     logger.warn(`Voice relay: ${call.person.name} connected`);
   }
 
@@ -425,14 +447,15 @@ class Call {
     this.speaking = null;
     this.partial = '';
     send(this.ws, { type: 'text', token: '', last: true });
-    if (spoken.trim()) this.turns.push({ role: 'assistant', content: spoken.trim() });
+    const reply = spoken.replaceAll(HANG_UP_MARK, '').trim();
+    if (reply) this.turns.push({ role: 'assistant', content: reply });
     logger.warn(
       `Voice relay: ${this.person.name} heard the first word in ${firstTokenMs} ms (memory ${recallMs} ms, ${spoken.length} chars, ${Date.now() - started} ms total)`
     );
     if (spoken.includes(HANG_UP_MARK)) {
       // Let the goodbye finish playing first: ending the session cuts the audio.
       const speakMs = 800 + spoken.length * 70;
-      this.goodbye = setTimeout(() => this.hangUp('goodbye'), speakMs);
+      this.goodbye = setTimeout(() => this.sayGoodbye(), speakMs);
     }
   }
 
@@ -447,7 +470,11 @@ class Call {
     const record: Turn = { role: 'user', did: true, content: `[You used ${what}: still running]` };
     this.turns.push(record);
     const started = Date.now();
-    const result = await this.tools.run(invocation);
+    const work = this.tools.run(invocation);
+    this.running.add(work);
+    const result = await work;
+    this.running.delete(work);
+    if (name === 'send_to_discord' && !result.startsWith('Error')) playSound(this.ws, 'landed');
     record.content = `[You used ${what}: ${result.slice(0, RECORD_CHARS)}]`;
     logger.warn(`Voice relay: ${name} took ${Date.now() - started} ms`);
     return result;
@@ -462,8 +489,9 @@ class Call {
     const wasWriting = this.speaking !== null;
     this.stopSpeaking();
     if (this.goodbye) {
-      clearTimeout(this.goodbye); // they talked over the goodbye: they aren't done
-      this.goodbye = null;
+      // They talked over the goodbye, so they aren't done. If it was only a noise, still hang up.
+      clearTimeout(this.goodbye);
+      this.goodbye = setTimeout(() => this.hangUp('goodbye'), AFTER_NOISE_MS);
     }
     const words = heard.trim();
     if (!words) return;
@@ -485,7 +513,9 @@ class Call {
     if (!this.person) return;
     logger.warn(`Voice relay: ${this.person.name} call ended (${this.turns.length} turns)`);
     // They picked up and never said a word: nothing happened worth a turn.
-    if (this.heardThem) void followUp(this.person, this.userId, this.turns);
+    if (!this.heardThem) return;
+    const { person, userId, turns, job } = this;
+    void Promise.all(this.running).then(() => followUp(person, userId, turns, job.brief));
   }
 
   /** A new prompt while a reply is still being written: close that reply where it stopped. */
@@ -520,6 +550,15 @@ class Call {
     }
     logger.warn(`Voice relay: hanging up (${why})`);
     send(this.ws, { type: 'end', handoffData: JSON.stringify({ reason: why }) });
+  }
+
+  /** Ending the session cuts the audio, so the closing sound rings first. Talking over it keeps the call. */
+  private sayGoodbye(): void {
+    if (!playSound(this.ws, 'done')) {
+      this.hangUp('goodbye');
+      return;
+    }
+    this.goodbye = setTimeout(() => this.hangUp('goodbye'), DONE_SOUND_MS);
   }
 }
 
