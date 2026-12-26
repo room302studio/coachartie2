@@ -79,47 +79,6 @@ beforeEach(() => {
 });
 
 describe('the native tool loop', () => {
-  it('offers native tools, and an ALIAS name in a tool_call runs the canonical tool', async () => {
-    const tasks = capabilityRegistry.get('tasks', 'list');
-    const handler = vi.spyOn(tasks, 'handler').mockResolvedValue('3 open todos');
-
-    createMock.mockImplementation(async (params: { messages: WireMsg[] }) => {
-      if (params.messages.some((m) => m.role === 'tool')) {
-        return reply({ content: 'you have 3 todos' });
-      } else {
-        return reply({
-          content: null,
-          tool_calls: [
-            { id: 'call_t', type: 'function', function: { name: 'todo', arguments: '{"action":"list"}' } },
-          ],
-        });
-      }
-    });
-
-    const result = await turnRunner.orchestrateMessage(incoming('my todos?') as never);
-
-    expect(result).toBe('you have 3 todos');
-    const first = createMock.mock.calls[0][0];
-    const names = (first.tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
-    expect(names).toContain('tasks');
-    expect(names).not.toContain('todo');
-    expect(names).not.toContain('variable');
-    expect(first.tool_choice).toBe('auto');
-    // The system prompt has no XML roster, and the one native line.
-    const system = JSON.stringify(first.messages[0].content);
-    expect(system).not.toContain('## Your capability roster');
-    expect(system).toContain('Use the provided tools; never write <capability> tags.');
-
-    // todo:list ran as tasks:list with the todo tracker.
-    expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler.mock.calls[0][0]).toMatchObject({ action: 'list', tracker: 'todo' });
-
-    // Round 2 carries the tool result back, keyed by the call id.
-    const second = createMock.mock.calls[1][0];
-    expect(second.messages.at(-1)).toEqual({ role: 'tool', tool_call_id: 'call_t', content: '3 open todos' });
-    handler.mockRestore();
-  }, 20000);
-
   it('sends a short tool list, and load_tools adds a schema for the next round of the same turn', async () => {
     const wolfram = capabilityRegistry.get('wolfram', 'query');
     const handler = vi.spyOn(wolfram, 'handler').mockResolvedValue('1.989e30 kg');
@@ -162,14 +121,57 @@ describe('the native tool loop', () => {
     expect(toolNames(1)).toContain('wolfram');
     expect(handler).toHaveBeenCalledTimes(1);
 
-    // No cue for a tool and a cold prefix (this is the first core-only turn in the file, so
-    // it sits above the next test): round 1 writes no cache entry. Once the turn is
-    // looping, the prefix is marked with the 5-minute entry (no ttl field).
+    // No cue for a tool and a cold prefix (this is the first turn in the file, so it sits
+    // above the others): round 1 writes no cache entry. Once the turn is looping, the prefix
+    // is marked with the 5-minute entry (no ttl field).
     expect(typeof createMock.mock.calls[0][0].messages[0].content).toBe('string');
     expect(second.messages[0].content[0].cache_control).toEqual({ type: 'ephemeral' });
     expect(createMock.mock.calls[2][0].messages[0].content[0].cache_control).toEqual({ type: 'ephemeral' });
     handler.mockRestore();
   }, 30000);
+
+  it('offers native tools, and an ALIAS name in a tool_call runs the canonical tool', async () => {
+    const tasks = capabilityRegistry.get('tasks', 'list');
+    const handler = vi.spyOn(tasks, 'handler').mockResolvedValue('3 open todos');
+
+    createMock.mockImplementation(async (params: { messages: WireMsg[] }) => {
+      if (params.messages.some((m) => m.role === 'tool')) {
+        return reply({ content: 'you have 3 todos' });
+      } else {
+        return reply({
+          content: null,
+          tool_calls: [
+            { id: 'call_t', type: 'function', function: { name: 'todo', arguments: '{"action":"list"}' } },
+          ],
+        });
+      }
+    });
+
+    const result = await turnRunner.orchestrateMessage(incoming('my todos?') as never);
+
+    expect(result).toBe('you have 3 todos');
+    const first = createMock.mock.calls[0][0];
+    const names = (first.tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
+    expect(names).toContain('load_tools');
+    expect(names).not.toContain('todo');
+    expect(names).not.toContain('variable');
+    expect(first.tool_choice).toBe('auto');
+    // The system prompt has no XML roster, and the one native line.
+    const system = JSON.stringify(first.messages[0].content);
+    expect(system).not.toContain('## Your capability roster');
+    expect(system).toContain('Use the provided tools; never write <capability> tags.');
+
+    // todo:list ran as tasks:list with the todo tracker.
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0][0]).toMatchObject({ action: 'list', tracker: 'todo' });
+
+    // Round 2 carries the tool result back, keyed by the call id.
+    const second = createMock.mock.calls[1][0];
+    expect(second.messages.at(-1)).toEqual({ role: 'tool', tool_call_id: 'call_t', content: '3 open todos' });
+    // Called without loading: its definition rides from here on.
+    expect((second.tools as Array<{ function: { name: string } }>).map((t) => t.function.name)).toContain('tasks');
+    handler.mockRestore();
+  }, 20000);
 
   it('a failing tool comes back to the model as an error result, not a dead turn', async () => {
     // wolfram has no retry-wrapper fallback (calculator does), so its failure surfaces.

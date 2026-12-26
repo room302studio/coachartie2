@@ -40,7 +40,7 @@ const GRAVITY = 'can you help us understand why gravity and grade might cause a 
 let capabilities: RegisteredCapability[];
 
 function signals(text: string, over: Partial<TurnSignals> = {}): TurnSignals {
-  return { text, nearby: [], attachments: [], prompt: '', isOwner: false, recentChannelTools: [], ...over };
+  return { text, attachments: [], prompt: '', isOwner: false, recentChannelTools: [], ...over };
 }
 
 function names(tools: Array<{ function: { name: string } }>): string[] {
@@ -122,25 +122,21 @@ describe('selectTools', () => {
     expect(after.length).toBeLessThan(before.length / 4);
   }, 30000);
 
-  it('a GitHub issue request gets the github tools', () => {
-    const selection = selectTools(signals('can you make a github issue for the signal bug'), capabilities);
-    expect(selection.names).toEqual(expect.arrayContaining([...CORE_TOOLS, 'github', 'discord-issue-parser']));
-    expect(selection.toolUseLikely).toBe(true);
+  it('words alone pick nothing: the model loads what it needs', () => {
+    for (const text of ['can you make a github issue for the signal bug', 'remind me in 20 minutes to stretch']) {
+      const selection = selectTools(signals(text), capabilities);
+      expect(selection.names).toEqual([...CORE_TOOLS].sort());
+      expect(selection.toolUseLikely).toBe(false);
+    }
   });
 
-  it('a save file gets send-metro-file, from the words or from the attachment alone', () => {
-    expect(selectTools(signals('look at this save file'), capabilities).names).toContain('send-metro-file');
+  it('an attached save file gets send-metro-file', () => {
     const attached = selectTools(
       signals('what is wrong with it', { attachments: [{ name: 'Downtown.METRO' }] }),
       capabilities
     );
     expect(attached.names).toContain('send-metro-file');
     expect(attached.toolUseLikely).toBe(true);
-  });
-
-  it('"remind me" gets the scheduler', () => {
-    const selection = selectTools(signals('remind me in 20 minutes to stretch'), capabilities);
-    expect(selection.names).toEqual(expect.arrayContaining(['scheduler', 'proactive-dm', 'relay']));
   });
 
   it('a link gets the page readers; raw http only for the owner', () => {
@@ -157,15 +153,6 @@ describe('selectTools', () => {
       capabilities
     );
     expect(selection.names).toContain('vision');
-  });
-
-  it('a bare "yes, do it" follows what Artie just offered, without betting on a tool call', () => {
-    const selection = selectTools(
-      signals('yes, do it', { nearby: ['Want me to file a GitHub issue for that?'] }),
-      capabilities
-    );
-    expect(selection.names).toContain('github');
-    expect(selection.toolUseLikely).toBe(false);
   });
 
   it('a tool the prompt names in call notation is sent, and so is one used here recently', () => {
@@ -252,7 +239,11 @@ describe('owner-only stays owner-only', () => {
   const HOST_ASK = 'run this command in the sandbox and check docker on the vps';
 
   it('EJ-only tools are not sent or listed to anyone else, and cannot be loaded', () => {
-    const selection = selectTools(signals(HOST_ASK), capabilities);
+    // Even a prompt and a channel history that name them.
+    const selection = selectTools(
+      signals(HOST_ASK, { prompt: 'sandbox(action="exec")', recentChannelTools: ['hermes'] }),
+      capabilities
+    );
     expect(selection.names).not.toContain('sandbox');
     expect(selection.names).not.toContain('hermes');
     expect(selection.toolUseLikely).toBe(false);
@@ -271,9 +262,12 @@ describe('owner-only stays owner-only', () => {
     expect(set.load('self-stats', true)).toContain('Loaded: self-stats.');
   });
 
-  it('EJ gets them from the same words', () => {
-    const selection = selectTools(signals(HOST_ASK, { isOwner: true }), capabilities);
-    expect(selection.names).toEqual(expect.arrayContaining(['sandbox', 'hermes']));
+  it('EJ sees them listed and can load them', () => {
+    const set = new LoadableTools(capabilities, true, [...CORE_TOOLS]);
+    const catalog = set.tools().at(-1)!.function.description;
+    expect(catalog).toContain('hermes (');
+    expect(catalog).toContain('sandbox (');
+    expect(set.load('hermes, sandbox', true)).toContain('Loaded: hermes, sandbox.');
   });
 
   it('a non-owner who names a never-offered EJ-only tool is refused at execution', async () => {

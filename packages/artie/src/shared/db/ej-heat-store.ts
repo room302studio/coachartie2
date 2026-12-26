@@ -8,6 +8,7 @@
  */
 
 import { getRawDb } from './client.js';
+import { collapseWhitespace } from '../text.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -63,7 +64,7 @@ export function recordHeatCandidate(c: {
   text: string;
   createdAt: number;
 }): boolean {
-  const text = String(c.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 500);
+  const text = collapseWhitespace(String(c.text ?? '')).trim().slice(0, 500);
   if (!text) return false;
   return (
     db()

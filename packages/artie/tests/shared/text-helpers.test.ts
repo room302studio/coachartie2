@@ -1,7 +1,6 @@
 /**
  * Wave 10: the ledger's one-liners in one home each (shared/text.ts, shared/email.ts,
- * shared/mentions.ts), plus parseLogLine and the temporal keyword list. (diagnose's \b rows
- * moved to engine/diagnose.test.ts in wave 11.)
+ * shared/mentions.ts), plus parseLogLine.
  * Each "old" expression below is the regex the call sites used before, quoted verbatim.
  */
 import { describe, it, expect } from 'vitest';
@@ -9,7 +8,6 @@ import { collapseWhitespace, slugify, trimTrailingSlash, sanitizeIdentifier } fr
 import { isEmail } from '../../src/shared/email.js';
 import { replaceMention } from '../../src/shared/mentions.js';
 import { parseLogLine } from '../../src/engine/routes/logs.js';
-import { extractTemporalKeywords } from '../../src/engine/memory/recall.js';
 
 const SAMPLES = ['  Hello   World\n\tagain ', 'jonah_AB!!', '--Room 302 Studio--', '#🤖robot', '', 'a/b\\c d.e'];
 
@@ -75,29 +73,5 @@ describe('routes/logs.ts parseLogLine', () => {
     expect(other.level).toBe('info');
     expect(other.message).toBe('free text');
     expect(Number.isNaN(Date.parse(other.timestamp))).toBe(false);
-  });
-});
-
-describe('recall temporal keywords: one list, same words as the six regexes', () => {
-  const OLD = [
-    /\b(today|yesterday|tomorrow|now|recently|lately|earlier|later)\b/gi,
-    /\b(morning|afternoon|evening|night|dawn|dusk)\b/gi,
-    /\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/gi,
-    /\b(weekend|weekday|week|month|year)\b/gi,
-    /\b(spring|summer|fall|autumn|winter|holiday|birthday)\b/gi,
-    /\b(always|usually|often|sometimes|rarely|never|before|after|during|since)\b/gi,
-  ];
-  const old = (m: string) => [...new Set(OLD.flatMap((re) => (m.match(re) || []).map((w) => w.toLowerCase())))];
-
-  it('finds the same set', () => {
-    for (const m of [
-      'What did I say YESTERDAY morning about the weekend?',
-      'weekends and weekdays, every week since spring',
-      'Nowhere near the nightly build',
-      'no time words here',
-      'Before Monday, after Friday, during the holiday: always later',
-    ]) {
-      expect(new Set(extractTemporalKeywords(m))).toEqual(new Set(old(m)));
-    }
   });
 });

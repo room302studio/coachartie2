@@ -130,8 +130,8 @@ class ReplyGenerator {
         // The cache breakpoint is a bet that the prefix is read back before it expires. Artie
         // is mention-only, so a lone answer loses it: on 2026-12-08 a no-tool reply paid a 2x
         // write on 24k tokens that nothing read ($0.19 of a $0.235 turn). A breakpoint goes on
-        // only where a read is in sight (prompt-cache.ts roundWantsCache): a message that reads
-        // like a tool request, a busy thread, or a loop whose last round points at another
+        // only where a read is in sight (prompt-cache.ts roundWantsCache): a message with a
+        // link or a file to read, a busy thread, or a loop whose last round points at another
         // one. Those re-read within minutes, so the 5-minute entry (1.25x) is the one to
         // write: one read pays for it (1.35 prefixes against 2).
         const loadedNow = toolSet.loaded.length;

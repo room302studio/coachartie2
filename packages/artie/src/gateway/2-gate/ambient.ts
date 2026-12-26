@@ -220,6 +220,7 @@ ${helpCriteria}
 Set answer=false if:
 - Short messages (under 6 words) - these are usually banter
 - Just chatting/joking between users
+- Sharing an agenda, plan, list or status update - informing, not asking
 - Rhetorical questions or sarcasm ("askers?", "who asked?", etc.)
 - Meta-discussion about the bot itself ("the bot should...", "limit when bot...")
 - Someone else already answered
@@ -401,15 +402,8 @@ export async function checkProactiveAnswer(
     (u) => u.id !== client.user?.id && !u.bot
   );
 
-  // Cheap heuristic: detect announcements/agendas/status updates
-  // These are sharing, not asking — skip LLM judgment entirely
   const contentLower = message.content.toLowerCase().trim();
-  const hasBulletPoints = /^[\s]*[*\-•]\s/m.test(message.content) || /\n[\s]*[*\-•]\s/m.test(message.content);
-  const hasNumberedList = /^[\s]*\d+[.)]\s/m.test(message.content) || /\n[\s]*\d+[.)]\s/m.test(message.content);
   const hasQuestionMark = message.content.includes('?');
-  const startsWithAnnouncement = /^(agenda|update|fyi|heads up|reminder|note|announcement|schedule|plan)\b/i.test(contentLower);
-  const looksLikeAnnouncement = (hasBulletPoints || hasNumberedList) && !hasQuestionMark;
-  const isStatusUpdate = startsWithAnnouncement || looksLikeAnnouncement;
 
   // Require an actual question signal before spending an LLM judgment call: a "?" or a
   // leading question word. A plain statement no longer triggers the judgment call.
@@ -419,12 +413,11 @@ export async function checkProactiveAnswer(
     );
   const isQuestion =
     meetsMinimumLength &&
-    !isStatusUpdate &&
     !mentionsAnotherHuman &&
     (hasQuestionMark || startsWithQuestionWord);
 
   logger.info(
-    `🔍 Proactive check: guild=${guildConfig?.name || 'none'}, channel=#${channelNameDebug}, proactive=${guildConfig?.proactiveAnswering}, wordCount=${wordCount}, looksLikeQuestion=${isQuestion}, isStatusUpdate=${isStatusUpdate}, mentioned=${responseConditions.botMentioned} [${shortId}]`
+    `🔍 Proactive check: guild=${guildConfig?.name || 'none'}, channel=#${channelNameDebug}, proactive=${guildConfig?.proactiveAnswering}, wordCount=${wordCount}, looksLikeQuestion=${isQuestion}, mentioned=${responseConditions.botMentioned} [${shortId}]`
   );
 
   if (

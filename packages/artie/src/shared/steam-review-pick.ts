@@ -5,7 +5,7 @@
  *
  * Artie's rules: 8-40 words (skip, never cut: a cut quote isn't verbatim), thumbs-up only,
  * no mixed reviews (but / however / refund / wish / hopefully), English or Steam-translated
- * (and say so), the most SPECIFIC wins (numbers, proper nouns, things they built), ties go
+ * (and say so), the most SPECIFIC wins (numbers, proper nouns), ties go
  * to more hours played. Never one shown before; no line on a dry day.
  */
 
@@ -52,7 +52,7 @@ export function parseReviewLog(doc: string): SteamReview[] {
 
 const wordCount = (t: string) => (t.match(/[\p{L}\p{N}']+/gu) ?? []).length;
 
-/** Concrete detail: numbers, mid-sentence capitalized words (cities, lines, "NYC"), "built". */
+/** Concrete detail: numbers and mid-sentence capitalized words (cities, lines, "NYC"). */
 export function specificity(text: string): number {
   let score = (text.match(/\d+/g) ?? []).length * 2;
   const words = text.split(/\s+/);
@@ -60,7 +60,6 @@ export function specificity(text: string): number {
     const prevEnds = /[.!?]$/.test(words[i - 1]);
     if (!prevEnds && /^[A-Z][\p{L}]+/u.test(words[i]) && words[i] !== 'I') score += 1;
   }
-  if (/\b(built|made|recreated|copy|replica|my own)\b/i.test(text)) score += 2;
   return score;
 }
 

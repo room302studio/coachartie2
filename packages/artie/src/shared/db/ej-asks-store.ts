@@ -13,6 +13,7 @@
  */
 
 import { getRawDb } from './client.js';
+import { collapseWhitespace } from '../text.js';
 
 export const ASK_WINDOW_DAYS = 7;
 export const MAX_EXCERPT_CHARS = 500;
@@ -153,7 +154,7 @@ function privacyValue(p: boolean | null | undefined): number | null {
 
 /** Record a candidate. Idempotent on message id (edits and replays don't duplicate). */
 export function recordAsk(a: NewAsk): boolean {
-  const excerpt = String(a.excerpt ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_EXCERPT_CHARS);
+  const excerpt = collapseWhitespace(String(a.excerpt ?? '')).trim().slice(0, MAX_EXCERPT_CHARS);
   if (!excerpt) return false;
   const info = db()
     .prepare(
@@ -194,7 +195,7 @@ export interface Verdict {
   urgent?: boolean;
 }
 
-const squash = (t: string) => t.replace(/\s+/g, ' ').trim();
+const squash = (t: string) => collapseWhitespace(t).trim();
 
 const words = (t: string) => t.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
 
@@ -354,7 +355,7 @@ export const FOLLOW_UP_MS = 3 * 60 * 1000;
 export function appendFollowUp(
   p: { channelId: string; authorId: string; text: string; at: number }
 ): boolean {
-  const text = String(p.text ?? '').replace(/\s+/g, ' ').trim();
+  const text = collapseWhitespace(String(p.text ?? '')).trim();
   if (!text) return false;
   const row = db()
     .prepare(

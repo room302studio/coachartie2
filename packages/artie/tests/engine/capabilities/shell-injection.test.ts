@@ -88,8 +88,9 @@ describe('context and diagnose', () => {
 
   it('leave the two actions that run nothing open: ping and error analysis', async () => {
     expect(String(await capabilityRegistry.execute('diagnose', 'ping', {}, undefined, STRANGER))).toContain('pong');
-    expect(String(await capabilityRegistry.execute('diagnose', 'error', { error: 'ECONNREFUSED' }, undefined, STRANGER))).toContain(
-      'Service not running'
+    const trace = 'at load (/app/x.ts:12:5)';
+    expect(String(await capabilityRegistry.execute('diagnose', 'error', { error: trace }, undefined, STRANGER))).toContain(
+      '/app/x.ts:12'
     );
     expect(h.calls).toEqual([]);
   });

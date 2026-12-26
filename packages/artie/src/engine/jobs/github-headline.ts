@@ -49,6 +49,7 @@ export function buildHeadlinePrompt(req: HeadlineRequest): string {
     `Write a one-line summary of this GitHub ${req.kind} for a team chat feed.`,
     'Rules:',
     '- At most 12 words. Plain text: no markdown, no emoji, no quotes, no trailing period.',
+    '- Reply with the line itself, with no label such as "Summary:" or "Headline:" in front.',
     '- Say what changes or what is wrong, with the most specific data available: numbers, versions, components, causes.',
     '- It replaces the title, so fold the title in; never just repeat it word for word if the body adds anything.',
     '- Never mention the author, the repo, or "this PR"/"this issue".',
@@ -65,7 +66,6 @@ export function cleanHeadline(raw: string | null | undefined): string | null {
     return null;
   }
   let line = raw.split('\n').map((l) => l.trim()).find((l) => l.length > 0) || '';
-  line = line.replace(/^(summary|headline)\s*:\s*/i, '');
   line = line.replace(/^["'`*_]+|["'`*_]+$/g, '').replace(/\.$/, '').trim();
   if (line.length < 4) {
     return null;

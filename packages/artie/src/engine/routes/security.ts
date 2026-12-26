@@ -86,18 +86,6 @@ router.get('/patterns', (req: Request, res: Response) => {
       pattern_analysis: {
         most_common: stats.topPatterns[0]?.pattern || 'none',
         pattern_diversity: stats.topPatterns.length,
-        detection_coverage: [
-          'analysis_leak',
-          'assistant_commentary',
-          'assistant_final_marker',
-          'thinking_tags',
-          'debug_output',
-          'system_messages',
-          'json_leak',
-          'arrow_fragments',
-          'colon_fragments',
-          'xml_debug_tags',
-        ].length,
       },
     });
   } catch (error) {

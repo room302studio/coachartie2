@@ -267,26 +267,6 @@ const empty = (categories: string[], confidence = 0): MemoryEntourageResult => (
   memoryIds: [],
 });
 
-/** Words in a query that make recall weigh time (was six word-list regexes, one per row). */
-const TEMPORAL_KEYWORDS: readonly string[] = [
-  ...['today', 'yesterday', 'tomorrow', 'now', 'recently', 'lately', 'earlier', 'later'],
-  ...['morning', 'afternoon', 'evening', 'night', 'dawn', 'dusk'],
-  ...['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'],
-  ...['weekend', 'weekday', 'week', 'month', 'year'],
-  ...['spring', 'summer', 'fall', 'autumn', 'winter', 'holiday', 'birthday'],
-  ...['always', 'usually', 'often', 'sometimes', 'rarely', 'never', 'before', 'after', 'during', 'since'],
-];
-const TEMPORAL_KEYWORD_RE = new RegExp(`\\b(${TEMPORAL_KEYWORDS.join('|')})\\b`, 'gi');
-
-/**
- * The temporal keywords in a message, lowercased, deduped. Order is text order (it was
- * word-group order); matchTemporalContext only sums per keyword, so order doesn't matter.
- */
-export function extractTemporalKeywords(message: string): string[] {
-  const found = message.match(TEMPORAL_KEYWORD_RE) || [];
-  return [...new Set(found.map((m) => m.toLowerCase()))];
-}
-
 /**
  * ~200 old memories (Jan–Sep 2026) have raw capability calls baked into the note text.
  * Recalled verbatim, they read as live instructions, so strip them; the surrounding
@@ -346,7 +326,7 @@ export class MemoryRecaller implements MemoryEntourageInterface {
 
       let temporal: MemoryEntourageResult;
       if (candidates.length > 0) {
-        temporal = this.temporalLayer(userMessage, candidates, options.priority, budget.temporal);
+        temporal = this.temporalLayer(candidates, options.priority, budget.temporal);
       } else {
         temporal = empty(['no_memories']);
       }
@@ -658,18 +638,6 @@ export class MemoryRecaller implements MemoryEntourageInterface {
     if (matches.some((m) => m.semanticScore > 0.3)) {
       categories.add('high_relevance');
     }
-    for (const match of matches) {
-      const content = match.content.toLowerCase();
-      if (content.includes('feel') || content.includes('emotion') || content.includes('mood')) {
-        categories.add('emotional');
-      }
-      if (content.includes('plan') || content.includes('goal') || content.includes('want')) {
-        categories.add('planning');
-      }
-      if (content.includes('learn') || content.includes('understand') || content.includes('know')) {
-        categories.add('learning');
-      }
-    }
     return Array.from(categories);
   }
 
@@ -677,7 +645,6 @@ export class MemoryRecaller implements MemoryEntourageInterface {
   // Temporal layer (recency + time-of-day / day-of-week / historical patterns)
   // --------------------------------------------------------------------------
   private temporalLayer(
-    userMessage: string,
     candidates: Candidate[],
     priority: RecallOptions['priority'],
     maxTokens: number
@@ -690,7 +657,7 @@ export class MemoryRecaller implements MemoryEntourageInterface {
       if (!memoryDate) {
         continue;
       }
-      const analysis = this.temporalRelevance(userMessage, memory, memoryDate, now);
+      const analysis = this.temporalRelevance(memory, memoryDate, now);
       if (analysis.score > 0.1) {
         matches.push({ ...memory, temporalScore: analysis.score, temporalType: analysis.type });
       }
@@ -725,7 +692,6 @@ export class MemoryRecaller implements MemoryEntourageInterface {
   }
 
   private temporalRelevance(
-    userMessage: string,
     memory: Candidate,
     memoryDate: Date,
     currentDate: Date
@@ -749,24 +715,10 @@ export class MemoryRecaller implements MemoryEntourageInterface {
       dayOfWeekScore = 0.2;
     }
 
-    // Contextual temporal keywords in the query
-    const contextualScore = this.matchTemporalContext(
-      memory.content,
-      this.extractTemporalKeywords(userMessage),
-      memoryDate,
-      currentDate
-    );
-
     // Historical significance (anniversaries / milestones)
     const historicalScore = this.historicalSignificance(memory, memoryDate, currentDate);
 
-    const totalScore = Math.max(
-      recentScore,
-      timeOfDayScore,
-      dayOfWeekScore,
-      contextualScore,
-      historicalScore
-    );
+    const totalScore = Math.max(recentScore, timeOfDayScore, dayOfWeekScore, historicalScore);
 
     let type = 'general';
     if (recentScore === totalScore) {
@@ -775,8 +727,6 @@ export class MemoryRecaller implements MemoryEntourageInterface {
       type = 'time_of_day';
     } else if (dayOfWeekScore === totalScore) {
       type = 'day_of_week';
-    } else if (contextualScore === totalScore) {
-      type = 'contextual';
     } else if (historicalScore === totalScore) {
       type = 'historical';
     }
@@ -784,52 +734,11 @@ export class MemoryRecaller implements MemoryEntourageInterface {
     return { score: totalScore, type };
   }
 
-  private extractTemporalKeywords(message: string): string[] {
-    return extractTemporalKeywords(message);
-  }
-
   /** "Why did this match" for the temporal layer: the same temporalType already computed
    *  for scoring/framing, plus age in days — e.g. " [recent, 2d]" or " [day_of_week, 41d]". */
   private temporalReason(m: TemporalMatch): string {
     const days = Math.max(0, Math.round(this.daysBetween(new Date(m.date), new Date())));
     return ` [${m.temporalType}, ${days}d]`;
-  }
-
-  private matchTemporalContext(
-    memoryContent: string,
-    keywords: string[],
-    memoryDate: Date,
-    currentDate: Date
-  ): number {
-    if (keywords.length === 0) {
-      return 0;
-    }
-    let score = 0;
-    const content = memoryContent.toLowerCase();
-    for (const keyword of keywords) {
-      if (content.includes(keyword)) {
-        score += 0.1;
-      }
-      if (keyword === 'recently' && this.daysBetween(memoryDate, currentDate) <= 7) {
-        score += 0.2;
-      }
-      if (keyword === 'yesterday' && Math.abs(this.daysBetween(memoryDate, currentDate) - 1) < 0.5) {
-        score += 0.3;
-      }
-      if (keyword === 'today' && memoryDate.toDateString() === currentDate.toDateString()) {
-        score += 0.4;
-      }
-      if (keyword === 'weekend' && (memoryDate.getDay() === 0 || memoryDate.getDay() === 6)) {
-        score += 0.2;
-      }
-      if (keyword === 'morning' && memoryDate.getHours() >= 6 && memoryDate.getHours() < 12) {
-        score += 0.15;
-      }
-      if (keyword === 'evening' && memoryDate.getHours() >= 18 && memoryDate.getHours() < 22) {
-        score += 0.15;
-      }
-    }
-    return Math.min(score, 0.8);
   }
 
   private historicalSignificance(

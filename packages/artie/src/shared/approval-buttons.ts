@@ -9,6 +9,7 @@
  */
 import type { PendingAction } from './pending-actions.js';
 import { canonicalGithubWrite, isGithubWrite } from './github-writes.js';
+import { collapseWhitespace } from './text.js';
 
 export const APPROVAL_BUTTON_PREFIX = 'apv:';
 
@@ -36,7 +37,7 @@ function readParams(pending: PendingAction): Record<string, unknown> {
 }
 
 function oneLine(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
+  const flat = collapseWhitespace(text).trim();
   if (flat.length <= max) return flat;
   return `${flat.slice(0, max - 1).trimEnd()}…`;
 }
@@ -108,7 +109,7 @@ function githubCard(pending: PendingAction): BuiltCard | null {
     if (Array.isArray(value)) {
       raw = value.map(String).join(', ');
     }
-    const flat = raw.replace(/\s+/g, ' ').trim();
+    const flat = collapseWhitespace(raw).trim();
     if (flat.length > max) {
       cut = true;
     }
@@ -143,7 +144,7 @@ function githubCard(pending: PendingAction): BuiltCard | null {
   }
 
   if (p.body !== undefined) {
-    const body = String(p.body).replace(/\s+/g, ' ').trim();
+    const body = collapseWhitespace(String(p.body)).trim();
     const head = lines.join('\n');
     const whole = `> ${plain(body)}`;
     // A row queued after the turn read outside content shows every word of the body when it

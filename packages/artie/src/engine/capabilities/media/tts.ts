@@ -350,8 +350,6 @@ export const ttsCapability: RegisteredCapability = {
         if (label) {
           name = label[1];
           lines = lines.slice(1);
-        } else if (/chorus|hook/i.test(lines[0] || '')) {
-          name = 'Chorus';
         }
         const chars = lines.join(' ').length;
         let positiveLocalStyles: string[];

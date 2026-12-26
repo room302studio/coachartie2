@@ -1,7 +1,6 @@
 /**
  * Output safety: the patterns that suppress a message outright (slur floor, prompt-scaffolding
- * leaks), and the hedge phrases that mark an observation summary as a non-event. Kept as
- * regex; only the location moved (wave 5, out of stream-reply.ts and observe-channels.ts).
+ * leaks). Kept as regex.
  */
 
 // OUTPUT SAFETY FLOOR: genuine slurs / hate terms that must NEVER reach a channel, even in
@@ -24,15 +23,3 @@ export const INTERNAL_LEAK_BLOCKLIST =
 export function violatesOutputSafety(text: string): boolean {
   return OUTPUT_SLUR_BLOCKLIST.test(text) || INTERNAL_LEAK_BLOCKLIST.test(text);
 }
-
-/**
- * Hedge phrases (watchers/observe-channels.ts isNonEventSummary): "An LLM concluded there was
- * nothing to remember" — don't store that as a memory.
- */
-export const NON_EVENT_PATTERNS = [
-  /\bno (specific|notable|significant|relevant|meaningful|particular|clear)\b/i,
-  /\bno correlations?\b/i,
-  /\bnothing (notable|significant|of note|relevant|meaningful|to (note|report|remember))\b/i,
-  /\b(were|was) not (mentioned|discussed|observed)\b/i,
-  /\binsufficient (information|context|data)\b/i,
-];

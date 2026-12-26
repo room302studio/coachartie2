@@ -1459,38 +1459,6 @@ function generateCrossDomainInsights(
         insights.push(`🚢 you're near the river and there's vessel activity — ${riverRaw.split('\n')[0]}`);
       }
     }
-
-    // --- ENTITIES × DONORS × NEWS: same names in multiple streams ---
-    const donorRaw = sections['donors'] || '';
-    const countyRaw = sections['countywatch'] || '';
-    const contractRaw = sections['contracts'] || '';
-    // Quick entity cross-check: look for names appearing in 2+ sections
-    const entityNames = new Map<string, string[]>();
-    const extractNames = (text: string, source: string) => {
-      // Look for capitalized multi-word names (rough entity extraction)
-      const namePattern = /\b([A-Z][a-z]+ [A-Z][a-z]+(?:\s[A-Z][a-z]+)?)\b/g;
-      let match;
-      while ((match = namePattern.exec(text)) !== null) {
-        const name = match[1];
-        // Skip common false positives
-        if (['Hudson Valley', 'Orange County', 'Putnam County', 'New York', 'United States',
-             'North America', 'Morning Brief', 'Coach Artie', 'Body readiness'].includes(name)) continue;
-        if (!entityNames.has(name)) entityNames.set(name, []);
-        const sources = entityNames.get(name)!;
-        if (!sources.includes(source)) sources.push(source);
-      }
-    };
-    extractNames(donorRaw, 'donors');
-    extractNames(countyRaw, 'news');
-    extractNames(contractRaw, 'contracts');
-
-    const crossEntities = [...entityNames.entries()]
-      .filter(([, sources]) => sources.length >= 2)
-      .map(([name, sources]) => `${name} (${sources.join(' + ')})`);
-    if (crossEntities.length > 0) {
-      insights.push(`🔗 cross-source entities: ${crossEntities.slice(0, 3).join(', ')} — same names appearing in multiple streams`);
-    }
-
   } catch (err) {
     logger.warn('Cross-domain insights error:', err);
   }

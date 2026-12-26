@@ -8,7 +8,6 @@ import { labelOf, type LabelableChannel } from '../channel-label.js';
 import { privateChannelsNow } from '../api.js';
 import { placeOfBatch, profileSources, saveProfile } from './profile-store.js';
 import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
-import { NON_EVENT_PATTERNS } from '../4-reply/output-safety.js';
 
 /**
  * Observational Learning Service
@@ -73,11 +72,9 @@ export function observationMinMessages(env: NodeJS.ProcessEnv = process.env): nu
   return 5;
 }
 
-// NON_EVENT_PATTERNS (the hedge phrases) live in 4-reply/output-safety.ts since wave 5.
+// The summary prompt asks for NOTHING on a non-event, which the length floor catches.
 export function isNonEventSummary(summary: string | null | undefined): boolean {
-  const text = (summary || '').trim();
-  if (text.length < 20) return true;
-  return NON_EVENT_PATTERNS.some((re) => re.test(text));
+  return (summary || '').trim().length < 20;
 }
 
 interface ProcessedChannel {
@@ -325,7 +322,9 @@ Summarize in 2-3 sentences:
 2. Any recurring questions or interests
 3. Notable user behaviors or preferences
 
-Focus on patterns that would help understand this community's needs and interests.`;
+Focus on patterns that would help understand this community's needs and interests.
+
+If nothing here is worth remembering, reply with only the word NOTHING.`;
 
     try {
       // Call capabilities service to generate summary using FAST_MODEL (wave 9: in-process,

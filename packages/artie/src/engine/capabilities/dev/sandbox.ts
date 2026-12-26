@@ -124,12 +124,6 @@ function extractCodeFromMarkdown(content: string): { code: string; lang?: string
   return null;
 }
 
-// Helper to detect nested heredoc
-function hasNestedHeredoc(code: string): boolean {
-  const heredocPattern = /<<\s*['"']?\w+['"']?/;
-  return heredocPattern.test(code);
-}
-
 // Format output like a terminal transcript - this is the key insight
 // LLMs reason about text, not JSON schemas
 function formatTerminalOutput(opts: {
@@ -228,11 +222,6 @@ async function runShell(params: any, _content: string | undefined): Promise<stri
         if (_content && _content.includes('```')) {
           const extracted = extractCodeFromMarkdown(_content);
           if (extracted) {
-            if (hasNestedHeredoc(extracted.code)) {
-              return `Error: Can't use markdown fence for code containing heredoc (<<).
-Use an explicit heredoc in your command instead.`;
-            }
-
             const targetPath = command || '/workspace/generated-file';
             const delimiter = 'MARKDOWN_EOF_' + Date.now();
             execCommand = `cat > ${targetPath} << '${delimiter}'\n${extracted.code}\n${delimiter}`;
