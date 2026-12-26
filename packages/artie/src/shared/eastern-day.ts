@@ -50,6 +50,12 @@ export function easternHour(date: Date = new Date()): number {
   return zonedParts(date).hour;
 }
 
+/** Quiet hours, 23:00 to 10:00 Eastern: nothing pings anyone. */
+export function isQuietHours(date: Date = new Date()): boolean {
+  const hour = easternHour(date);
+  return hour >= 23 || hour < 10;
+}
+
 /** Day of the week of `date` in America/New_York: 0 = Sunday ... 6 = Saturday. */
 export function easternWeekday(date: Date = new Date()): number {
   const p = zonedParts(date);

@@ -206,6 +206,11 @@
     "edit",
     "generate"
   ],
+  "jobs": [
+    "list",
+    "note",
+    "start"
+  ],
   "kanban": [
     "active",
     "block",

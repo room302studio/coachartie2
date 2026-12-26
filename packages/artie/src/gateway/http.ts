@@ -1,6 +1,7 @@
 import express, { Express } from 'express';
 import { logger } from '../shared/logger.js';
 import { createApiRouter } from './routes/discord-actions.js';
+import { createJobsRouter } from './routes/jobs.js';
 import { setupModerationApi } from './routes/moderation.js';
 import { requireApiToken } from '../shared/require-api-token.js';
 import { mountLegalPages } from './routes/legal-pages.js';import { Client } from 'discord.js';
@@ -40,6 +41,7 @@ export function createGatewayApp(deps: GatewayAppDeps): Express {
 
   // Set up API routes now that we have the client
   if (deps.client) {
+    app.use('/api', createJobsRouter(deps.client)); // tracked jobs, for whoever does the work
     app.use('/api', createApiRouter(deps.client));
     setupModerationApi(app, deps.client);
     logger.info('✅ API routes registered with Discord client');
