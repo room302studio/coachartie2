@@ -13,6 +13,8 @@ export interface CallJob {
   brief?: string;
   /** Twilio is recording: he says so first. */
   recorded?: boolean;
+  /** The call-person.ts run that placed it, so the call's steps land in the same log. */
+  run?: string;
 }
 
 function key(id: string): string {

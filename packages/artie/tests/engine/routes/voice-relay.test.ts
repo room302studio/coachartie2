@@ -79,6 +79,7 @@ const { attachVoiceRelay, closeVoiceRelay, expectCall, callDestination } = await
   '../../../src/engine/routes/voice-relay.js'
 );
 const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
+const { getRawDb } = await import('../../../src/shared/db/client.js');
 const { twilioSignature } = await import('../../../src/engine/routes/sms-inbound.js');
 
 const TOKEN = 'test-auth-token';
@@ -308,6 +309,14 @@ describe('voice relay', () => {
     await until(() => submitTurn.mock.calls.length > 0);
     expect(submitTurn.mock.calls[0][0].message).toContain('Sent. It is on their screen now.');
     expect(submitTurn.mock.calls[0][0].message).not.toContain('still running');
+    // The same story, step by step, for scripts/calls.py.
+    const steps = () =>
+      getRawDb()
+        .prepare(`SELECT event FROM call_events WHERE run = 'CA-hangup' ORDER BY id`)
+        .all()
+        .map((row) => (row as { event: string }).event);
+    await until(() => steps().includes('after_call'));
+    expect(steps()).toEqual(['connected', 'ended', 'tool', 'after_call']);
   });
 
   it('chimes when a message lands on their screen', async () => {
