@@ -51,9 +51,11 @@ import { recentHiccups, selfMeterLine } from '../budget/self-meter.js';
 import { dreamRecallLine } from '../memory/dream.js';
 import { selfNotesLine } from '../capabilities/core/memory.js';
 import { getJarTippedUsd } from '../budget/jar-earnings.js';
+import { addPeople } from './sources/people.js';
 import { getLastTimeFacts, lastTimeLine, promisesLine } from './sources/last-time.js';
 import { listOpenPromises, withApprovalStatus } from '../../shared/db/promise-store.js';
 import { issueRepoFor, issueRepoLine } from '../../shared/config/guilds.js';
+import { isSmsChannelKey, recentTexts } from '../../shared/sms-history.js';
 import { audienceFor, destinationOfTurn } from '../privacy.js';
 
 // Guild ID to context path mapping (mirrors Discord guild-whitelist.ts)
@@ -274,7 +276,8 @@ class ContextAssembler {
         conversationHistory = await this.getConversationHistory(
           userId,
           options.channelId,
-          historyLimit
+          historyLimit,
+          userMessage
         );
       }
 
@@ -556,6 +559,9 @@ Important:
       });
     }
 
+    // Who this is, for people linked by hand (sources/people.ts)
+    addPeople(message, sources);
+
     // Discord situational awareness - explicit "where am I" context
     await this.addDiscordSituationalAwareness(message, sources);
 
@@ -688,10 +694,12 @@ Important:
   private async getConversationHistory(
     userId: string,
     channelId?: string,
-    limit: number = 3
+    limit: number = 3,
+    current: string = ''
   ): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
     if (!channelId) return [];
     try {
+      if (isSmsChannelKey(channelId)) return recentTexts(channelId, limit * 2, current);
       const { database } = await import('../memory/sync-db.js');
 
       // A reply is paired with its question by id: the question row carries the engine

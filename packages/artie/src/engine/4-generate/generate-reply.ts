@@ -387,7 +387,9 @@ class ReplyGenerator {
       // 180s job deadline kept killing replies. Simple banter now takes a fast-but-good
       // model; anything moderate/complex (or unclassified) keeps the smart model.
       const simpleChatModel = process.env.SIMPLE_CHAT_MODEL || 'anthropic/claude-sonnet-5';
-      const routeSimple = preflight.complexity === 'simple';
+      // Texts always get the smart model: they're one-on-one with someone EJ introduced, and the
+      // short questions were the ones that came back cold from the router's pick (2026-12-21).
+      const routeSimple = preflight.complexity === 'simple' && message.source !== 'sms';
       let smartModel: string;
       if (routeSimple) {
         smartModel = simpleChatModel;
