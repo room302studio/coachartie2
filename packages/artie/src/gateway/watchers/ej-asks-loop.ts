@@ -13,6 +13,7 @@ import * as engine from '../../engine/api.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { isGenerationMuted } from '../../shared/kill-switch.js';
 import { logger } from '../../shared/logger.js';
+import { runJobUpdates } from './job-updates.js';
 import {
   channelsAlertedSince,
   countUrgentDmsSince,
@@ -181,6 +182,8 @@ class EjAsksLoop {
     try {
       this.prune();
       if (this.client) await sendRelays(this.client);
+      // Above the switches below, like relay: no model call, and someone is waiting on it.
+      if (this.client) await runJobUpdates(this.client);
       if (process.env.EJ_ASKS_ENABLED === 'false' || isGenerationMuted()) return;
       await engine.classifyEjAsks();
       await engine.classifyEjWatch();
