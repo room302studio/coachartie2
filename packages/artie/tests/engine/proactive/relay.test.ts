@@ -32,7 +32,7 @@ describe('relay', () => {
 
     const send = vi.fn().mockResolvedValue(undefined);
     expect(await sendRelays(clientWith(send))).toBe(1);
-    expect(send).toHaveBeenCalledWith('◇ From sam in <#chan-1>: the cut is ready');
+    expect(send).toHaveBeenCalledWith(`◇ From <@${ctx.userId}> in <#${ctx.channelId}>: the cut is ready`);
     expect(await sendRelays(clientWith(send))).toBe(0);
   });
 
@@ -42,6 +42,12 @@ describe('relay', () => {
     expect(dueRelays()).toEqual([]);
     vi.setSystemTime(NOON);
     expect(dueRelays()).toHaveLength(1);
+  });
+
+  it('says how old a note is once it has waited', async () => {
+    await add({ message: 'pin the FAQ' });
+    getSyncDb().run("UPDATE relays SET created_at = '2026-07-20 12:00:00', channel_id = NULL");
+    expect(dueRelays()[0].text).toBe(`◇ From <@${ctx.userId}>, <t:1784548800:R>: pin the FAQ`);
   });
 
   it('refuses a recipient nobody delivers to', async () => {
