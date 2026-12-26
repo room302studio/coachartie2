@@ -69,6 +69,17 @@ export class CallTools {
     };
   }
 
+  /** Where send_to_discord lands, for his prompt: he can't see Discord. '' without the tool. */
+  where(): string {
+    if (this.job.channelId) {
+      const name = gateway.channelOrParentName(this.job.channelId);
+      if (!name) return 'send_to_discord posts in a private channel they are in.';
+      return `send_to_discord posts in #${name}, a private channel they are in.`;
+    }
+    if (this.person.discordUserId) return 'send_to_discord goes to your DM with them, not to a server channel.';
+    return '';
+  }
+
   /** Run one tool. Never throws; a slow one comes back as "still running". */
   async run(invocation: { name: string; action?: string; content?: string; params: Record<string, unknown> }): Promise<string> {
     let work: Promise<string>;
@@ -128,6 +139,11 @@ export class CallTools {
       const place = gateway.channelPrivacy(channelId);
       if (!place || place.dm || place.label !== 'private') {
         return { status: 403, body: { error: 'the channel for this call is not private' } };
+      }
+      // Nor in someone else's private channel (a --channel reused from the last call).
+      const them = this.person.discordUserId;
+      if (!them || !(await gateway.canReadHistory(channelId, place.guildId, them))) {
+        return { status: 403, body: { error: 'they cannot see the channel for this call' } };
       }
       return gateway.sendChannelMessage(channelId, { content: message });
     }

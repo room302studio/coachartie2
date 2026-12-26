@@ -2,15 +2,14 @@
  * Have Artie phone a linked person (see link-identity.ts). Twilio rings them, then asks
  * Artie's /voice/answer what to say. Run on the VPS, where the Twilio env lives:
  *
- *   cd packages/artie && npx tsx ../../scripts/call-person.ts --name EJ \
- *     [--brief-file walkthrough.txt] [--channel <private channel id>] [--record]
+ *   scripts/call-person.sh --name EJ [--brief-file "$PWD/scripts/call-briefs/discord-101.txt"] \
+ *     [--channel <private channel id>] [--record] [--retry 12,120]
  *
  * --brief-file: why he's calling and what to cover. --channel: where send_to_discord posts during
- * the call (default: their DM). --record: Twilio records it, and Artie says so first.
+ * the call (default: their DM). --record: Twilio records it, and Artie says so first. --retry: if
+ * nobody picks up (voicemail counts as nobody), call again this many minutes later, once each.
  *
- * Needs TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER and SMS_WEBHOOK_URL in the
- * environment (they're in .env.production; that file has inline comments, so read the four
- * values out of it, don't `source` it).
+ * call-person.sh reads the four Twilio values this needs out of .env.production.
  */
 import { readFileSync } from 'fs';
 import { saveCallJob, type CallJob } from '../packages/artie/src/shared/call-job.js';
@@ -43,32 +42,93 @@ if (!person || !person.phone) {
   process.exit(1);
 }
 
+if (process.argv.includes('--channel') && !/^\d+$/.test(arg('channel') ?? '')) {
+  console.error('--channel needs a channel id');
+  process.exit(1);
+}
 const job: CallJob = { channelId: arg('channel'), recorded: process.argv.includes('--record') };
 const briefFile = arg('brief-file');
 if (briefFile) job.brief = readFileSync(briefFile, 'utf8').trim();
 
+const retry = arg('retry') ?? '';
+if (process.argv.includes('--retry') && !/^\d+(,\d+)*$/.test(retry)) {
+  console.error('--retry needs minutes, like 12,120');
+  process.exit(1);
+}
+const waits = retry.split(',').filter(Boolean).map(Number);
+
+const CALLS = `https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls`;
+const auth = { Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}` };
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+type TwilioCall = { status: string; answered_by: string | null; duration: string | null };
+
+async function lookUp(callSid: string): Promise<TwilioCall | null> {
+  try {
+    const resp = await fetch(`${CALLS}/${callSid}.json`, { headers: auth });
+    if (!resp.ok) return null;
+    return (await resp.json()) as TwilioCall;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Wait for the call to end. True if a person picked up: Twilio heard one, or it lasted a minute
+ * (Artie hangs up on voicemail well before that, and Twilio sometimes takes a person for a machine).
+ */
+async function pickedUp(callSid: string): Promise<boolean> {
+  const giveUp = Date.now() + 45 * 60_000;
+  while (Date.now() < giveUp) {
+    await sleep(15_000);
+    const call = await lookUp(callSid);
+    if (!call) continue;
+    if (['busy', 'no-answer', 'failed', 'canceled'].includes(call.status)) return false;
+    if (call.status === 'completed') return call.answered_by === 'human' || Number(call.duration) >= 60;
+  }
+  console.error('could not find out how the call went, so not calling again');
+  return true;
+}
+
 // No top-level await: tsx runs a .ts file outside the package as CommonJS.
-async function placeCall(to: string, callerName: string): Promise<void> {
+async function callUntilAnswered(to: string, callerName: string): Promise<void> {
+  let callSid = await placeCall(to, callerName);
+  for (const minutes of waits) {
+    if (callSid && (await pickedUp(callSid))) return;
+    console.log(`no answer, trying again in ${minutes} minutes`);
+    await sleep(minutes * 60_000);
+    callSid = await placeCall(to, callerName);
+  }
+  if (!callSid) process.exit(1);
+}
+
+/** Returns the call's id, or null if Twilio refused it (nobody's phone rang). */
+async function placeCall(to: string, callerName: string): Promise<string | null> {
   const answer = new URL('/voice/answer', hook);
   answer.searchParams.set('job', saveCallJob(job));
   const form = new URLSearchParams({ To: to, From: from as string, Url: answer.toString(), Method: 'POST' });
-  if (job.recorded) form.set('Record', 'true');
-  const resp = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Calls.json`, {
+  if (job.recorded) {
+    form.set('Record', 'true');
+    form.set('RecordingChannels', 'dual'); // each voice on its own track
+  }
+  if (waits.length > 0) {
+    form.set('MachineDetection', 'Enable');
+    form.set('AsyncAmd', 'true'); // decide in the background, so a person never waits for it
+  }
+  const resp = await fetch(`${CALLS}.json`, {
     method: 'POST',
-    headers: {
-      Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
+    headers: { ...auth, 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form,
   });
   if (!resp.ok) {
     console.error(`Twilio said HTTP ${resp.status}`);
-    process.exit(1);
+    return null;
   }
   console.log(`calling ${callerName} (ends ${to.slice(-4)})`);
+  return ((await resp.json()) as { sid: string }).sid;
 }
 
-placeCall(person.phone, person.name).catch((error) => {
+callUntilAnswered(person.phone, person.name).catch((error) => {
   console.error(error);
   process.exit(1);
 });

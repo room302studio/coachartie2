@@ -26,12 +26,14 @@ export function saveCallJob(job: CallJob): string {
   return id;
 }
 
-export function readCallJob(id: unknown): CallJob {
-  if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) return {};
+/** The call's job, {} for a call placed without one, or null when it has one that can't be read. */
+export function readCallJob(id: unknown): CallJob | null {
+  if (id === undefined) return {};
   try {
-    return JSON.parse(readState(key(id)) ?? '{}') as CallJob;
+    const stored = readState(key(String(id)));
+    if (stored) return JSON.parse(stored) as CallJob;
   } catch (error) {
-    logger.warn('Voice call: its job could not be read, calling without one:', error);
-    return {};
+    logger.warn('Voice call: job read failed:', error);
   }
+  return null;
 }

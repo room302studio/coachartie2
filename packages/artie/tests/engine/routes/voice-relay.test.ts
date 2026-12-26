@@ -66,8 +66,11 @@ vi.mock('../../../src/gateway/api.js', () => ({
   isOk: (r: { status: number }) => r.status < 300,
   channelPrivacy: (id: string) => {
     if (id === 'private-1') return { label: 'private' };
+    if (id === 'someone-elses') return { label: 'private' };
     return { label: 'public' };
   },
+  canReadHistory: async (id: string) => id === 'private-1',
+  channelOrParentName: () => 'their-room',
 }));
 vi.mock('../../../src/engine/capabilities/registry.js', () => ({ capabilityRegistry: { list: () => [] } }));
 vi.mock('../../../src/engine/5-tool-loop/execute-tool-call.js', () => ({ executeNativeToolCall: vi.fn() }));
@@ -274,6 +277,7 @@ describe('voice relay', () => {
     ws.close();
     await until(() => submitTurn.mock.calls.length > 0);
     expect(submitTurn.mock.calls[0][0].message).toContain('[You used send_to_discord');
+    expect(submitTurn.mock.calls[0][0].message).toContain('Discord 101'); // the brief can say what to do after
   });
 
   it('knows about a message still sending when they talk over it, so it is not sent twice', async () => {
@@ -292,11 +296,43 @@ describe('voice relay', () => {
     ws.close();
   });
 
+  it('tells the turn after the call how a tool went when they hang up while it runs', async () => {
+    sendChannelMessage.mockClear();
+    submitTurn.mockClear();
+    const ws = connect(expectCall('CA-hangup', person, { channelId: 'private-1' }));
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-hangup' }));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'show me', last: true }));
+    await until(() => sendChannelMessage.mock.calls.length > 0);
+    ws.close();
+    await until(() => submitTurn.mock.calls.length > 0);
+    expect(submitTurn.mock.calls[0][0].message).toContain('Sent. It is on their screen now.');
+    expect(submitTurn.mock.calls[0][0].message).not.toContain('still running');
+  });
+
+  it('chimes when a message lands on their screen', async () => {
+    process.env.VOICE_SOUNDS_URL = 'https://artie.example/sounds';
+    try {
+      const ws = connect(expectCall('CA-chime', person, { channelId: 'private-1' }));
+      const got = collect(ws);
+      await opened(ws);
+      ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-chime' }));
+      ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'show me', last: true }));
+      await until(() => got.some((m) => m.last === true));
+      const played = got.filter((m) => m.type === 'play').map((m) => m.source);
+      expect(played).toEqual(['https://artie.example/sounds/hello.mp3', 'https://artie.example/sounds/landed.mp3']);
+      ws.close();
+    } finally {
+      delete process.env.VOICE_SOUNDS_URL;
+    }
+  });
+
   it('never posts a call to a channel everyone can read, and uses their DM when none is set', async () => {
     const { CallTools } = await import('../../../src/engine/routes/voice-tools.js');
     sendChannelMessage.mockClear();
     const send = { name: 'send_to_discord', params: { message: 'hi' } };
     expect(await new CallTools('CA-p', person, 'u1', { channelId: 'general' }).run(send)).toMatch(/^Error/);
+    expect(await new CallTools('CA-q', person, 'u1', { channelId: 'someone-elses' }).run(send)).toMatch(/^Error/);
     expect(sendChannelMessage).not.toHaveBeenCalled();
     expect(await new CallTools('CA-d', person, 'u1', {}).run(send)).toMatch(/^Sent/);
     expect(sendDm.mock.calls.at(-1)?.[0]).toMatchObject({ userId: 'u1', message: 'hi' });

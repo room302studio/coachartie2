@@ -139,7 +139,7 @@ export function linkedPeople(): Person[] {
 /**
  * Create or update a person, matching an existing row by Discord ID, then handle, then phone.
  * Anything omitted is left as it was, so running it again with one more field fills it in.
- * Throws if the fields point at two different people.
+ * Throws if the fields point at two different people, or if none match but the name is taken.
  */
 export function linkPerson(input: {
   name: string;
@@ -170,6 +170,10 @@ export function linkPerson(input: {
   const existing = [...matches.values()][0];
 
   if (!existing) {
+    const taken = linkedPeople().find((person) => person.name.toLowerCase() === input.name.toLowerCase());
+    if (taken) {
+      throw new Error(`${taken.name} is already linked: also pass the phone, Discord ID or handle they have now`);
+    }
     const id = randomUUID();
     db.run(
       `INSERT INTO user_identities (id, discord_id, phone_number, display_name, metadata)
