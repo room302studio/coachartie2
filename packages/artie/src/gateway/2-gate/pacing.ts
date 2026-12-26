@@ -55,10 +55,16 @@ function recordUserResponse(userId: string): void {
 /**
  * CONCURRENCY GUARD (on-message's burst-guard step): true when this is a rapid repeat from
  * the same user in the same channel and should be skipped. Stamps the user otherwise.
+ * A bare "@Artie" is stamped apart: it repeats after anything, but never costs the person the
+ * question they type right after it.
  */
-export function isBurstRepeat(message: Message, shortId: string): boolean {
-  const burstKey = `${message.channelId}-${message.author.id}`;
-  const lastResponse = channelBurstCache.get(burstKey) || 0;
+export function isBurstRepeat(message: Message, shortId: string, bareMention = false): boolean {
+  let burstKey = `${message.channelId}-${message.author.id}`;
+  let lastResponse = channelBurstCache.get(burstKey) || 0;
+  if (bareMention) {
+    burstKey = `${burstKey}-bare`;
+    lastResponse = Math.max(lastResponse, channelBurstCache.get(burstKey) || 0);
+  }
   if (Date.now() - lastResponse < CHANNEL_BURST_COOLDOWN_MS) {
     logger.info(
       `🚦 Per-user burst cooldown — skipping rapid repeat from ${message.author.tag} [${shortId}]`

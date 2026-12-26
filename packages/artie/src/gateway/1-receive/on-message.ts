@@ -39,7 +39,12 @@ import {
   type ChannelPersona,
   type GuildConfig,
 } from '../../shared/config/guilds.js';
-import { isForumThread, isRobotChannelName, GUILD_CHANNEL_TYPE } from './channel-history.js';
+import {
+  fetchChannelWindow,
+  isForumThread,
+  isRobotChannelName,
+  GUILD_CHANNEL_TYPE,
+} from './channel-history.js';
 import { buildReplyGuildContext } from './guild-context.js';
 import { handleGitHubAutoExpansion } from './expand-links.js';
 import {
@@ -47,7 +52,12 @@ import {
   isGitHubIntegrationReady,
 } from '../watchers/github/issue-sync.js';
 import { checkOutbound } from '../4-reply/outbound-gate.js';
-import { handleBehaviorMessage, isBehaviorCandidate, observeBehaviorMessage } from '../behaviors/runner.js';
+import {
+  handleBehaviorMessage,
+  hasMessageContentIntent,
+  isBehaviorCandidate,
+  observeBehaviorMessage,
+} from '../behaviors/runner.js';
 import { maybeAmbientReact, reactToBlockedUser } from '../4-reply/ambient-reactions.js';
 import {
   AMBIENT_RESPONSE_HOURLY_CAP,
@@ -91,6 +101,10 @@ const MESSAGE_CACHE_TTL = 10000; // 10 seconds TTL
 
 const CONTEXT_CLEANUP_PROBABILITY = 0.01; // 1% chance to cleanup correlation context
 
+// A message that is only "@Artie" points at what its author just said (bareMentionRequest).
+const BARE_MENTION_LOOKBACK_MS = 5 * 60 * 1000;
+const BARE_MENTION_MAX_MESSAGES = 3;
+
 // EMERGENCY KILL SWITCH — global mute. If this file exists, Artie ignores ALL messages.
 // `touch <repo>/KILL_SWITCH` to silence instantly (no restart); `rm` to revive.
 // Toggle remotely via POST /api/killswitch {"enabled":true|false}.
@@ -122,6 +136,8 @@ interface Turn {
   isDMAllowed: boolean;
   explicitlyAddressed: boolean;
   shouldRespond: boolean;
+  /** The message is only a mention of Artie: no other text, no attachments (emptyMention). */
+  bareMention: boolean;
 }
 
 function startTurn(message: Message, client: Client): Turn {
@@ -154,6 +170,7 @@ function startTurn(message: Message, client: Client): Turn {
     isDMAllowed: false,
     explicitlyAddressed: false,
     shouldRespond: false,
+    bareMention: false,
   };
 }
 
@@ -641,25 +658,33 @@ async function speakGate(turn: Turn): Promise<StepResult> {
   turn.shouldRespond = shouldRespond;
 }
 
-function emptyMention({ message, client, shortId, shouldRespond, responseConditions }: Turn): StepResult {
-  // Skip bare @mention pings with no text and no attachments. Stripping the mention leaves
-  // an empty message, which 400s at the capabilities API ("Message is required") and wastes
-  // retries. (Pile-on spammers ping with no content.) DMs/attachments are exempt.
+function emptyMention(turn: Turn): StepResult {
+  const { message, client, shortId, shouldRespond, responseConditions } = turn;
+  // A message with no text and no attachments once the mention is stripped. Sent as-is it
+  // 400s at the engine ("Message is required"). DMs/attachments are exempt.
   if (shouldRespond && !responseConditions.isDM && message.attachments.size === 0) {
     const strippedForEmptyCheck = stripArtieMention(message, client.user!.id).trim();
     if (!strippedForEmptyCheck) {
+      // Only a mention of Artie: someone typed their question, then pinged him in a second
+      // message. Answered from their own recent messages (bareMentionRequest), after the
+      // burst guard and dedupe have dropped pile-on pings. Anything else with nothing in it
+      // (a blank no-ping reply to him, a role ping whose text never arrived) still stops.
+      if (responseConditions.botMentioned && turn.explicitlyAddressed) {
+        turn.bareMention = true;
+        return;
+      }
       logger.info(`🚫 Empty mention (no text/attachments) — skipping to avoid 400 [${shortId}]`);
       return 'stop';
     }
   }
 }
 
-function burstGuard({ message, shortId, shouldRespond, responseConditions }: Turn): StepResult {
+function burstGuard({ message, shortId, shouldRespond, responseConditions, bareMention }: Turn): StepResult {
   // CONCURRENCY GUARD: throttle a single user's rapid-fire mentions so one spammer can't
   // trigger duplicate/parallel replies — but keyed PER USER so distinct people are still
   // answered (a per-channel key muted everyone when one person spammed). DMs exempt (1:1).
   if (shouldRespond && !responseConditions.isDM) {
-    if (isBurstRepeat(message, shortId)) return 'stop';
+    if (isBurstRepeat(message, shortId, bareMention)) return 'stop';
   }
 }
 
@@ -717,6 +742,7 @@ async function respondOrObserve(turn: Turn): Promise<StepResult> {
     isRespondToAllChannel,
     explicitlyAddressed,
     shouldRespond,
+    bareMention,
   } = turn;
   try {
     // -------------------------------------------------------------------------
@@ -726,21 +752,7 @@ async function respondOrObserve(turn: Turn): Promise<StepResult> {
     const fullMessage = message.content;
     // Remove @bot mentions (both forms). Not message.cleanContent: it would put "@Coach Artie"
     // into every mention-only turn and rewrite #channel / @role mentions too.
-    let cleanMessage = stripArtieMention(message, client.user!.id).trim();
-    // Resolve remaining <@id> mentions to readable @names so the LLM knows who
-    // is being talked about (raw IDs were causing Artie to confuse people)
-    for (const [id, user] of message.mentions.users) {
-      if (id === client.user!.id) continue;
-      // A banned or opted-out account is never expanded to its current name: a renamed
-      // banned account would otherwise slip past every name matcher (Codex crew 2026-11-18).
-      let name = user.displayName || user.username;
-      if (BLOCKED_USER_IDS.has(id)) {
-        name = BLOCKED_USER_EPITHET;
-      } else if (isBlockedUser(id)) {
-        name = 'someone';
-      }
-      cleanMessage = replaceMention(cleanMessage, id, `@${name}`);
-    }
+    let cleanMessage = textWithoutArtieMention(message, client.user!.id);
 
     // Deduplication: prevent processing identical messages within TTL window. The key is a
     // hash, never the text: it is logged and sent to telemetry, which ship to Loki.
@@ -834,6 +846,15 @@ async function respondOrObserve(turn: Turn): Promise<StepResult> {
 
       const isProactiveAnswerFlag = responseConditions.isProactiveAnswer || isRespondToAllChannel;
 
+      // `typedMessage` below: this person's own addressed words. A bare mention answered from
+      // the placeholder has none of their words in it, so it never counts.
+      let typedMessage = explicitlyAddressed && !isProactiveAnswerFlag;
+      if (bareMention) {
+        const request = await bareMentionRequest(message, client, shortId);
+        cleanMessage = request.text;
+        typedMessage = typedMessage && request.ownWords;
+      }
+
       // BURST DEBOUNCE (#"batch bursts"): DMs are 1:1 already — never worth batching, and
       // batching them would add latency with no upside, so they bypass this entirely and
       // keep the exact pre-existing behavior. EJ (OWNER_USER_ID) bypasses too, for a sharper
@@ -856,7 +877,7 @@ async function respondOrObserve(turn: Turn): Promise<StepResult> {
           // person's own addressed message, the only kind that may file a GitHub issue without
           // an approval card (engine capabilities/issue-filing.ts). Set here and in
           // flushBurstBatch, nowhere else.
-          { addressed: explicitlyAddressed, typedMessage: explicitlyAddressed && !isProactiveAnswerFlag }
+          { addressed: explicitlyAddressed, typedMessage }
         );
       } else {
         // Keyed per author, not per channel. A batch runs as ONE turn under one userId, and
@@ -874,6 +895,7 @@ async function respondOrObserve(turn: Turn): Promise<StepResult> {
             guildContextToPass,
             isProactiveAnswer: isProactiveAnswerFlag,
             addressed: explicitlyAddressed,
+            typedMessage,
             authorLabel: message.author.displayName || message.author.username,
             enqueuedAt: Date.now(),
           },
@@ -933,6 +955,81 @@ async function respondOrObserve(turn: Turn): Promise<StepResult> {
   } catch (error) {
     return reportMessageHandlerError(message, correlationId, shortId, error);
   }
+}
+
+/**
+ * The message's text without Artie's own mention, other people's <@id> mentions resolved to
+ * readable @names so the LLM knows who is being talked about (raw IDs were causing Artie to
+ * confuse people). Not message.cleanContent: it would put "@Coach Artie" into every
+ * mention-only turn and rewrite #channel / @role mentions too.
+ */
+function textWithoutArtieMention(message: Message, botId: string): string {
+  let text = stripArtieMention(message, botId).trim();
+  for (const [id, user] of message.mentions.users) {
+    if (id === botId) continue;
+    // A banned or opted-out account is never expanded to its current name: a renamed
+    // banned account would otherwise slip past every name matcher (Codex crew 2026-11-18).
+    let name = user.displayName || user.username;
+    if (BLOCKED_USER_IDS.has(id)) {
+      name = BLOCKED_USER_EPITHET;
+    } else if (isBlockedUser(id)) {
+      name = 'someone';
+    }
+    text = replaceMention(text, id, `@${name}`);
+  }
+  return text;
+}
+
+/**
+ * What a message that is only "@Artie" asks for: its author's own last few messages in this
+ * channel from the last few minutes, oldest first. Never anyone else's words: the turn runs
+ * under the pinger's identity. A message that already reached Artie (it mentioned him or
+ * replied to him) had its own turn, so it and anything before it are left out. A Discord reply
+ * is not looked up here: build-request.ts already hands the replied-to message to the engine as
+ * replyContext.
+ *
+ * With nothing of theirs to read, the request is a plain note that he was pinged, so he
+ * answers the ping instead of staying silent. Without the MessageContent intent that is every
+ * case, since Discord blanks messages that don't mention him; the note says so.
+ */
+async function bareMentionRequest(
+  message: Message,
+  client: Client,
+  shortId: string
+): Promise<{ text: string; ownWords: boolean }> {
+  const botId = client.user!.id;
+  if (!message.reference) {
+    const window = await fetchChannelWindow(message, shortId);
+    const since = message.createdTimestamp - BARE_MENTION_LOOKBACK_MS;
+    let theirs: Message[] = [];
+    if (window) {
+      theirs = [...window.values()]
+        .filter((m) => m.author.id === message.author.id && m.createdTimestamp >= since)
+        .sort((a, b) => b.createdTimestamp - a.createdTimestamp);
+    }
+    // Newest first, up to the last one that reached him: that one and everything before it
+    // already had its turn (an earlier bare ping included).
+    const texts: string[] = [];
+    for (const earlier of theirs) {
+      if (mentionsArtie(earlier, botId) || earlier.mentions.repliedUser?.id === botId) break;
+      const text = textWithoutArtieMention(earlier, botId);
+      if (text.length > 0 && texts.length < BARE_MENTION_MAX_MESSAGES) {
+        texts.unshift(text);
+      }
+    }
+    if (texts.length > 0) {
+      logger.info(`🫵 Bare mention: answering ${texts.length} earlier message(s) from its author [${shortId}]`);
+      return { text: texts.join('\n'), ownWords: true };
+    }
+  }
+  logger.info(`🫵 Bare mention: nothing earlier to answer, answering the ping [${shortId}]`);
+  if (hasMessageContentIntent(client)) {
+    return { text: '(pinged you with no text)', ownWords: false };
+  }
+  return {
+    text: '(pinged you with no text. You can only read messages that mention you, so anything this person wrote just before the ping is not visible to you.)',
+    ownWords: false,
+  };
 }
 
 /**
@@ -1001,6 +1098,8 @@ interface BurstQueueItem {
   isProactiveAnswer: boolean;
   /** This message was a mention, a reply to Artie or a DM. */
   addressed: boolean;
+  /** Addressed, asked for, and carrying this person's own words (not the bare-mention placeholder). */
+  typedMessage: boolean;
   authorLabel: string;
   /** When this item was enqueued — the anchor for "what landed after this" (channel-activity.ts). */
   enqueuedAt: number;
@@ -1075,7 +1174,7 @@ async function flushBurstBatch(unordered: BurstQueueItem[]): Promise<void> {
       // Every message in the batch was addressed to him, asked for, and from the one author
       // the turn runs as (batches are keyed per author; checked anyway).
       typedMessage: items.every(
-        (i) => i.addressed && !i.isProactiveAnswer && i.message.author.id === newest.message.author.id
+        (i) => i.typedMessage && i.message.author.id === newest.message.author.id
       ),
     };
     if (burstForContext) {
