@@ -217,18 +217,28 @@ export const relayCapability: RegisteredCapability = {
   },
 };
 
+/** Who left it: a Discord mention shows their current name and pings nobody in the owner's DM. */
+function senderOf(r: Relay): string {
+  if (isSmsChannelKey(r.channelId)) return `${r.fromDisplay} by text`;
+  let who = `<@${r.fromUserId}>`;
+  if (r.channelId) who += ` in <#${r.channelId}>`;
+  return who;
+}
+
+/** How long a note sat, in Discord's own relative time, or nothing when it is fresh. */
+function ageOf(r: Relay, now: Date): string {
+  const left = Date.parse(`${(r.createdAt ?? '').replace(' ', 'T')}Z`);
+  if (!Number.isFinite(left) || now.getTime() - left < 60 * 60 * 1000) return '';
+  return `, <t:${Math.floor(left / 1000)}:R>`;
+}
+
 /** The next relays to DM the owner, oldest first, each with its own text. Empty in quiet hours. */
 export function dueRelays(now: Date = new Date()): Array<{ id: number; text: string }> {
   if (relaysHeldNow(now)) return [];
   return pendingFor(DEFAULT_RECIPIENT)
     .reverse()
     .slice(0, 5)
-    .map((r) => {
-      let where = '';
-      if (isSmsChannelKey(r.channelId)) where = ' by text';
-      else if (r.channelId) where = ` in <#${r.channelId}>`;
-      return { id: r.id, text: `◇ From ${r.fromDisplay}${where}: ${r.content}` };
-    });
+    .map((r) => ({ id: r.id, text: `◇ From ${senderOf(r)}${ageOf(r, now)}: ${r.content}` }));
 }
 
 /**
