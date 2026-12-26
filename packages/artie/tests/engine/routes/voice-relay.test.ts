@@ -11,9 +11,19 @@ const generate = vi.fn(
     _partial: unknown,
     _messageId: unknown,
     _model: string,
-    options: { onToken?: (t: string) => void; stop?: AbortSignal }
+    options: {
+      onToken?: (t: string) => void;
+      stop?: AbortSignal;
+      onToolCalls?: (calls: Array<{ id: string; name: string; arguments: string }>) => void;
+    }
   ) => {
     let said = '';
+    // Asked for the steps, it says a few words and calls the Discord tool; then it answers.
+    if ((_messages as Array<{ content: string }>).at(-1)?.content.includes('show me')) {
+      options.onToken?.('One sec.');
+      options.onToolCalls?.([{ id: 't1', name: 'send_to_discord', arguments: '{"message":"1. Pick Room 302"}' }]);
+      return 'One sec.';
+    }
     const words = ['Hey ', '**EJ**', ', ', 'all good.'];
     // The model marks the reply that ends the call.
     const latest = (_messages as Array<{ content: string }>).at(-1)?.content ?? '';
@@ -45,6 +55,22 @@ vi.mock('../../../src/engine/memory/recall.js', () => ({
 vi.mock('../../../src/engine/privacy.js', () => ({ SEES_EVERYTHING: { kind: 'owner-dm' } }));
 const submitTurn = vi.fn(async (_body: Record<string, unknown>) => ({ status: 200, body: {} }));
 vi.mock('../../../src/engine/1-intake/turns.js', () => ({ submitTurn }));
+const sendChannelMessage = vi.fn(async (_channelId: string, _body: { content?: string }) => {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return { status: 200, body: {} };
+});
+const sendDm = vi.fn(async (_body: Record<string, unknown>) => ({ status: 200, body: {} }));
+vi.mock('../../../src/gateway/api.js', () => ({
+  sendChannelMessage,
+  sendDm,
+  isOk: (r: { status: number }) => r.status < 300,
+  channelPrivacy: (id: string) => {
+    if (id === 'private-1') return { label: 'private' };
+    return { label: 'public' };
+  },
+}));
+vi.mock('../../../src/engine/capabilities/registry.js', () => ({ capabilityRegistry: { list: () => [] } }));
+vi.mock('../../../src/engine/5-tool-loop/execute-tool-call.js', () => ({ executeNativeToolCall: vi.fn() }));
 
 const { attachVoiceRelay, closeVoiceRelay, expectCall, callDestination } = await import(
   '../../../src/engine/routes/voice-relay.js'
@@ -233,6 +259,48 @@ describe('voice relay', () => {
     expect(got.map((m) => m.token ?? '').join('')).not.toContain('§');
     ws.close();
   }, 10_000);
+
+  it('sends to the channel fixed for the call while talking, then says how it went', async () => {
+    sendChannelMessage.mockClear();
+    submitTurn.mockClear();
+    const ws = connect(expectCall('CA-tool', person, { channelId: 'private-1', brief: 'Discord 101' }));
+    const got = collect(ws);
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-tool' }));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'show me', last: true }));
+    await until(() => got.some((m) => m.last === true));
+    expect(sendChannelMessage.mock.calls).toEqual([['private-1', { content: '1. Pick Room 302' }]]);
+    expect(got.map((m) => m.token ?? '').join('')).toBe('One sec. Hey EJ, all good.');
+    ws.close();
+    await until(() => submitTurn.mock.calls.length > 0);
+    expect(submitTurn.mock.calls[0][0].message).toContain('[You used send_to_discord');
+  });
+
+  it('knows about a message still sending when they talk over it, so it is not sent twice', async () => {
+    generate.mockClear();
+    const ws = connect(expectCall('CA-over', person, { channelId: 'private-1' }));
+    const got = collect(ws);
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-over' }));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'show me', last: true }));
+    await until(() => got.length > 0);
+    ws.send(JSON.stringify({ type: 'interrupt', utteranceUntilInterrupt: 'One' }));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'wait what', last: true }));
+    await until(() => generate.mock.calls.length === 2);
+    const second = generate.mock.calls[1][0] as Array<{ content: string }>;
+    expect(second.some((m) => m.content.startsWith('[You used send_to_discord'))).toBe(true);
+    ws.close();
+  });
+
+  it('never posts a call to a channel everyone can read, and uses their DM when none is set', async () => {
+    const { CallTools } = await import('../../../src/engine/routes/voice-tools.js');
+    sendChannelMessage.mockClear();
+    const send = { name: 'send_to_discord', params: { message: 'hi' } };
+    expect(await new CallTools('CA-p', person, 'u1', { channelId: 'general' }).run(send)).toMatch(/^Error/);
+    expect(sendChannelMessage).not.toHaveBeenCalled();
+    expect(await new CallTools('CA-d', person, 'u1', {}).run(send)).toMatch(/^Sent/);
+    expect(sendDm.mock.calls.at(-1)?.[0]).toMatchObject({ userId: 'u1', message: 'hi' });
+  });
 
   it('stops writing when the caller talks over it', async () => {
     const key = expectCall('CA-2', person);

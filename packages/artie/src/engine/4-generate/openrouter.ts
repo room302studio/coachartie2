@@ -1377,7 +1377,7 @@ class OpenRouterService {
    * Generate streaming response with partial updates on double linebreaks
    */
   async generateFromMessageChainStreaming(
-    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+    messages: ChatMessage[],
     userId: string,
     onPartialResponse?: (partial: string) => void,
     messageId?: string,
@@ -1396,6 +1396,11 @@ class OpenRouterService {
       // Aborted = stop reading and close the stream (the caller interrupted). What came so far is
       // returned and billed like a finished reply.
       stop?: AbortSignal;
+      // Native tools on a streamed reply (phone calls). The calls arrive whole, once the stream
+      // ends, through onToolCalls; a reply cut off mid-call hands over none of them.
+      tools?: ToolDefinition[];
+      toolChoice?: 'auto' | 'none';
+      onToolCalls?: (calls: ToolCall[]) => void;
     }
   ): Promise<string> {
     if (messages.length === 0) {
@@ -1531,6 +1536,10 @@ class OpenRouterService {
         }
         // Never a provider that trains on prompts (Discord Developer Policy; model-spec.ts).
         extraBody.provider = NO_TRAINING_PROVIDER;
+        if (options?.tools?.length) {
+          extraBody.tools = options.tools;
+          extraBody.tool_choice = options.toolChoice ?? 'auto';
+        }
         const completion: AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk> = await this.createCompletion({
           model,
           messages: cache.messages,
@@ -1549,12 +1558,19 @@ class OpenRouterService {
 
         // Process streaming chunks - send new paragraphs as they complete
         let finishReason: string | null | undefined;
+        const callPieces: Array<{ id: string; function: { name: string; arguments: string } }> = [];
         for await (const chunk of completion) {
           // Breaking out of the loop closes the HTTP stream, so an interrupted reply stops costing.
           if (options?.stop?.aborted) break;
           if (chunk.model) servedModel = chunk.model;
           if (chunk.choices[0]?.finish_reason) {
             finishReason = chunk.choices[0].finish_reason;
+          }
+          for (const piece of chunk.choices[0]?.delta?.tool_calls ?? []) {
+            const call = (callPieces[piece.index] ??= { id: '', function: { name: '', arguments: '' } });
+            if (piece.id) call.id = piece.id;
+            if (piece.function?.name) call.function.name = piece.function.name;
+            call.function.arguments += piece.function?.arguments ?? '';
           }
           const delta = chunk.choices[0]?.delta?.content;
           if (delta) {
@@ -1688,6 +1704,9 @@ class OpenRouterService {
           `✅ Streaming completed for user ${userId} using ${billedModel} (${usage.total_tokens} tokens, $${estimatedCost.toFixed(4)})`
         );
         logger.info(`🔄 Rotated to next model: ${this.getCurrentModel()}`);
+        if (callPieces.length > 0 && finishReason !== 'length' && !options?.stop?.aborted) {
+          options?.onToolCalls?.(normalizeToolCalls(callPieces.filter(Boolean)));
+        }
         // A spoken reply that hit the cap simply ends where it stopped; nothing can be taken back.
         if (finishReason === 'length' && options?.onToken) {
           logger.warn(`✂️ ${model}: spoken reply hit max_tokens=${maxTokens}`);
