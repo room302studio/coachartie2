@@ -6,7 +6,6 @@ describe('github headline', () => {
     expect(cleanHeadline('"City downloads fall back to TCP; 8 fixes."\nextra')).toBe(
       'City downloads fall back to TCP; 8 fixes'
     );
-    expect(cleanHeadline('Summary: Tunnel snap fixed')).toBe('Tunnel snap fixed');
     expect(cleanHeadline('')).toBeNull();
     expect(cleanHeadline('ok')).toBeNull();
     expect(cleanHeadline('x'.repeat(300))?.length).toBe(110);

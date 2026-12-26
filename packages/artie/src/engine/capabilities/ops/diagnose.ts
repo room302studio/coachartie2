@@ -7,10 +7,8 @@ import { execInSandbox } from '../sandbox-exec.js';
  *
  * When errors happen, figuring out WHY is half the battle.
  * This capability helps investigate failures:
- * - Parse error messages
- * - Check logs
- * - Find related stack traces
- * - Suggest likely causes
+ * - Pull file:line frames out of a stack trace
+ * - Check logs, processes, network and disk
  */
 
 interface DiagnoseParams {
@@ -33,122 +31,19 @@ async function safeExec(script: string, ...args: string[]): Promise<string> {
   }
 }
 
-// Common error patterns and their likely causes
-const errorPatterns: { pattern: RegExp; cause: string; suggestion: string }[] = [
-  {
-    pattern: /ENOENT|no such file|not found/i,
-    cause: 'File or directory does not exist',
-    suggestion: 'Check the path. Use search to find the correct file location.',
-  },
-  {
-    pattern: /EACCES|permission denied/i,
-    cause: 'Permission denied',
-    suggestion: 'Check file permissions with ls -la. May need chmod.',
-  },
-  {
-    pattern: /EADDRINUSE|address already in use/i,
-    cause: 'Port is already in use',
-    suggestion: "Find what's using the port: lsof -i :PORT or kill the process.",
-  },
-  {
-    pattern: /ECONNREFUSED|connection refused/i,
-    cause: 'Service not running or wrong port',
-    suggestion: 'Check if the service is running. Verify host and port.',
-  },
-  {
-    pattern: /ETIMEDOUT|timeout/i,
-    cause: 'Operation timed out',
-    suggestion: 'Network issue or slow service. Check connectivity and increase timeout.',
-  },
-  {
-    pattern: /cannot find module|module not found/i,
-    cause: 'Missing dependency',
-    suggestion: 'Run npm install or check the import path.',
-  },
-  {
-    pattern: /syntax error|unexpected token/i,
-    cause: 'Syntax error in code',
-    suggestion: 'Check the file at the line number. Look for typos, missing brackets.',
-  },
-  {
-    pattern: /type.*is not assignable|typescript/i,
-    cause: 'TypeScript type error',
-    suggestion: 'Check types match. May need type assertion or fix the data structure.',
-  },
-  {
-    pattern: /null|undefined.*not.*object|cannot read propert/i,
-    cause: 'Null/undefined reference',
-    suggestion: 'Add null checks. Verify the variable is initialized before use.',
-  },
-  {
-    pattern: /out of memory|heap|allocation failed/i,
-    cause: 'Memory exhaustion',
-    suggestion: 'Memory leak or large data. Check for unbounded arrays/objects.',
-  },
-  {
-    pattern: /CORS|cross-origin|access-control/i,
-    cause: 'CORS policy blocking request',
-    suggestion: 'Configure CORS on the server or use a proxy.',
-  },
-  {
-    // \b on the bare status codes: "port 4010" or "id 15003" is not an HTTP status (wave 10).
-    pattern: /\b401\b|unauthorized/i,
-    cause: 'Authentication failed',
-    suggestion: 'Check credentials, tokens, or API keys.',
-  },
-  {
-    pattern: /\b403\b|forbidden/i,
-    cause: 'Access forbidden',
-    suggestion: 'Check permissions. User may not have access to this resource.',
-  },
-  {
-    pattern: /\b404\b|not found/i,
-    cause: 'Resource not found',
-    suggestion: 'Check the URL/endpoint. Resource may have been deleted or moved.',
-  },
-  {
-    pattern: /\b500\b|internal server error/i,
-    cause: 'Server-side error',
-    suggestion: 'Check server logs. The bug is on the backend.',
-  },
-];
-
-// Analyze an error message (exported for its test)
-export function analyzeError(errorText: string): {
-  causes: string[];
-  suggestions: string[];
-  stackInfo?: { file: string; line: number }[];
-} {
-  const causes: string[] = [];
-  const suggestions: string[] = [];
-  const stackInfo: { file: string; line: number }[] = [];
-
-  // Check against known patterns
-  for (const { pattern, cause, suggestion } of errorPatterns) {
-    if (pattern.test(errorText)) {
-      causes.push(cause);
-      suggestions.push(suggestion);
-    }
-  }
-
-  // Extract stack trace info
+/** The first five file:line frames of a stack trace (exported for its test). */
+export function stackLocations(errorText: string): { file: string; line: number }[] {
+  const locations: { file: string; line: number }[] = [];
   const stackLines = errorText.match(/at\s+.*?[(\s]([^:\s]+):(\d+)/g);
   if (stackLines) {
     for (const line of stackLines.slice(0, 5)) {
       const match = line.match(/([^:\s(]+):(\d+)/);
       if (match) {
-        stackInfo.push({ file: match[1], line: parseInt(match[2]) });
+        locations.push({ file: match[1], line: parseInt(match[2]) });
       }
     }
   }
-
-  // If no matches, provide generic advice
-  if (causes.length === 0) {
-    causes.push('Unknown error type');
-    suggestions.push('Read the full error message. Search for the specific error text.');
-  }
-
-  return { causes, suggestions, stackInfo };
+  return locations;
 }
 
 /** `lines` as a whole number of lines, 1 to 500 (default 30). Anything else is the default. */
@@ -166,12 +61,12 @@ export const diagnoseCapability: RegisteredCapability = {
   supportedActions: ['error', 'logs', 'process', 'network', 'disk', 'ping'],
   // Owner-only for everything that runs a command in the sandbox (EJ's review, 2026-12-10):
   // these were open to anyone, with `file` and `service` pasted into a shell command.
-  // `error` (text analysis) and `ping` (the old hello-world) run nothing and stay open.
+  // `error` (text parsing) and `ping` (the old hello-world) run nothing and stay open.
   actions: {
     error: {
       effect: 'read',
-      params: { error: { type: 'string', description: 'The error message to analyze' } },
-      content: 'the error message to analyze',
+      params: { error: { type: 'string', description: 'An error with its stack trace' } },
+      content: 'the error with its stack trace',
     },
     ping: { effect: 'read' },
     logs: {
@@ -193,7 +88,7 @@ export const diagnoseCapability: RegisteredCapability = {
   description: `Understand what went wrong. When errors happen, diagnose helps investigate.
 
 Actions:
-- error: Analyze an error message (paste it in)
+- error: List the file:line locations in a stack trace (paste it in)
 - logs: Check recent logs for errors
 - process: Diagnose a failing process
 - network: Check network/connectivity issues
@@ -203,8 +98,8 @@ Actions:
 When something fails, start here. Understand before fixing.`,
   requiredParams: [],
   examples: [
-    // Analyze an error
-    `<capability name="diagnose" action="error" error="Error: ENOENT: no such file or directory, open '/workspace/config.json'" />`,
+    // Locate a stack trace
+    `<capability name="diagnose" action="error" error="Error: boom at load (/workspace/src/config.ts:12:5)" />`,
 
     // Check logs
     '<capability name="diagnose" action="logs" />',
@@ -239,35 +134,20 @@ When something fails, start here. Understand before fixing.`,
 
         case 'error': {
           if (!errorText) {
-            return `Error: Provide the error message to analyze.
-Usage: action="error" error="your error message here"`;
+            return `Error: Provide the error and its stack trace.
+Usage: action="error" error="your stack trace here"`;
           }
 
-          const analysis = analyzeError(errorText);
-
-          const lines: string[] = ['Error Analysis:', ''];
-
-          // Show likely causes
-          lines.push('Likely causes:');
-          analysis.causes.forEach((c, i) => {
-            lines.push(`  ${i + 1}. ${c}`);
-          });
-
-          // Show suggestions
-          lines.push('', 'Suggestions:');
-          analysis.suggestions.forEach((s, i) => {
-            lines.push(`  ${i + 1}. ${s}`);
-          });
-
-          // Show stack trace info if found
-          if (analysis.stackInfo && analysis.stackInfo.length > 0) {
-            lines.push('', 'Stack trace locations:');
-            analysis.stackInfo.forEach((s) => {
-              lines.push(`  ${s.file}:${s.line}`);
-            });
-            lines.push('', 'Use edit:read to examine these files.');
+          const locations = stackLocations(errorText);
+          if (locations.length === 0) {
+            return 'No file:line stack frames in that text.';
           }
 
+          const lines: string[] = ['Stack trace locations:'];
+          locations.forEach((s) => {
+            lines.push(`  ${s.file}:${s.line}`);
+          });
+          lines.push('', 'Use edit:read to examine these files.');
           return lines.join('\n');
         }
 

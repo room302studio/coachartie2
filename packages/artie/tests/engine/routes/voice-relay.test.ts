@@ -14,7 +14,11 @@ const generate = vi.fn(
     options: { onToken?: (t: string) => void; stop?: AbortSignal }
   ) => {
     let said = '';
-    for (const word of ['Hey ', '**EJ**', ', ', 'all good.']) {
+    const words = ['Hey ', '**EJ**', ', ', 'all good.'];
+    // The model marks the reply that ends the call.
+    const latest = (_messages as Array<{ content: string }>).at(-1)?.content ?? '';
+    if (latest.includes('talk soon')) words.push(' §');
+    for (const word of words) {
       if (options.stop?.aborted) break;
       await new Promise((resolve) => setTimeout(resolve, 5));
       options.onToken?.(word);
@@ -177,7 +181,7 @@ describe('voice relay', () => {
     ws.close();
   }, 10_000);
 
-  it('hangs up after a goodbye at the end, but not on "bye" mid-sentence', async () => {
+  it('hangs up only when the model marks the reply, and never speaks the mark', async () => {
     const key = expectCall('CA-bye', person);
     const ws = connect(key);
     const got = collect(ws);
@@ -188,6 +192,7 @@ describe('voice relay', () => {
     ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'ok cool, talk soon!', last: true }));
     await until(() => got.some((m) => m.type === 'end'));
     expect(got.filter((m) => m.type === 'end')).toHaveLength(1);
+    expect(got.map((m) => m.token ?? '').join('')).not.toContain('§');
     ws.close();
   }, 10_000);
 

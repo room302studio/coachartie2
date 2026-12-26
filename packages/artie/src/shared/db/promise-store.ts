@@ -22,6 +22,7 @@ import {
   type Destination,
   type Origin,
 } from '../channel-privacy.js';
+import { collapseWhitespace } from '../text.js';
 
 /**
  * Who is asking for promises: where the reply lands, and which channels are private right now
@@ -185,7 +186,7 @@ export function addPromise(
   },
   now: number = Date.now()
 ): AddResult {
-  const text = String(input.text ?? '').replace(/\s+/g, ' ').trim();
+  const text = collapseWhitespace(String(input.text ?? '')).trim();
   if (!input.userId) return { ok: false, error: "I can't tell who this promise is to." };
   if (!text) return { ok: false, error: 'What did you promise? text is required.' };
   if (text.length > MAX_PROMISE_CHARS) {

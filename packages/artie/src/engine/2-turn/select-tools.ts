@@ -4,14 +4,17 @@
  * Until now every turn carried every capability's schema: 68 tools, about 20k real tokens,
  * 70% of the prompt, on a question that called none of them. Now a turn carries:
  *
- *   1. CORE_TOOLS: the few whose need a message's words don't announce.
- *   2. Whatever ROUTES match: words in the message, a link, an attachment.
+ *   1. CORE_TOOLS: the few Artie reaches for unprompted.
+ *   2. Whatever a fact about the message calls for (ROUTES): a link, an attached file.
  *   3. Tools the assembled prompt itself names in call notation (a DB prompt row with a
  *      scheduler example, the metro-file hint), so the model is never told to use a tool it
  *      wasn't handed.
  *   4. Tools called in this channel in the last day (tool-exposure.ts recentChannelTools).
  *   5. `load_tools`, whose description lists every other capability by name. Calling it adds
  *      those schemas to the next round of the same turn.
+ *
+ * Nothing here reads what the message means. A tool the model misses gets a better
+ * description, not a word list.
  *
  * This only decides which schemas are SENT. Who may run what is still decided at execution
  * (registry.execute: owner-only, approval; execute-tool-call.ts: taint). A tool that is not
@@ -30,7 +33,6 @@ export const LOAD_TOOLS = 'load_tools';
  * Always sent. Kept to tools Artie reaches for unprompted: remembering, looking something up,
  * a quick sum, an emoji reaction, noting a promise he just made, and discord-ui, which the
  * Discord system prompt tells him to use on his own judgment (assemble.ts UI modality rules).
- * Everything with a cue in the message belongs in ROUTES instead.
  * tests/engine/2-turn/select-tools.test.ts pins the size of this set on the wire.
  */
 export const CORE_TOOLS: readonly string[] = [
@@ -45,8 +47,6 @@ export const CORE_TOOLS: readonly string[] = [
 /** What the selector reads about a turn. Everything here exists before the first LLM call. */
 export interface TurnSignals {
   text: string;
-  /** What the message replies to and Artie's last line: "yes, file it" has no cue of its own. */
-  nearby: string[];
   /** Names and content types of the files on this message and the speaker's recent ones. */
   attachments: Array<{ name?: string; contentType?: string }>;
   /** The system messages as assembled, scanned for tools they name. */
@@ -58,173 +58,25 @@ export interface TurnSignals {
 interface Route {
   why: string;
   tools: string[];
-  words?: RegExp;
-  /** A cue that isn't a word: a link, an attached file. */
-  when?: (signals: TurnSignals) => boolean;
+  when: (signals: TurnSignals) => boolean;
 }
 
-function hasAttachment(signals: TurnSignals, test: (att: { name?: string; contentType?: string }) => boolean): boolean {
-  return signals.attachments.some(test);
-}
-
-/**
- * Cue → tools. Owner-only tools sit here like any other and are dropped for everyone else
- * before sending. A capability in no route is still reachable through load_tools; add a route
- * when the turn log shows it being loaded mid-turn.
- */
+/** Fact → tools. Owner-only tools are dropped for everyone else before sending. */
 export const ROUTES: readonly Route[] = [
-  {
-    why: 'github',
-    tools: ['github', 'discord-issue-parser'],
-    words: /\b(github|issues?|pull requests?|prs?|repos?|repository|commits?|bug reports?|triage|duplicates?)\b/i,
-  },
-  {
-    why: 'reminder',
-    tools: ['scheduler', 'proactive-dm', 'relay'],
-    words:
-      /\b(remind\w*|schedul\w*|every (day|week|morning|night|hour|(mon|tues|wednes|thurs|fri|satur|sun)day)|in (\d+|an?|a few|a couple( of)?) (min\w*|hours?|days?|weeks?)|tomorrow|tonight|later today|(dm|ping) me|let \w+ know|leave \w+ a note)\b/i,
-  },
   {
     why: 'link',
     tools: ['n8n_browser', 'http'],
-    words: /https?:\/\/|\b(curl|endpoint)\b/i,
+    when: (s) => /https?:\/\//i.test(s.text),
   },
   {
     why: 'save file',
     tools: ['send-metro-file'],
-    words: /\.metro\b|\b(save ?(file|game)s?|my save|metro file)\b/i,
-    when: (s) => hasAttachment(s, (att) => String(att.name ?? '').toLowerCase().endsWith('.metro')),
+    when: (s) => s.attachments.some((att) => String(att.name ?? '').toLowerCase().endsWith('.metro')),
   },
   {
     why: 'image',
     tools: ['vision'],
-    words: /\b(image|picture|photo|screenshot|pic|ocr)s?\b/i,
-    when: (s) => hasAttachment(s, (att) => String(att.contentType ?? '').startsWith('image/')),
-  },
-  {
-    why: 'image making',
-    tools: ['image_gen'],
-    words:
-      /\b(draw|sketch|paint|illustrat\w*|generate|make|create|edit|design)\b[^.?!]{0,40}\b(image|picture|pic|art|logo|meme|poster|icon|avatar|drawing|photo)\b|\bimage of\b/i,
-  },
-  {
-    why: 'voice',
-    tools: ['tts'],
-    words: /\b(voice ?note|out loud|sing|song|rap|sfx|sound effect|vibe report|say it|speak|tts|jingle|freestyle)\b/i,
-  },
-  {
-    why: 'meeting',
-    tools: ['scribe', 'meeting-scheduler'],
-    words: /\b(scribe|meetings?|transcri\w*|minutes|standup|calendar|availability|voice (channel|chat|call))\b/i,
-  },
-  {
-    why: 'history',
-    tools: ['discord-search', 'discord-channels', 'discord-user-history'],
-    words:
-      /\b(search|scroll(ed)? (up|back)|earlier|yesterday|last (week|night|month)|who (said|posted|mentioned)|(someone|somebody|anyone) (said|posted|mentioned|shared)|catch (me|us) up|recap|summar\w*|pinned|pins|what did \w+ say|backlog|history|other channel)\b|<#\d+>/i,
-  },
-  {
-    why: 'forum',
-    tools: ['discord-forums', 'discord-threads'],
-    words: /\b(forums?|threads?)\b/i,
-  },
-  {
-    why: 'poll',
-    tools: ['discord-poll'],
-    words: /\b(polls?|vote|voting|buttons?|dropdown|modal|survey)\b/i,
-  },
-  {
-    why: 'post',
-    tools: ['discord-send-message'],
-    words:
-      /\b(post|send|announce|share|cross-?post)\b[^.?!]{0,30}\b(in|to|on)\b|<#\d+>|\b(pin|unpin)\b|\b(edit|delete|fix) (your|that|the) (message|reply|post)\b/i,
-  },
-  {
-    why: 'moderation',
-    tools: ['discord-moderation', 'discord-user-history'],
-    words: /\b(time ?out|mute|ban|kick|troll\w*|spam\w*|harass\w*|moderat\w*|escalate)\b/i,
-  },
-  {
-    why: 'nickname',
-    tools: ['discord-nickname'],
-    words: /\b(nick(name)?|rename yourself|call yourself|display name|costume)\b/i,
-  },
-  {
-    why: 'planning',
-    tools: ['tasks', 'goals', 'scratchpad', 'kanban'],
-    words: /\b(to-?dos?|tasks?|checklist|goals?|kanban|quests?|scratchpad|notebook)\b/i,
-  },
-  { why: 'email', tools: ['email'], words: /\b(e-?mails?|inbox)\b/i },
-  {
-    why: 'payment',
-    tools: ['stripe'],
-    words: /\b(stripe|payments?|pay(ing)? (me|us|for)|invoice|checkout|donat\w*|tip jar)\b/i,
-  },
-  {
-    why: 'spend',
-    tools: ['credit_status', 'self-stats'],
-    words: /\b(spen[dt]|spending|costs?|credits?|balance|budget|token (use|usage|spend)|stats|usage)\b/i,
-  },
-  {
-    why: 'changelog',
-    tools: ['sb_changelog'],
-    words: /\b(changelog|patch notes|release notes|what'?s new|releases?|released|update[sd]?|beta|version|v\d+\.\d+)\b/i,
-  },
-  {
-    why: 'lookup',
-    tools: ['wolfram'],
-    words: /\b(wolfram|stock (price|quote)|share price|exchange rate|forex|weather|population of)\b/i,
-  },
-  { why: 'wiki', tools: ['mediawiki'], words: /\bwiki\w*\b/i },
-  { why: 'reddit', tools: ['reddit'], words: /\b(reddit|subreddit)\b|\br\/\w+/i },
-  {
-    why: 'research',
-    tools: ['deep_research', 'trend-watcher', 'scrapbook'],
-    words: /\b(deep research|research (report|this|that|into)|hacker ?news|trending|trends?|scrapbook|bookmarks?)\b/i,
-  },
-  { why: 'quiz', tools: ['flashcard', 'quiz-game'], words: /\b(quiz\w*|flashcards?|trivia)\b/i },
-  {
-    why: 'people',
-    tools: ['user-profile', 'pairing', 'community-analytics'],
-    words:
-      /\b(profile|link my|my (github|email|timezone|birthday)|pairing|allowlist|top contributors|most active|activity (patterns|stats)|analytics)\b/i,
-  },
-  {
-    why: 'self',
-    tools: ['context', 'bot-config', 'system_monitor', 'diagnose'],
-    words:
-      /\b((what|which) model|model tier|context (size|window)|your (config|settings|health|uptime|logs|errors|status)|are you (ok|okay|broken|down|up)|uptime|disk|diagnos\w*|error logs?|where are (we|you)|what channel)\b/i,
-  },
-  {
-    why: 'briefing',
-    tools: ['morning-briefing', 'autonomous'],
-    words: /\b(briefings?|heartbeat|autonomous)\b/i,
-  },
-  {
-    why: 'agents',
-    tools: ['vps_claude', 'skills', 'embedded_mcp', 'filesystem', 'sequence', 'system_memory'],
-    words: /\b(vps claude|other agent|handoffs?|skills?|mcp|read (the |that )?file|source code|codebase)\b/i,
-  },
-  {
-    why: 'host',
-    tools: ['hermes', 'sandbox'],
-    words:
-      /\b(hermes|sandbox|shell|run (this|that|a|the) (command|script)|git (status|diff|log|pull|clone)|vps|docker|pm2|deploy\w*)\b/i,
-  },
-  {
-    why: 'osint',
-    tools: ['osint'],
-    words: /\b(osint|signals?|flights?|aircraft|anomalywatch|skywatch|entityhub|investigations?)\b/i,
-  },
-  {
-    why: 'approvals',
-    tools: ['approvals', 'waiting'],
-    words: /\b(approv\w*|pending|deny|waiting on me|what'?s waiting|away)\b/i,
-  },
-  {
-    why: 'server rules',
-    tools: ['behaviors', 'mention_proxy'],
-    words: /\b(behaviou?rs?|ambient|un-?pinged|mention proxy|proxy rules?)\b/i,
+    when: (s) => s.attachments.some((att) => String(att.contentType ?? '').startsWith('image/')),
   },
 ];
 
@@ -263,8 +115,9 @@ export interface ToolSelection {
   /** Why each one is there, in the order the selector added them (for the turn's log line). */
   groups: Array<{ why: string; tools: string[] }>;
   /**
-   * A cue in the message itself matched, so a tool call (and a second round that re-reads the
-   * prefix) is likely. generate-reply.ts uses it to decide whether a cache write can pay off.
+   * The message carries a link or a file a tool reads, so a tool call (and a second round that
+   * re-reads the prefix) is likely. generate-reply.ts uses it to decide whether a cache write
+   * can pay off.
    */
   toolUseLikely: boolean;
 }
@@ -287,15 +140,9 @@ export function selectTools(signals: TurnSignals, capabilities: RegisteredCapabi
   add('core', CORE_TOOLS);
 
   let toolUseLikely = false;
-  const nearby = signals.nearby.join('\n');
   for (const route of ROUTES) {
-    const direct = (route.words?.test(signals.text) ?? false) || (route.when?.(signals) ?? false);
-    if (direct) {
-      if (add(route.why, route.tools)) {
-        toolUseLikely = true;
-      }
-    } else if (route.words?.test(nearby)) {
-      add(`${route.why}, follow-up`, route.tools);
+    if (route.when(signals) && add(route.why, route.tools)) {
+      toolUseLikely = true;
     }
   }
 
@@ -315,17 +162,6 @@ export function turnSignals(
   recentChannelTools: string[]
 ): TurnSignals {
   const context = message.context ?? {};
-  const nearby: string[] = [];
-  if (typeof context.replyContext?.content === 'string') {
-    nearby.push(context.replyContext.content);
-  }
-  if (Array.isArray(context.channelHistory)) {
-    // Oldest first (channel-history.ts), so his latest line is the last match.
-    const lastOwn = context.channelHistory.filter((m: { isSelf?: boolean }) => m?.isSelf).at(-1);
-    if (typeof lastOwn?.content === 'string') {
-      nearby.push(lastOwn.content);
-    }
-  }
   const attachments: TurnSignals['attachments'] = [];
   if (Array.isArray(context.attachments)) {
     attachments.push(...context.attachments);
@@ -340,7 +176,6 @@ export function turnSignals(
   }
   return {
     text: message.message,
-    nearby,
     attachments,
     prompt: messages
       .filter((m) => m.role === 'system')
@@ -371,9 +206,12 @@ function loadToolsDefinition(unloaded: RegisteredCapability[]): ToolDefinition {
     function: {
       name: LOAD_TOOLS,
       description:
-        'You can do more than the tools loaded for this turn. To use one of the tools below, ' +
-        'load it by name first; it is callable on your next step. Never tell someone you lack ' +
-        `a tool that is listed here. Not loaded yet: ${unloaded.map(catalogEntry).join('; ')}`,
+        'You can do more than the tools loaded for this turn: the ones listed below are yours too. ' +
+        'When a request needs one (to do something, or to look something up instead of guessing), ' +
+        'load it and use it in this same turn. Never say you cannot do something, or ask the ' +
+        'person to do it themselves, when a tool listed here does it. Name every tool you need ' +
+        'in one call; they are callable on your next step. If the loaded tools are enough, do ' +
+        `not call this. Not loaded yet: ${unloaded.map(catalogEntry).join('; ')}`,
       parameters: {
         type: 'object',
         properties: {
@@ -386,9 +224,8 @@ function loadToolsDefinition(unloaded: RegisteredCapability[]): ToolDefinition {
 }
 
 /**
- * What one turn may add through load_tools. The selection is meant to be nearly right; a turn
- * that keeps loading is shopping, not working (2026-12-09: four load_tools calls and ten
- * loaded tools to answer "Why", and no answer).
+ * What one turn may add through load_tools: a turn that keeps loading is shopping, not working
+ * (2026-12-09: four load_tools calls and ten loaded tools to answer "Why", and no answer).
  */
 const MAX_LOAD_CALLS = 2;
 const MAX_LOADED_TOOLS = 6;

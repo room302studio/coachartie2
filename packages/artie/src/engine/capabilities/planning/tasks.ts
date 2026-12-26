@@ -490,7 +490,7 @@ class TodoService {
     }
   }
 
-  private parseContentIntoItems(content: string): string[] {
+  parseContentIntoItems(content: string): string[] {
     const lines = content
       .split('\n')
       .map((line) => line.trim())
@@ -642,7 +642,7 @@ interface QuestParams {
   action: string;
   title?: string;
   description?: string;
-  steps?: string[];
+  steps?: string | string[];
   questId?: string;
   stepNotes?: string;
   [key: string]: unknown;
@@ -761,64 +761,20 @@ function deleteQuest(quest: Quest): void {
   }
 }
 
-/**
- * Generate a quest from a goal using simple heuristics
- */
-function generateQuestSteps(goal: string): QuestStep[] {
-  const goalLower = goal.toLowerCase();
-
-  // Common quest templates
-  if (goalLower.includes('dev environment') || goalLower.includes('development setup')) {
-    return [
-      { id: 1, title: 'Install prerequisites', description: 'Install Node.js, Git, and your preferred code editor', completed: false },
-      { id: 2, title: 'Clone the repository', description: 'git clone the project repo to your local machine', completed: false },
-      { id: 3, title: 'Install dependencies', description: 'Run npm install or pnpm install', completed: false },
-      { id: 4, title: 'Set up environment variables', description: 'Copy .env.example to .env and fill in values', completed: false },
-      { id: 5, title: 'Run the project', description: 'Start the dev server and verify it works', completed: false },
-      { id: 6, title: 'Make a test change', description: 'Edit something small and see it reflected', completed: false },
-    ];
+/** Step titles from the steps param: lines, or the JSON array a model may send instead. */
+function stepTitles(raw: unknown): string[] {
+  let list = raw;
+  if (typeof raw === 'string' && raw.trim().startsWith('[')) {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      // not JSON: read it as lines
+    }
   }
-
-  if (goalLower.includes('learn') || goalLower.includes('tutorial')) {
-    return [
-      { id: 1, title: 'Understand the basics', description: 'Read intro docs or watch overview video', completed: false },
-      { id: 2, title: 'Set up your environment', description: 'Install necessary tools and create a practice project', completed: false },
-      { id: 3, title: 'Follow a tutorial', description: 'Complete a guided tutorial or course', completed: false },
-      { id: 4, title: 'Build something small', description: 'Create a mini-project to practice', completed: false },
-      { id: 5, title: 'Review and reflect', description: 'Note what you learned and what to explore next', completed: false },
-    ];
+  if (Array.isArray(list)) {
+    return list.map(String);
   }
-
-  if (goalLower.includes('debug') || goalLower.includes('fix') || goalLower.includes('troubleshoot')) {
-    return [
-      { id: 1, title: 'Reproduce the issue', description: 'Confirm you can consistently trigger the bug', completed: false },
-      { id: 2, title: 'Gather information', description: 'Check logs, error messages, and recent changes', completed: false },
-      { id: 3, title: 'Isolate the cause', description: 'Narrow down which component/code is responsible', completed: false },
-      { id: 4, title: 'Research solutions', description: 'Search docs, Stack Overflow, or ask for help', completed: false },
-      { id: 5, title: 'Implement the fix', description: 'Make the code changes', completed: false },
-      { id: 6, title: 'Verify the fix', description: 'Test that the bug is gone and nothing else broke', completed: false },
-    ];
-  }
-
-  if (goalLower.includes('deploy') || goalLower.includes('release') || goalLower.includes('ship')) {
-    return [
-      { id: 1, title: 'Run tests', description: 'Ensure all tests pass', completed: false },
-      { id: 2, title: 'Review changes', description: 'Check diff, update changelog if needed', completed: false },
-      { id: 3, title: 'Build production artifacts', description: 'Create optimized production build', completed: false },
-      { id: 4, title: 'Deploy to staging', description: 'Test in staging environment first', completed: false },
-      { id: 5, title: 'Deploy to production', description: 'Push to production', completed: false },
-      { id: 6, title: 'Verify deployment', description: 'Check health endpoints and monitor for errors', completed: false },
-    ];
-  }
-
-  // Generic quest for unknown goals
-  return [
-    { id: 1, title: 'Define success criteria', description: 'What does "done" look like?', completed: false },
-    { id: 2, title: 'Break it down', description: 'List the major milestones', completed: false },
-    { id: 3, title: 'Start with the first step', description: 'Begin working on the initial task', completed: false },
-    { id: 4, title: 'Check progress', description: 'Review what\'s done and what remains', completed: false },
-    { id: 5, title: 'Complete and celebrate', description: 'Finish up and acknowledge the accomplishment', completed: false },
-  ];
+  return TodoService.getInstance().parseContentIntoItems(String(list ?? ''));
 }
 
 /**
@@ -846,11 +802,14 @@ async function handleQuests(
           return 'Please provide a quest title or goal. Example: "start quest: learn TypeScript"';
         }
 
-        let steps: any[];
-        if (params.steps) {
-          steps = params.steps.map((s, i) => ({ id: i + 1, title: s, description: s, completed: false }));
-        } else {
-          steps = generateQuestSteps(title);
+        const steps: QuestStep[] = stepTitles(params.steps).map((s, i) => ({
+          id: i + 1,
+          title: s,
+          description: s,
+          completed: false,
+        }));
+        if (steps.length === 0) {
+          return 'Missing steps. Call again with steps= set to your own plan for this goal, one step per line.';
         }
 
         const quest: Quest = {
@@ -1280,9 +1239,8 @@ tracker="todo": named todo lists (list= name, items as "- item" lines in the tag
 - create, add, next, complete (item= position), status, list
 
 tracker="quest": guide someone through a multi-step real-world process; persists across sessions
-- start/create (title=, auto-generated steps), next/current/status, complete/done/finish, skip,
-  list, abandon/cancel, resume, clear
-- Templates exist for dev setup, learning, debugging, deployment; other goals get generic steps.
+- start/create (title=, steps= your plan, one per line), next/current/status,
+  complete/done/finish, skip, list, abandon/cancel, resume, clear
 
 tracker="task": brief progress updates during your own long operations
 - start/begin (taskName=), update/progress (progress 0-100, status, eta), complete/done/finish,
@@ -1294,7 +1252,7 @@ tracker="task": brief progress updates during your own long operations
     '<capability name="tasks" action="complete" list="build_resume" item="1" />',
     '<capability name="tasks" action="status" list="build_resume" />',
     '<capability name="tasks" action="list" />',
-    '<capability name="tasks" tracker="quest" action="start" title="set up my dev environment" />',
+    '<capability name="tasks" tracker="quest" action="start" title="set up my dev environment" steps="Install Node\\nClone the repo\\nRun the dev server" />',
     '<capability name="tasks" tracker="quest" action="next" />',
     '<capability name="tasks" tracker="task" action="start" taskName="deep research run" />',
     '<capability name="tasks" tracker="task" action="update" progress="60" status="reading sources" />',

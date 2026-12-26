@@ -3,7 +3,7 @@
  *
  * Unified interface for Artie's autonomous behaviors:
  * - Heartbeat status and configuration
- * - Model routing preferences
+ * - Model tier table
  * - Scheduled task management
  * - Reading old daily summaries (none are written any more; see memory/daily-summaries.ts)
  *
@@ -17,7 +17,7 @@ import type {
 } from '../registry.js';
 import { heartbeatStatus } from '../../proactive/heartbeat.js';
 import { getRecentSummaries } from '../../memory/daily-summaries.js';
-import { MODEL_TIERS, routeMessage } from './model-router.js';
+import { MODEL_TIERS } from './model-router.js';
 
 interface AutonomousParams {
   action: string;
@@ -31,7 +31,7 @@ interface AutonomousParams {
  */
 async function handleAutonomous(
   params: AutonomousParams,
-  content?: string,
+  _content?: string,
   ctx?: CapabilityContext
 ): Promise<string> {
   const { action } = params;
@@ -119,33 +119,9 @@ ${s.summary}`;
    Max tokens: ${config.maxTokens}`;
         }).join('\n\n');
 
-        return `**Model Routing Configuration**
+        return `**Model Tiers** (reference only; nothing picks one per message)
 
-Artie automatically selects the best model for each task:
-
-${tiers}
-
-This saves costs while maintaining quality. Complex tasks get Opus, simple lookups get Haiku.`;
-      }
-
-      case 'route': {
-        // Test model routing for a message
-        const testMessage = content || params.message as string || 'Hello, how are you?';
-        const result = routeMessage(testMessage);
-
-        let ellipsis: string;
-        if (testMessage.length > 100) {
-          ellipsis = '...';
-        } else {
-          ellipsis = '';
-        }
-
-        return `**Model Routing Test**
-
-Message: "${testMessage.slice(0, 100)}${ellipsis}"
-
-Selected: **${result.tier.toUpperCase()}** (${result.model})
-${result.description}`;
+${tiers}`;
       }
 
       case 'config': {
@@ -158,10 +134,6 @@ Control Artie's proactive behavior:
 - HEARTBEAT_CRON: When to run (default: "30 * * * *")
 - Nudges users with stalled quests
 - Delivers daily insights at 9 AM and 6 PM
-
-**Model Routing**
-- Automatic tier selection based on complexity
-- Override with explicit model requests
 
 These are configured via environment variables or can be adjusted per-user in the future.`;
       }
@@ -176,8 +148,7 @@ Artie runs proactive behaviors in the background:
 - \`autonomous status\` - Overall system health
 - \`autonomous heartbeat\` - Heartbeat status
 - \`autonomous summaries\` - Your old conversation summaries (up to 2026-11-23)
-- \`autonomous models\` - Model routing config
-- \`autonomous route [message]\` - Test model selection
+- \`autonomous models\` - Model tier table
 - \`autonomous config\` - Configuration options
 
 **What Runs Automatically:**
@@ -200,15 +171,14 @@ Artie runs proactive behaviors in the background:
 export const autonomousCapability: RegisteredCapability = {
   name: 'autonomous',
   emoji: '🤖',
-  supportedActions: ['status', 'heartbeat', 'summaries', 'models', 'route', 'config', 'help'],
+  supportedActions: ['status', 'heartbeat', 'summaries', 'models', 'config', 'help'],
   description: `Control panel for Artie's autonomous behaviors. Actions:
 - status: Overall autonomous system health
 - heartbeat: Check heartbeat status (proactive nudges)
 - summaries: View your old daily conversation summaries (none written after 2026-11-23)
-- models: See model routing configuration (Haiku/Sonnet/Opus)
-- route: Test which model would be selected for a message
+- models: See the model tier table (Haiku/Sonnet/Opus)
 - config: View configuration options
 
-Artie automatically: nudges stalled quests, gardens memories, routes to cost-effective models.`,
+Artie automatically: nudges stalled quests and gardens memories.`,
   handler: handleAutonomous,
 };
