@@ -13,8 +13,6 @@ const SRC = join(__dirname, '../../src');
 /** file -> the sources it may mint with. */
 const MINT_SITES: Record<string, string[]> = {
   'engine/capabilities/run-with-retry.ts': ['discord-turn'],
-  'engine/2-turn/run-turn.ts': ['discord-turn'],
-  'engine/capabilities/people/email-drafting.ts': ['discord-turn'],
   'engine/jobs/scheduler.ts': ['engine-job'],
   'engine/jobs/scribe/orchestrator.ts': ['engine-job'],
   // The sweep's own context, and EJ's tap on a Close button (his id, checked with isOwner first).

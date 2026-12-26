@@ -31,7 +31,7 @@ export function peopleLine(userId: string): string {
   if (isOwner(userId)) {
     const others = linkedPeople().filter((person) => person.id !== speaker.id);
     if (others.length > 0) {
-      lines.push('Other people you both know (you can text or call them):');
+      lines.push('Other people you both know:');
       lines.push(...others.map((person) => `- ${describe(person)}`));
     }
   }

@@ -18,6 +18,16 @@ export function isSmsChannelKey(channelId: string | null | undefined): boolean {
   return Boolean(channelId) && String(channelId).startsWith(SMS_PREFIX);
 }
 
+/** The turn context for a text with this person: what their reply, their history and privacy go by. */
+export function textContext(userId: string, person: { name: string; phone: string | null }) {
+  return {
+    platform: 'sms',
+    phoneNumber: person.phone,
+    personName: person.name,
+    channelId: smsChannelKey(userId),
+  };
+}
+
 /** The channel_id this turn's history is stored and read under: a text's person key, else the turn's channel. */
 export function historyChannelId(message: {
   source: string;

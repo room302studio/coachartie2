@@ -5,6 +5,7 @@ import { canonicalUserId, findByPhone } from '../../shared/identity.js';
 import { createRedisConnection } from '../../shared/queue/redis.js';
 import { isOk } from '../../shared/api-result.js';
 import { artieVCard } from '../../shared/contact-card.js';
+import { textContext } from '../../shared/sms-history.js';
 import { engineDeps } from '../deps.js';
 import { submitTurn } from '../1-intake/turns.js';
 
@@ -101,13 +102,14 @@ async function handleInbound(req: Request, res: Response): Promise<void> {
     return;
   }
 
+  const userId = canonicalUserId(person);
   try {
     const result = await submitTurn(
       {
         message: body,
-        userId: canonicalUserId(person),
+        userId,
         source: 'sms',
-        context: { platform: 'sms', phoneNumber: person.phone, personName: person.name },
+        context: textContext(userId, person),
       },
       { deps: engineDeps(req) }
     );

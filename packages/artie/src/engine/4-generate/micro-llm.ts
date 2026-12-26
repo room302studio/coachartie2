@@ -168,50 +168,8 @@ async function extract(
   }
 }
 
-/**
- * Estimate response length needed for a message
- */
-async function estimateResponseLength(userMessage: string): Promise<MicroDecision<number>> {
-  try {
-    const response = await getClient().chat.completions.create({
-      model: MICRO_MODEL,
-      ...NO_TRAINING_BODY,
-      messages: [
-        {
-          role: 'system',
-          content: `Estimate how many tokens a good response to this message needs. Reply with just a number:
-- Simple greeting: 100-200
-- Quick question: 300-500
-- Explanation: 600-1000
-- Tutorial/detailed: 1000-2000
-- Essay/long-form: 2000-3200`,
-        },
-        {
-          role: 'user',
-          content: userMessage.substring(0, 300),
-        },
-      ],
-      max_tokens: 10,
-      temperature: 0,
-    });
-
-    const answer = response.choices[0]?.message?.content?.trim() || '';
-    const parsed = parseInt(answer.replace(/\D/g, ''));
-
-    if (isNaN(parsed) || parsed < 100 || parsed > 4000) {
-      return { result: 1000, fallback: true };
-    }
-
-    return { result: parsed, fallback: false };
-  } catch (error) {
-    logger.debug(`[micro-llm] Error estimating length:`, error);
-    return { result: 1000, fallback: true };
-  }
-}
-
 export const microLLM = {
   askYesNo,
   pickOne,
   extract,
-  estimateResponseLength,
 };
