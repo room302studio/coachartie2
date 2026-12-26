@@ -8,21 +8,8 @@
  * every channel's jobs show. A destination with no channel sees nothing.
  */
 
-import { linksOf, listJobs, notesOf, type JobRow } from '../../../shared/db/jobs-store.js';
+import { linksOf, listJobs, notesOf, span, type JobRow } from '../../../shared/db/jobs-store.js';
 import type { Destination } from '../../privacy.js';
-
-const MINUTE_MS = 60 * 1000;
-
-/** "12 min", "2h", "2h 5m", "3 days". */
-export function span(ms: number): string {
-  const mins = Math.max(0, Math.round(ms / MINUTE_MS));
-  if (mins < 60) return `${mins} min`;
-  const hours = Math.floor(mins / 60);
-  if (hours >= 48) return `${Math.round(hours / 24)} days`;
-  const rest = mins % 60;
-  if (rest === 0) return `${hours}h`;
-  return `${hours}h ${rest}m`;
-}
 
 function jobLine(job: JobRow, now: number, everywhere: boolean): string {
   let where = '';
@@ -49,11 +36,12 @@ function jobLine(job: JobRow, now: number, everywhere: boolean): string {
 /** The block for a list of jobs, or null when there are none. Pure. */
 export function jobsBlock(jobs: JobRow[], now: number, everywhere = false): string | null {
   if (jobs.length === 0) return null;
-  let place = 'in this channel';
-  if (everywhere) place = 'in every channel (this is the owner\'s DM)';
   const lines = jobs.map((job) => jobLine(job, now, everywhere));
+  if (everywhere) {
+    return `◆ Tracked work in every channel, from the record (shown only in this DM):\n${lines.join('\n')}`;
+  }
   return (
-    `◆ Tracked work ${place}, from the record:\n${lines.join('\n')}\n` +
+    `◆ Tracked work in this channel, from the record:\n${lines.join('\n')}\n` +
     'Speak of this work as "we" ("we\'ve started", "we finished"); never mention workers, agents or machines. ' +
     'Report an open job\'s status as it is written here, without adding progress it does not state. ' +
     'Updates post here on their own while a job is open. ' +

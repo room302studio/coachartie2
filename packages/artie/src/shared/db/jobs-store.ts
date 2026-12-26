@@ -20,20 +20,31 @@ import { collapseWhitespace } from '../text.js';
 export const UPDATE_MINUTES = [15, 30, 60, 120, 240] as const;
 
 export const MAX_OPEN_PER_CHANNEL = 5;
-export const MAX_STARTS_PER_DAY = 10;
+const MAX_STARTS_PER_DAY = 10;
 export const MAX_NOTES_PER_DAY = 40;
 export const MAX_TITLE_CHARS = 100;
 export const MAX_BRIEF_CHARS = 2000;
 export const MAX_NOTE_CHARS = 1000;
 /** Status and result lines are posted as written, in one Discord message. */
 export const MAX_LINE_CHARS = 600;
-export const MAX_LINKS = 5;
+const MAX_LINKS = 5;
 const MAX_LINK_CHARS = 200;
 /** Finished jobs keep showing in their channel's context this long. */
-export const RECENT_DAYS = 14;
+const RECENT_DAYS = 14;
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
+
+/** A length of time in words: "12 min", "2h", "3h 20m", "3 days". */
+export function span(ms: number): string {
+  const mins = Math.max(0, Math.round(ms / MINUTE_MS));
+  if (mins < 60) return `${mins} min`;
+  const hours = Math.floor(mins / 60);
+  if (hours >= 48) return `${Math.round(hours / 24)} days`;
+  const rest = mins % 60;
+  if (rest === 0) return `${hours}h`;
+  return `${hours}h ${rest}m`;
+}
 
 export interface JobNote {
   at: number;

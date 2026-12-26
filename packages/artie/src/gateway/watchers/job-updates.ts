@@ -34,20 +34,10 @@ import {
   releaseFinishPost,
   releaseOwnerTold,
   releaseUpdate,
+  span,
   updatesDue,
   type JobRow,
 } from '../../shared/db/jobs-store.js';
-
-const MINUTE_MS = 60 * 1000;
-
-function span(ms: number): string {
-  const mins = Math.max(0, Math.round(ms / MINUTE_MS));
-  if (mins < 60) return `${mins} min`;
-  const hours = Math.floor(mins / 60);
-  const rest = mins % 60;
-  if (rest === 0) return `${hours}h`;
-  return `${hours}h ${rest}m`;
-}
 
 /** A Discord user id (a snowflake). A stand-in id for someone not on Discord can't be tagged. */
 function canTag(userId: string): boolean {
@@ -60,7 +50,7 @@ function tagOf(job: JobRow): string {
 }
 
 /** The update for an open job. `now` is when it is sent; the elapsed time is the real one. Pure. */
-export function updateText(job: JobRow, now: number): string {
+function updateText(job: JobRow, now: number): string {
   const head = `◆ ${tagOf(job)}"${job.title}", ${span(now - job.created_at)} in:`;
   let body: string;
   const lastUpdate = job.last_update_at ?? 0;
@@ -73,13 +63,13 @@ export function updateText(job: JobRow, now: number): string {
   }
   let last = '';
   if (updatesDue(job.created_at, now) >= UPDATE_MINUTES.length) {
-    last = '\nThis is the last scheduled update. It is still open, and we have flagged that it has run this long.';
+    last = '\nThis is the last scheduled update. It is still open.';
   }
   return `${head} ${body}${last}`;
 }
 
 /** The one post when a job closes. Pure. */
-export function finishText(job: JobRow): string {
+function finishText(job: JobRow): string {
   let text: string;
   if (job.status === 'failed') {
     text = `◆ ${tagOf(job)}We could not finish "${job.title}": ${job.result ?? ''}`;
@@ -145,7 +135,7 @@ export async function sendJobUpdates(client: Client, now: number = Date.now()): 
 }
 
 /** DM the owner about jobs still open after the last update. Waits out quiet hours. Never throws. */
-export async function tellOwnerOfLongJobs(client: Client, now: number = Date.now()): Promise<number> {
+async function tellOwnerOfLongJobs(client: Client, now: number = Date.now()): Promise<number> {
   if (isQuietHours(new Date(now))) return 0;
   let sent = 0;
   for (const job of jobsToTellOwner()) {
