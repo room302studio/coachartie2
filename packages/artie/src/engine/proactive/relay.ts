@@ -14,7 +14,7 @@ import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { getDb } from '../../shared/db/client.js';
 import { findByUserId } from '../../shared/identity.js';
-import { easternHour } from '../../shared/eastern-day.js';
+import { isQuietHours } from '../../shared/eastern-day.js';
 import { isSmsChannelKey } from '../../shared/sms-history.js';
 import { relays } from '../../shared/db/schema.js';
 import type { Relay } from '../../shared/db/schema.js';
@@ -33,8 +33,7 @@ const MAX_CONTENT_LENGTH = 500;
 
 /** No relay DMs from 23:00 to 10:00 Eastern; they go out at 10. */
 export function relaysHeldNow(now: Date = new Date()): boolean {
-  const hour = easternHour(now);
-  return hour >= 23 || hour < 10;
+  return isQuietHours(now);
 }
 
 /** When a note left now arrives, in words he can repeat. */
@@ -190,7 +189,8 @@ export const relayCapability: RegisteredCapability = {
   supportedActions: ['add', 'list', 'clear'],
   description:
     'Pass a note to EJ; it reaches his DMs in minutes, or at 10am if he is asleep. Timed reminder: scheduler.\n' +
-    'Any time you say you will tell, ask or check with EJ, this is how it actually happens. Max 3 per sender per day, 500 chars each; put in what he needs to act on it.',
+    'Any time you say you will tell, ask or check with EJ, this is how it actually happens. Max 3 per sender per day, 500 chars each; put in what he needs to act on it.\n' +
+    'A request for work (an edit, clips, a render) or a change to work already started is not a relay: use jobs, which has no daily cap of 3.',
   examples: [
     '<capability name="relay" action="add" from="alice" message="the website deploy is green" />',
     '<capability name="relay" action="add" from="bob" message="needs a review on PR 42" />',

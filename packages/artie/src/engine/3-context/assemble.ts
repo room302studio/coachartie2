@@ -58,6 +58,7 @@ import { getGuildConfig, issueRepoFor, issueRepoLine } from '../../shared/config
 import { followedReposLine } from '../followed-repos.js';
 import { isSmsChannelKey, recentTexts } from '../../shared/sms-history.js';
 import { audienceFor, destinationOfTurn } from '../privacy.js';
+import { trackedJobsBlock } from './sources/jobs.js';
 
 /** Source name for guild knowledge, which gets its own cached system message. */
 const GUILD_KNOWLEDGE_SOURCE = 'guild_knowledge';
@@ -537,6 +538,23 @@ Important:
       }
     } catch (error) {
       logger.warn('🤝 Promises line unavailable for this reply', error);
+    }
+
+    // Work started in this channel and what finished here lately (sources/jobs.ts): without it
+    // he can't say what is under way, or that something asked about was already made.
+    try {
+      const jobs = trackedJobsBlock(dest);
+      if (jobs) {
+        sources.push({
+          name: 'tracked_jobs',
+          priority: 91,
+          tokenWeight: estimateTokens(jobs),
+          content: jobs,
+          category: 'user_state',
+        });
+      }
+    } catch (error) {
+      logger.warn('Tracked jobs unavailable for this reply', error);
     }
 
     // Where issues from this channel go (shared/config/guilds.ts), so he never looks it up.

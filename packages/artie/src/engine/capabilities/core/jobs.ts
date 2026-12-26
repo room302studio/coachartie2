@@ -1,0 +1,115 @@
+import { RegisteredCapability } from '../registry.js';
+import { isOwner } from '../../../shared/config/owner.js';
+import { findByUserId } from '../../../shared/identity.js';
+import { isSmsChannelKey } from '../../../shared/sms-history.js';
+import {
+  MAX_BRIEF_CHARS,
+  MAX_NOTE_CHARS,
+  MAX_TITLE_CHARS,
+  UPDATE_MINUTES,
+  addJobNote,
+  startJob,
+} from '../../../shared/db/jobs-store.js';
+import { destinationFor } from '../../privacy.js';
+import { jobsBlock, jobsVisibleAt } from '../../3-context/sources/jobs.js';
+
+// =====================================================
+// JOBS: work someone asked for that takes longer than a reply (shared/db/jobs-store.ts).
+// Who asked and where come from the conversation, never from params: no param names a person
+// or a channel. Whoever does the work reads the job and writes back through the gateway's local
+// routes (gateway/routes/jobs.ts); updates post in the channel on their own.
+// =====================================================
+
+function parseId(raw: unknown): number | null {
+  const m = /^j?(\d+)$/i.exec(String(raw ?? '').trim());
+  if (!m) return null;
+  return Number(m[1]);
+}
+
+export const jobsCapability: RegisteredCapability = {
+  name: 'jobs',
+  emoji: '🛠️',
+  // start and note lead to posts in this channel (discord). Both stay usable after the turn read
+  // outside content, like relay add: plain words, rate-limited, to the place they came from.
+  actions: {
+    start: {
+      effect: 'discord',
+      afterOutsideContent: true,
+      params: {
+        title: {
+          type: 'string',
+          description: `A few words for what is being made (max ${MAX_TITLE_CHARS} chars)`,
+          required: true,
+        },
+        brief: {
+          type: 'string',
+          description: `What they asked for, complete enough to do the work without this conversation: sources, timings, what to keep or cut (max ${MAX_BRIEF_CHARS} chars)`,
+          required: true,
+        },
+      },
+    },
+    note: {
+      effect: 'discord',
+      afterOutsideContent: true,
+      params: {
+        id: { type: 'string', description: 'Job id, e.g. J3', required: true, aliases: ['job_id'] },
+        text: {
+          type: 'string',
+          description: `The change or extra detail, in full (max ${MAX_NOTE_CHARS} chars)`,
+          required: true,
+          aliases: ['note'],
+        },
+      },
+    },
+    list: { effect: 'read' },
+  },
+  supportedActions: ['start', 'note', 'list'],
+  description:
+    'Work that takes longer than a reply (an edit, a batch of clips, a render): start records it so it gets done and tracked; note adds a change or detail to an open job in this channel (edit notes go here, not to relay, and are not counted against relay). ' +
+    `Start it in the same turn you say work is starting. Updates then post in this channel on their own at ${UPDATE_MINUTES.join(', ')} minutes and when it finishes, so do not promise a finish time. ` +
+    'This channel\'s open and recently finished jobs are already in your context; list repeats them.',
+  examples: [
+    '<capability name="jobs" action="start" title="Recut of the intro" brief="Trim the first 20 seconds, keep the title card, export 16:9 and 9:16." />',
+    '<capability name="jobs" action="note" id="J3" text="Also swap the music for the second track they sent." />',
+  ],
+  handler: async (params, _content, context) => {
+    const action = String(params?.action ?? '');
+    const callerId = context?.userId;
+    const channelId = context?.channelId;
+
+    if (action === 'list') {
+      const seen = jobsVisibleAt(destinationFor(context));
+      return jobsBlock(seen.jobs, Date.now(), seen.everywhere) ?? '📋 No open or recently finished jobs here.';
+    }
+    if (action !== 'start' && action !== 'note') {
+      throw new Error(`Unknown jobs action: ${action}`);
+    }
+
+    if (!callerId || !channelId || isSmsChannelKey(channelId)) {
+      return "❌ Not started: jobs only work in a Discord channel or DM, where the updates can be posted.";
+    }
+    // A job makes Artie post here for hours and puts work on the owner's desk, so it is for the
+    // owner and the people linked by hand (shared/identity.ts), not every member of a server.
+    if (!isOwner(callerId) && !findByUserId(callerId)) {
+      return "❌ Not started: I can only take on tracked work for people EJ has set up with me. Tell them that plainly; relay can pass a request to EJ.";
+    }
+
+    if (action === 'start') {
+      const result = startJob({
+        requesterId: callerId,
+        guildId: context?.guildId ?? null,
+        channelId,
+        title: String(params.title ?? ''),
+        brief: String(params.brief ?? ''),
+      });
+      if (!result.ok) return `❌ ${result.error}`;
+      return `✅ Started J${result.row.id} "${result.row.title}". Tell them, as "we", that it has started and that updates will post here at ${UPDATE_MINUTES.join(', ')} minutes and when it is done. Nothing has been made yet: don't say otherwise, and don't promise a finish time.`;
+    }
+
+    const id = parseId(params.id);
+    if (id === null) throw new Error('id is required, e.g. J3');
+    const result = addJobNote({ id, channelId, by: callerId, text: String(params.text ?? '') });
+    if (!result.ok) return `❌ ${result.error}`;
+    return `✅ Note added to J${id} "${result.row.title}". It is on the job's record; tell them it's noted, as "we".`;
+  },
+};

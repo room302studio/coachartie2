@@ -39,6 +39,7 @@ import { imageGenCapability } from './media/image-gen.js';
 import { tasksCapability } from './planning/tasks.js';
 import { schedulerCapability } from './core/reminders.js';
 import { promisesCapability } from './core/promises.js';
+import { jobsCapability } from './core/jobs.js';
 import { waitingCapability } from './core/waiting.js';
 import { scratchpadCapability } from './planning/scratchpad.js';
 import { flashcardCapability } from './planning/flashcard.js';
@@ -142,7 +143,7 @@ class CapabilityBootstrap {
         discordThreadsCapability, discordSendMessageCapability, discordChannelsCapability,
         discordSearchCapability,
         discordUserHistoryCapability, discordIssueParserCapability, sendMetroFileCapability,
-        relayCapability, ttsCapability, scribeCapability,
+        relayCapability, jobsCapability, ttsCapability, scribeCapability,
       ];
       for (const capability of ALL_CAPABILITIES) {
         capabilityRegistry.register(capability);
