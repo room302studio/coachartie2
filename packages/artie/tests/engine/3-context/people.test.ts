@@ -1,12 +1,21 @@
 /**
  * Artie knows who he's texting, and what was said, without telling anyone else.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
 process.env.DATABASE_PATH = join(mkdtempSync(join(tmpdir(), 'people-')), 'test.db');
+
+// One private server channel; every other channel is unknown, as with no gateway running.
+vi.mock('../../../src/gateway/api.js', async (original) => ({
+  ...(await original<typeof import('../../../src/gateway/api.js')>()),
+  channelPrivacy: (channelId: string) => {
+    if (channelId !== 'private-1') return undefined;
+    return { label: 'private', guildId: 'g1', channelId, anchorChannelId: channelId, group: null, dm: false };
+  },
+}));
 
 let identity: typeof import('../../../src/shared/identity.js');
 let people: typeof import('../../../src/engine/3-context/sources/people.js');
@@ -56,6 +65,42 @@ describe('who he is talking to', () => {
   it('linking a Discord ID later keeps the note', () => {
     identity.linkPerson({ name: 'Lee', phone: '5550002222', discordUserId: '123456789012345678' });
     expect(identity.findByUserId('123456789012345678')?.about).toBe('planning a surprise');
+  });
+});
+
+describe('tagging someone in a private server channel', () => {
+  const room = { guildId: 'g1', channelId: 'private-1' };
+  const client = '223456789012345678';
+
+  beforeAll(() => {
+    identity.linkPerson({ name: 'Kit', discordUserId: client, about: 'wants clips' });
+  });
+
+  it('the owner’s turn carries the other person’s tag, so he can speak to them', () => {
+    const [source] = sourcesFor(owner, room);
+    expect(source.content).toContain(`- Kit: wants clips (tag: <@${client}>)`);
+    expect(source.content).toContain('A plain @name notifies nobody');
+    // Sam has no Discord ID: a name, never an empty tag
+    expect(source.content).toContain('- Sam: makes a podcast\n');
+  });
+
+  it('the other person’s turn carries their own tag and the owner’s, and nobody else', () => {
+    const [source] = sourcesFor(client, room);
+    expect(source.content).toContain(`Kit: wants clips (tag: <@${client}>)`);
+    expect(source.content).toContain(`EJ (tag: <@${owner}>)`);
+    expect(source.content).not.toContain('Boss');
+    expect(source.content).not.toContain('Sam');
+    expect(source.content).not.toContain('Lee');
+    expect(source.content.match(/<@\d+>/g)).toHaveLength(2);
+  });
+
+  it('a text, a call and a public channel get no tags', () => {
+    const [text] = sourcesFor(owner, { channelId: texts.smsChannelKey(owner) });
+    expect(text.content).toContain('Kit: wants clips');
+    expect(text.content).not.toContain('<@');
+    expect(people.peopleLine(owner)).not.toContain('<@');
+    expect(sourcesFor(owner, { guildId: 'g1', channelId: 'c1' })).toEqual([]);
+    expect(sourcesFor(client, { guildId: 'g1', channelId: 'c1' })).toEqual([]);
   });
 });
 
