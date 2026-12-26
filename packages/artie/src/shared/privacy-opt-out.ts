@@ -114,6 +114,7 @@ const USER_DATA_TABLES = [
   'memory_recalls',
   'user_scores',
   'user_sessions',
+  'call_events',
 ] as const;
 
 /**

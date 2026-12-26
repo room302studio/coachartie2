@@ -12,14 +12,18 @@
  * EJ is never called during a meeting: calls wait for a clear 15 minutes on their calendar, which
  * their Mac sends to data/owner-busy.json every 10 minutes (times only).
  *
+ * Each step is logged: scripts/calls.py shows them.
+ *
  * call-person.sh reads the four Twilio values this needs out of .env.production.
  */
+import { randomUUID } from 'crypto';
 import { readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { OWNER_USER_ID } from '../packages/artie/src/shared/config/owner.js';
 import { getDatabasePath } from '../packages/artie/src/shared/paths.js';
 import { saveCallJob, type CallJob } from '../packages/artie/src/shared/call-job.js';
-import { findByPhone } from '../packages/artie/src/shared/identity.js';
+import { canonicalUserId, findByPhone } from '../packages/artie/src/shared/identity.js';
+import { logCall } from '../packages/artie/src/shared/call-log.js';
 import { getSyncDb } from '../packages/artie/src/shared/db/client.js';
 
 function arg(name: string): string | undefined {
@@ -52,7 +56,16 @@ if (process.argv.includes('--channel') && !/^\d+$/.test(arg('channel') ?? '')) {
   console.error('--channel needs a channel id');
   process.exit(1);
 }
-const job: CallJob = { channelId: arg('channel'), recorded: process.argv.includes('--record') };
+const run = randomUUID().slice(0, 8);
+const userId = canonicalUserId(person);
+
+/** A step for the terminal (or cron's log) and for scripts/calls.py. */
+function log(event: string, detail: Parameters<typeof logCall>[3] = {}): void {
+  console.log(`${new Date().toLocaleTimeString()} ${run} ${event} ${JSON.stringify(detail)}`);
+  logCall(run, userId, event, detail);
+}
+
+const job: CallJob = { channelId: arg('channel'), recorded: process.argv.includes('--record'), run };
 const briefFile = arg('brief-file');
 if (briefFile) job.brief = readFileSync(briefFile, 'utf8').trim();
 
@@ -89,10 +102,13 @@ async function pickedUp(callSid: string): Promise<boolean> {
     await sleep(15_000);
     const call = await lookUp(callSid);
     if (!call) continue;
-    if (['busy', 'no-answer', 'failed', 'canceled'].includes(call.status)) return false;
-    if (call.status === 'completed') return call.answered_by === 'human' || Number(call.duration) >= 60;
+    if (!['completed', 'busy', 'no-answer', 'failed', 'canceled'].includes(call.status)) continue;
+    const seconds = Number(call.duration);
+    const answered = call.status === 'completed' && (call.answered_by === 'human' || seconds >= 60);
+    log('outcome', { answered, status: call.status, answeredBy: call.answered_by, seconds });
+    return answered;
   }
-  console.error('could not find out how the call went, so not calling again');
+  log('outcome_unknown'); // so don't risk calling again
   return true;
 }
 
@@ -100,50 +116,55 @@ const CLEAR_MS = 15 * 60_000; // a call plus a breather before the next meeting
 const STALE_MS = 30 * 60_000;
 const GIVE_UP_AT = Date.now() + 8 * 60 * 60_000;
 
-/** Is EJ's calendar clear for the next 15 minutes? A missing or old list (their Mac sends it) means no. */
-function ownerIsFree(): boolean {
+/** Why EJ can't be called right now, or '' if the next 15 minutes are clear. Their Mac sends the list. */
+function whyNotNow(): string {
   try {
     const list = JSON.parse(readFileSync(join(dirname(getDatabasePath()), 'owner-busy.json'), 'utf8')) as {
       at: number;
       busy: Array<[number, number]>;
     };
     const now = Date.now();
-    if (!(now - list.at * 1000 < STALE_MS)) return false;
-    return !list.busy.some(([start, end]) => start * 1000 < now + CLEAR_MS && end * 1000 > now);
+    if (!(now - list.at * 1000 < STALE_MS)) return 'calendar out of date';
+    if (list.busy.some(([start, end]) => start * 1000 < now + CLEAR_MS && end * 1000 > now)) return 'meeting';
+    return '';
   } catch {
-    return false;
+    return 'no calendar';
   }
 }
 
 /** EJ is never called during a meeting: wait for a gap, and skip the call if none comes. */
 async function waitUntilFree(): Promise<void> {
-  if (person?.discordUserId !== OWNER_USER_ID || ownerIsFree()) return;
-  console.log('EJ is busy, or their calendar is out of date: waiting');
-  while (!ownerIsFree()) {
+  if (person?.discordUserId !== OWNER_USER_ID) return;
+  let said = '';
+  for (let why = whyNotNow(); why; why = whyNotNow()) {
     if (Date.now() > GIVE_UP_AT) {
-      console.log('no gap in 8 hours, not calling');
-      process.exit(0);
+      log('gave_up', { why });
+      process.exit(1);
     }
+    if (why !== said) log('waiting', { why });
+    said = why;
     await sleep(60_000);
   }
 }
 
 // No top-level await: tsx runs a .ts file outside the package as CommonJS.
-async function callUntilAnswered(to: string, callerName: string): Promise<void> {
-  await waitUntilFree();
-  let callSid = await placeCall(to, callerName);
-  for (const minutes of waits) {
-    if (callSid && (await pickedUp(callSid))) return;
-    console.log(`no answer, trying again in ${minutes} minutes`);
-    await sleep(minutes * 60_000);
+async function callUntilAnswered(to: string): Promise<void> {
+  log('started', { tries: waits.length + 1, recorded: job.recorded === true });
+  for (const minutes of [0, ...waits]) {
+    if (minutes > 0) {
+      log('retry_later', { minutes });
+      await sleep(minutes * 60_000);
+    }
     await waitUntilFree();
-    callSid = await placeCall(to, callerName);
+    const callSid = await placeCall(to);
+    if (callSid && (await pickedUp(callSid))) return;
   }
-  if (!callSid) process.exit(1);
+  log('not_reached');
+  process.exitCode = 1;
 }
 
 /** Returns the call's id, or null if Twilio refused it (nobody's phone rang). */
-async function placeCall(to: string, callerName: string): Promise<string | null> {
+async function placeCall(to: string): Promise<string | null> {
   const answer = new URL('/voice/answer', hook);
   answer.searchParams.set('job', saveCallJob(job));
   const form = new URLSearchParams({ To: to, From: from as string, Url: answer.toString(), Method: 'POST' });
@@ -161,14 +182,15 @@ async function placeCall(to: string, callerName: string): Promise<string | null>
     body: form,
   });
   if (!resp.ok) {
-    console.error(`Twilio said HTTP ${resp.status}`);
+    log('dial_refused', { http: resp.status });
     return null;
   }
-  console.log(`calling ${callerName} (ends ${to.slice(-4)})`);
-  return ((await resp.json()) as { sid: string }).sid;
+  const { sid: callSid } = (await resp.json()) as { sid: string };
+  log('dialed', { callSid });
+  return callSid;
 }
 
-callUntilAnswered(person.phone, person.name).catch((error) => {
-  console.error(error);
+callUntilAnswered(person.phone).catch((error) => {
+  log('crashed', { error: String(error).slice(0, 200) });
   process.exit(1);
 });

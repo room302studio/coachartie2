@@ -3,6 +3,8 @@ import type { Duplex } from 'stream';
 import { randomBytes } from 'crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { logger } from '../../shared/logger.js';
+import { logCall } from '../../shared/call-log.js';
+import { describeError } from '../capabilities/ledger.js';
 import { canonicalUserId, type Person } from '../../shared/identity.js';
 import { isOk } from '../../shared/api-result.js';
 import { recentTexts, smsChannelKey, storeText, textContext } from '../../shared/sms-history.js';
@@ -261,7 +263,7 @@ function latestTexts(userId: string): string {
 const AFTER_CALL = `[You just hung up with them. Now you have your tools. Do what they asked for and what you said you'd do on this call, except what a [You used ...] line shows you already did: never do that twice. Only this call: earlier ones in your texts were dealt with when they ended. If you're not sure you heard it right, text to check first. Save what's worth remembering. Then text them only if there's something to tell them, otherwise reply [SILENT].]`;
 
 /** The call goes into their text history as one entry, then he gets a turn to keep his word. */
-async function followUp(person: Person, userId: string, turns: Turn[], brief: string | undefined): Promise<void> {
+async function followUp(person: Person, userId: string, turns: Turn[], brief: string | undefined): Promise<boolean> {
   let why = '';
   if (brief) why = `\n\nWhy you called, including anything to do afterwards:\n${brief}`;
   const call = `[Phone call, their side by speech-to-text so some words may be wrong]\n${script(turns).slice(-TRANSCRIPT_CHARS)}`;
@@ -274,10 +276,12 @@ async function followUp(person: Person, userId: string, turns: Turn[], brief: st
       source: 'sms',
       context: { ...textContext(userId, person), fromCall: true },
     });
-    if (!isOk(result)) logger.error(`Voice relay: the turn after the call was refused (${result.status})`);
+    if (isOk(result)) return true;
+    logger.error(`Voice relay: the turn after the call was refused (${result.status})`);
   } catch (error) {
     logger.error('Voice relay: could not queue the turn after the call:', error);
   }
+  return false;
 }
 
 /** One phone call: the conversation so far and the reply being written, if any. */
@@ -311,6 +315,11 @@ class Call {
     }, SETUP_WAIT_MS);
   }
 
+  /** Add a step to this call's log (shared/call-log.ts). */
+  log(event: string, detail: Parameters<typeof logCall>[3] = {}): void {
+    if (this.person) logCall(this.job.run ?? this.callSid, this.userId, event, detail);
+  }
+
   setup(callSid: string): void {
     if (this.callSid) return; // a call binds once
     clearTimeout(this.noSetup);
@@ -329,6 +338,7 @@ class Call {
     // Loads while the greeting plays, so the first answer doesn't wait on it.
     this.system = systemPrompt(call.person, this.userId, call.job, this.tools.where()).catch((error) => {
       logger.error('Voice relay: prompt load failed, using the bare rules:', error);
+      this.log('prompt_failed');
       if (call.job.recorded) return `${RULES}\n\n${RECORDED}`;
       return RULES;
     });
@@ -337,6 +347,7 @@ class Call {
     this.touch();
     playSound(this.ws, 'hello');
     logger.warn(`Voice relay: ${call.person.name} connected`);
+    this.log('connected');
   }
 
   /** They picked up and said nothing: Artie opens. */
@@ -345,6 +356,7 @@ class Call {
     if (!this.person || this.turns.length > 0 || this.speaking) return;
     const greeting = relayGreeting(this.person, this.job.recorded);
     send(this.ws, { type: 'text', token: greeting, last: true });
+    this.log('greeted_first');
     // As a user turn too: the history has to start with one, and the model sees it greeted.
     this.turns.push({ role: 'user', content: '(picked up the phone and said nothing yet)' });
     this.turns.push({ role: 'assistant', content: greeting });
@@ -437,6 +449,7 @@ class Call {
     } catch (error) {
       if (controller.signal.aborted) return;
       logger.error('Voice relay: reply failed:', error);
+      this.log('reply_failed', { error: describeError(error) });
       spoken = this.partial;
       if (!firstTokenMs) {
         spoken = 'Sorry, I lost my train of thought there. Say that again?';
@@ -452,6 +465,7 @@ class Call {
     logger.warn(
       `Voice relay: ${this.person.name} heard the first word in ${firstTokenMs} ms (memory ${recallMs} ms, ${spoken.length} chars, ${Date.now() - started} ms total)`
     );
+    this.log('replied', { firstWordMs: firstTokenMs, memoryMs: recallMs, totalMs: Date.now() - started, chars: reply.length });
     if (spoken.includes(HANG_UP_MARK)) {
       // Let the goodbye finish playing first: ending the session cuts the audio.
       const speakMs = 800 + spoken.length * 70;
@@ -477,6 +491,7 @@ class Call {
     if (name === 'send_to_discord' && !result.startsWith('Error')) playSound(this.ws, 'landed');
     record.content = `[You used ${what}: ${result.slice(0, RECORD_CHARS)}]`;
     logger.warn(`Voice relay: ${name} took ${Date.now() - started} ms`);
+    this.log('tool', { name, ms: Date.now() - started, ok: !result.startsWith('Error') });
     return result;
   }
 
@@ -487,6 +502,7 @@ class Call {
    */
   interrupt(heard: string): void {
     const wasWriting = this.speaking !== null;
+    this.log('interrupted');
     this.stopSpeaking();
     if (this.goodbye) {
       // They talked over the goodbye, so they aren't done. If it was only a noise, still hang up.
@@ -512,10 +528,13 @@ class Call {
     }
     if (!this.person) return;
     logger.warn(`Voice relay: ${this.person.name} call ended (${this.turns.length} turns)`);
+    this.log('ended', { turns: this.turns.length, heardThem: this.heardThem });
     // They picked up and never said a word: nothing happened worth a turn.
     if (!this.heardThem) return;
     const { person, userId, turns, job } = this;
-    void Promise.all(this.running).then(() => followUp(person, userId, turns, job.brief));
+    void Promise.all(this.running)
+      .then(() => followUp(person, userId, turns, job.brief))
+      .then((queued) => this.log('after_call', { queued }));
   }
 
   /** A new prompt while a reply is still being written: close that reply where it stopped. */
@@ -549,6 +568,7 @@ class Call {
       return;
     }
     logger.warn(`Voice relay: hanging up (${why})`);
+    this.log('hung_up', { why });
     send(this.ws, { type: 'end', handoffData: JSON.stringify({ reason: why }) });
   }
 
@@ -583,6 +603,7 @@ function handle(ws: WebSocket, req: IncomingMessage): void {
       call.interrupt(String(message.utteranceUntilInterrupt ?? ''));
     } else if (message.type === 'error') {
       logger.warn(`Voice relay: Twilio reported ${String(message.description ?? 'an error')}`);
+      call.log('twilio_error', { what: String(message.description ?? '').slice(0, 200) });
     }
   });
   ws.on('close', () => call.close());
