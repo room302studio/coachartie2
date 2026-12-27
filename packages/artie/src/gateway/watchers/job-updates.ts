@@ -1,27 +1,16 @@
 /**
  * What an open job's channel hears while the work runs (shared/db/jobs-store.ts), with no model
- * call: an update at each of UPDATE_MINUTES after the start, and the finish or failure once. The
- * owner gets a DM when someone else starts a job, when a result is waiting for their yes (with
- * Send / Not yet buttons), when a job's worker goes silent, when a job is still open after the
- * last update, and when a finish could not be posted within a day and is no longer tried.
+ * call: an update at each of UPDATE_MINUTES, a stall, and the finish or failure. The owner gets a
+ * DM for each JobNotice. Runs on every tick of the five-minute loop (ej-asks-loop.ts), with the
+ * classifier off and under the kill switch: these answer something a person asked for.
  *
- * Called on every tick of the five-minute loop (ej-asks-loop.ts), next to relay, so it runs
- * with the classifier off and under the kill switch: these are answers to something a person
- * asked for, not something Artie starts. An update can be up to five minutes late.
+ * Nothing is lost: the finish, a stall and every owner DM are sent first and marked after
+ * (tellOnce), so a crash or a failed send leaves them to the next tick. A crash between the two
+ * sends a DM or a stall twice; a finish looks for itself in the channel first, so it never is.
+ * A timed update is claimed before it is sent instead: a lost one is covered by the next.
  *
- * Never lost: the finish, a stall and every DM to the owner are marked told only after they are
- * sent (tellOnce), so a crash or a failed send leaves them to the next tick. The cost: a crash
- * between send and mark sends a DM or a stall notice twice. Not the finish: a send can fail, or
- * the process die, after Discord took it, so a finish looks for itself in the channel first.
- * A timed update is claimed before it is sent instead: a lost one is covered by the next, and
- * one for a channel that is gone or closed to him is not retried.
- *
- * Honest: the update carries the latest status line as written. When nothing new has been
- * reported since the last update, it says that. A job nobody has taken on is queued, and a result
- * waiting for the owner is being checked; neither is called progress.
- *
- * Quiet hours (23:00 to 10:00 Eastern): channel posts still go out, silently (no notification),
- * because going quiet is the failure this fixes. The owner's DM waits until 10:00, like relay.
+ * Quiet hours (23:00 to 10:00 Eastern): channel posts go out silently, because going quiet is
+ * the failure this fixes. The owner's DMs wait until 10:00.
  */
 
 import {
@@ -44,12 +33,10 @@ import {
   getJob,
   isHeldBack,
   jobState,
+  isStalled,
   jobsNeedingUpdate,
-  jobsStalled,
-  jobsToAnnounceToOwner,
-  jobsToApprove,
-  jobsToTellOwner,
   linksOf,
+  listOpenJobs,
   markFinishPosted,
   markTold,
   proposalOf,
@@ -60,15 +47,7 @@ import {
   type JobNotice,
   type JobRow,
 } from '../../shared/db/jobs-store.js';
-import { deliverToOwner } from '../routes/discord-actions.js';
-
-/** A DM to the owner, before deliverToOwner signs it. */
-interface OwnerDm {
-  message: string;
-  components?: Array<Record<string, unknown>>;
-  fileBase64?: string;
-  fileName?: string;
-}
+import { deliverToOwner, type OwnerDm } from '../routes/discord-actions.js';
 
 /** A Discord user id (a snowflake). A stand-in id for someone not on Discord can't be tagged. */
 function canTag(userId: string): boolean {
@@ -151,46 +130,24 @@ function unpostedText(job: JobRow): string {
   return `◇ The finished message for J${job.id} "${job.title}" never went out in <#${job.channel_id}>. It could not be posted for a day and is no longer tried, so <@${job.requester_id}> has not heard.`;
 }
 
-/**
- * A proposed result, for the owner's yes: the message itself, as it would be posted, over two
- * buttons. Discord hides a ||spoiler|| and the address behind a [masked](link), so a message
- * with either also comes as plain text.
- */
+/** A proposed result, for the owner's yes: the message as it would be posted, over two buttons. */
 function proposalCard(job: JobRow): OwnerDm {
-  const text = proposalOf(job)?.text ?? '';
-  const card: OwnerDm = {
-    message: `◇ J${job.id}, to go out in <#${job.channel_id}>. Send posts exactly this:\n\n${text}`,
+  return {
+    message: `◇ J${job.id}, to go out in <#${job.channel_id}>. Send posts exactly this:\n\n${proposalOf(job)?.text ?? ''}`,
     components: [jobApprovalRow(job.id, job.proposal_no)],
   };
-  if (/\|\||\]\(/.test(text)) {
-    card.fileBase64 = Buffer.from(text, 'utf8').toString('base64');
-    card.fileName = `J${job.id}-as-written.txt`;
-  }
-  return card;
 }
 
-const sending = new Set<string>();
-
-/**
- * Send, then mark. `send` says whether it went; one that throws or says no is tried again on the
- * next tick. One at a time per job and notice, so the route and the loop can't both send it.
- */
-async function tellOnce(job: JobRow, what: JobNotice | 'finish', now: number, send: () => Promise<boolean>): Promise<boolean> {
-  const key = `${job.id}:${what}`;
-  if (sending.has(key)) return false;
-  sending.add(key);
-  let sent = false;
+/** Send, then mark. A send that throws, or answers false, is tried again on the next tick. */
+async function tellOnce(job: JobRow, what: JobNotice | 'finish', now: number, send: () => Promise<unknown>): Promise<void> {
   try {
-    sent = await send();
+    if ((await send()) === false) return;
   } catch (error) {
     logger.warn(`jobs: ${what} for J${job.id} failed, will retry`, error);
-  } finally {
-    sending.delete(key);
+    return;
   }
-  if (!sent) return false;
   if (what === 'finish') markFinishPosted(job.id, now);
   else markTold(job.id, what, now);
-  return true;
 }
 
 class CannotPost extends Error {}
@@ -240,18 +197,12 @@ async function post(client: Client, job: JobRow, text: string, now: number, fini
 }
 
 /** Announce each closed job once, in its channel. Never throws. */
-export async function postFinished(client: Client, now: number = Date.now()): Promise<number> {
-  let sent = 0;
+export async function postFinished(client: Client, now: number = Date.now()): Promise<void> {
   for (const job of finishedUnposted(now)) {
     // An approved proposal goes out as the owner read it.
     const text = proposalOf(job)?.text ?? finishText(job);
-    const posted = await tellOnce(job, 'finish', now, async () => {
-      await post(client, job, text, now, true);
-      return true;
-    });
-    if (posted) sent++;
+    await tellOnce(job, 'finish', now, () => post(client, job, text, now, true));
   }
-  return sent;
 }
 
 /** One update for each open job with an update time passed. Never throws. */
@@ -277,14 +228,14 @@ export async function sendJobUpdates(client: Client, now: number = Date.now()): 
 
 /** Tell the channel of each job whose worker went silent, once. Never throws. */
 async function postStalls(client: Client, now: number): Promise<void> {
-  for (const job of jobsStalled('stall_posted', now)) {
-    await tellOnce(job, 'stall_posted', now, async () => {
-      // A channel that is gone can't be told: that counts, or it would be tried forever.
-      await post(client, job, stallText(job, now), now).catch((error: unknown) => {
+  for (const job of listOpenJobs()) {
+    if (!isStalled(job, now) || toldAt(job.id, 'stall_posted') !== null) continue;
+    // A channel that is gone can't be told: that counts, or it would be tried forever.
+    const told = () =>
+      post(client, job, stallText(job, now), now).catch((error: unknown) => {
         if (!isPermanent(error)) throw error;
       });
-      return true;
-    });
+    await tellOnce(job, 'stall_posted', now, told);
   }
 }
 
@@ -314,7 +265,8 @@ async function tellOwner(
 
 /** Send the owner the card for each result waiting on their yes. Never throws. */
 export async function sendProposalCards(client: Client, now: number = Date.now()): Promise<void> {
-  await tellOwner(client, jobsToApprove(), (job) => `card:${job.proposal_no}`, proposalCard, now);
+  const waiting = listOpenJobs().filter((job) => jobState(job) === 'awaiting_approval');
+  await tellOwner(client, waiting, (job) => `card:${job.proposal_no}`, proposalCard, now);
 }
 
 /** Everything due now: finishes first, so a job that just closed gets no stale update. */
@@ -323,11 +275,14 @@ export async function runJobUpdates(client: Client, now: number = Date.now()): P
     await postFinished(client, now);
     await postStalls(client, now);
     await sendJobUpdates(client, now);
-    await tellOwner(client, jobsToAnnounceToOwner(OWNER_USER_ID), () => 'started', startedText, now);
+    const open = listOpenJobs();
+    const others = open.filter((job) => job.requester_id !== OWNER_USER_ID);
+    const ranLong = open.filter((job) => job.updates_sent >= UPDATE_MINUTES.length);
+    await tellOwner(client, others, () => 'started', startedText, now);
     await sendProposalCards(client, now);
-    await tellOwner(client, jobsStalled('stalled', now), () => 'stalled', ownerStallText, now);
+    await tellOwner(client, open.filter((job) => isStalled(job, now)), () => 'stalled', ownerStallText, now);
     await tellOwner(client, finishesGivenUp(now), () => 'unposted', unpostedText, now);
-    await tellOwner(client, jobsToTellOwner(), () => 'still_open', ownerText, now);
+    await tellOwner(client, ranLong, () => 'still_open', ownerText, now);
   } catch (error) {
     logger.warn('jobs: update pass failed', error);
   }

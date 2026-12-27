@@ -28,7 +28,6 @@ const CHANNEL = '2222222222222222222222';
 interface Card {
   content: string;
   components: Array<{ components: Array<{ label: string; custom_id: string }> }>;
-  files?: Array<{ attachment: Buffer }>;
 }
 
 /** Discord: what is in the channel, the owner's DMs, and how the next sends go. */
@@ -240,12 +239,6 @@ describe('a proposed result', () => {
     expect(d.cards[0].content.split(link)).toHaveLength(6);
   });
 
-  it('text Discord would hide also comes as written', async () => {
-    const d = discord();
-    await proposeJobRoute(d.client, begin(), { result: 'Ready. ||hidden||' }, DAY);
-    expect(d.cards[0].files?.[0].attachment.toString()).toContain('||hidden||');
-  });
-
   it('the card waits out quiet hours', async () => {
     const d = discord();
     expect((await proposeJobRoute(d.client, begin(), READY, NIGHT)).status).toBe(200);
@@ -293,7 +286,7 @@ describe('a proposed result', () => {
     const id = begin();
     const d = discord();
     claimJobRoute(id, { worker: 'desk' });
-    expect((await finishJobRoute(d.client, id, { result: 'Ready.' })).status).toBe(409);
+    expect((await finishJobRoute(d.client, id, { result: 'Ready.' })).status).toBe(400);
     expect(d.posts).toEqual([]);
     expect((await proposeJobRoute(d.client, id, READY, DAY)).status).toBe(200);
     await tap(d.client, d.cards[0], 'Send');

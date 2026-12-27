@@ -407,23 +407,22 @@ export function signDm(content: string, source?: unknown, kind?: unknown): strin
   return `${body}${fence}\n\n${sig}`;
 }
 
+export interface OwnerDm {
+  message: string;
+  fileBase64?: string;
+  fileName?: string;
+  components?: Array<Record<string, unknown>>;
+}
+
 /**
- * One DM to the owner that has to arrive. The caller keeps the item and calls again (the
- * five-minute loop) until this says 'sent', and only then marks it told: a crash in between
- * sends it again and loses nothing. Waits out quiet hours unless `evenInQuietHours`, for the
- * immediate answer to something he just did. A failure reaches his phone through anomalywatch,
- * once a day per `kind`, because a DM can't report that DMs are failing.
+ * One DM to the owner that has to arrive. The caller calls again (the five-minute loop) until
+ * this says 'sent', and only then marks it told. Waits out quiet hours unless `evenInQuietHours`,
+ * for the answer to something he just did. A failure reaches his phone through anomalywatch, once
+ * a day per `kind`, because a DM can't report that DMs are failing.
  */
 export async function deliverToOwner(
   client: Client,
-  dm: {
-    message: string;
-    fileBase64?: string;
-    fileName?: string;
-    components?: Array<Record<string, unknown>>;
-    source: string;
-    kind: string;
-  },
+  dm: OwnerDm & { source: string; kind: string },
   opts: { evenInQuietHours?: boolean; now?: Date } = {}
 ): Promise<'sent' | 'held' | 'failed'> {
   if (!opts.evenInQuietHours && isQuietHours(opts.now)) return 'held';

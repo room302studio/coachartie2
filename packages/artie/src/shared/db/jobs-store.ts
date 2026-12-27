@@ -132,9 +132,8 @@ function addProposalColumns(raw: ReturnType<typeof getRawDb>): void {
 }
 
 /**
- * What has been told about a job outside its schedule, each once (JobNotice). One row per job
- * and notice. The two notices that used to be columns on jobs are carried over when the table
- * is first made; those columns stay where they are and are no longer read.
+ * One row per job and JobNotice told. The two notices that used to be columns on jobs are
+ * carried over once; those columns stay where they are and are no longer read.
  */
 function addToldTable(raw: ReturnType<typeof getRawDb>): void {
   if (raw.prepare(`SELECT 1 FROM sqlite_master WHERE name = 'job_told'`).get()) return;
@@ -287,13 +286,12 @@ export function isHeldBack(row: JobRow): boolean {
 }
 
 /**
- * The named worker holding this job has gone silent, so nobody is working on it. Not so once a
- * result is waiting, nor when someone has reported on the job since the stall was announced: a
- * person has picked it up. Just after a restart, only a stall already announced still counts.
+ * The named worker working on this job has gone silent, so nobody is. Not so once it has a
+ * result (waiting, or sent back: that one is a person's now), nor when someone has reported on
+ * the job since the stall was announced. Just after a restart, only an announced stall counts.
  */
 export function isStalled(row: JobRow, now: number = Date.now()): boolean {
-  const state = jobState(row);
-  if (!row.claimed_by || (state !== 'working' && state !== 'sent_back')) return false;
+  if (!row.claimed_by || jobState(row) !== 'working') return false;
   if (isHeard(row.claimed_by, now)) return false;
   const reportedAt = row.status_at ?? 0;
   const posted = toldAt(row.id, 'stall_posted');
@@ -468,10 +466,7 @@ export function finishJob(id: number, input: ResultInput, now: number = Date.now
        WHERE id = ? AND status = 'open' AND claimed_by IS NULL`
     )
     .run(checked.status, checked.result, JSON.stringify(checked.links), now, id);
-  if (info.changes === 0 && getJob(id)?.status === 'open') {
-    return { ok: false, error: `job ${id} is a worker's: propose its result, and the owner sends it` };
-  }
-  if (info.changes === 0) return { ok: false, error: `no open job ${id}` };
+  if (info.changes === 0) return { ok: false, error: `no open job ${id} that isn't a worker's: propose a worker's result` };
   return { ok: true, row: getJob(id) as JobRow };
 }
 
@@ -556,15 +551,10 @@ export function updatesDue(createdAt: number, now: number): number {
 
 /**
  * Open jobs with an update time passed that no posted update has covered. A stalled one is told
- * as that, once (jobsStalled); what it missed is covered by one update when its worker is back.
+ * as that, once; what it missed is covered by one update when its worker is back.
  */
 export function jobsNeedingUpdate(now: number = Date.now()): JobRow[] {
   return listOpenJobs().filter((job) => updatesDue(job.created_at, now) > job.updates_sent && !isStalled(job, now));
-}
-
-/** Stalled jobs whose channel, or whose owner, hasn't been told. */
-export function jobsStalled(notice: 'stall_posted' | 'stalled', now: number = Date.now()): JobRow[] {
-  return listOpenJobs().filter((job) => toldAt(job.id, notice) === null && isStalled(job, now));
 }
 
 /**
@@ -611,21 +601,4 @@ export function finishesGivenUp(now: number = Date.now()): JobRow[] {
 /** The finish is in its channel: marked after the send, like markTold. */
 export function markFinishPosted(id: number, now: number): void {
   db().prepare(`UPDATE jobs SET finish_posted_at = ? WHERE id = ? AND finish_posted_at IS NULL`).run(now, id);
-}
-
-/** Open jobs someone other than the owner started, that the owner hasn't heard of. */
-export function jobsToAnnounceToOwner(ownerId: string): JobRow[] {
-  return listOpenJobs().filter((job) => job.requester_id !== ownerId && toldAt(job.id, 'started') === null);
-}
-
-/** Still open after the last update, and the owner hasn't been told. */
-export function jobsToTellOwner(): JobRow[] {
-  return listOpenJobs().filter((job) => job.updates_sent >= UPDATE_MINUTES.length && toldAt(job.id, 'still_open') === null);
-}
-
-/** Waiting for the owner's yes, and the owner hasn't been sent the card for this result. */
-export function jobsToApprove(): JobRow[] {
-  return listOpenJobs().filter(
-    (job) => jobState(job) === 'awaiting_approval' && toldAt(job.id, `card:${job.proposal_no}`) === null
-  );
 }

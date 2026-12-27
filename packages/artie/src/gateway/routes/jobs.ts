@@ -10,12 +10,12 @@
  *                                  with its heartbeats too
  *   POST /api/jobs/:id/status      {text}                     the latest word on how it is going
  *   POST /api/jobs/:id/finish      {result, links?, failed?, facts?}
- *                                  close it; posted once in its channel and kept in his memory
- *
+ *                                  close it; posted once in its channel and kept in his memory.
+ *                                  Refused for a job a named worker claimed
  *   POST /api/jobs/:id/propose     same body as finish. Posts nothing: the owner gets the exact
  *                                  message in a DM, and their Send runs the finish
  *
- * An unattended worker proposes. finish is for a person's session, where they have already said yes.
+ * A worker proposes. finish is for a person's session, where they have already said yes.
  *
  * `facts` are things learned doing the work that he should be able to recall in that channel
  * later. They go to his memory and are not posted.
@@ -193,8 +193,6 @@ export async function finishJobRoute(
     links: body?.links,
     failed: body?.failed === true,
   });
-  // A named worker's job: only the owner's Send closes it.
-  if (!result.ok && getJob(id)?.claimed_by) return { status: 409, body: { success: false, error: result.error } };
   if (!result.ok) return { status: 400, body: { success: false, error: result.error } };
   const { posted, remembered } = await announceFinish(client, result.row, facts, Date.now());
   return { status: 200, body: { success: true, posted, remembered, job: wireJob(result.row) } };
