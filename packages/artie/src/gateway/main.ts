@@ -32,6 +32,7 @@ import { ejAsksLoop } from './watchers/ej-asks-loop.js';
 import { initAutoScribe, stopAutoScribe } from './voice/scribe-auto.js';
 import { registerGatewayClient } from './api.js';
 import { stopAllVoiceScribeSessions } from './voice/scribe-session.js';
+import { processRecordings } from './voice/scribe-recording.js';
 
 /**
  * Privileged intents (GuildMembers, MessageContent) need Discord's app verification once a
@@ -316,6 +317,8 @@ export async function startGateway(): Promise<GatewayHandle> {
       } catch (error) {
         logger.warn('Failed to initialize auto-scribe:', error);
       }
+      // A recorded call that a restart cut short: put his name back, then deliver what there is.
+      void processRecordings(client);
 
       // Initialize Steam review note-taking (#steam-reviews → ongoing situation doc)
       try {

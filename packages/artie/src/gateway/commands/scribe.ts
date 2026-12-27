@@ -71,6 +71,7 @@ async function handleStart(interaction: ChatInputCommandInteraction): Promise<vo
     return;
   }
 
+  const record = interaction.options.getBoolean('record') ?? false;
   await interaction.deferReply();
 
   ensureVoiceStateListener(interaction.client);
@@ -79,6 +80,8 @@ async function handleStart(interaction: ChatInputCommandInteraction): Promise<vo
     channel: voiceChannel,
     textChannelId: interaction.channelId,
     startedBy: interaction.user.id,
+    notice: ANNOUNCE_TEXT,
+    record,
   });
 
   if (!result.ok) {
@@ -86,14 +89,13 @@ async function handleStart(interaction: ChatInputCommandInteraction): Promise<vo
     return;
   }
 
-  await interaction.editReply(`✅ Joined **${voiceChannel.name}**. Session \`${result.sessionId}\`.`);
-  try {
-    if (interaction.channel && 'send' in interaction.channel) {
-      await interaction.channel.send(ANNOUNCE_TEXT);
-    }
-  } catch (error) {
-    logger.warn('🎙️ Scribe join-announcement failed:', getErrorMessage(error));
+  let audio = '';
+  if (result.recordingProblem) {
+    audio = ` Taking notes, but NOT recording: ${result.recordingProblem}.`;
+  } else if (record) {
+    audio = ' Recording. The audio and transcript come to your DMs when it ends.';
   }
+  await interaction.editReply(`✅ Joined **${voiceChannel.name}**. Session \`${result.sessionId}\`.${audio}`);
 }
 
 async function handleStop(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -111,6 +113,7 @@ async function handleStop(interaction: ChatInputCommandInteraction): Promise<voi
   }
 
   await interaction.deferReply();
+  const recorded = getActiveVoiceSession(guildId)?.recording ?? false;
   const result = await stopVoiceScribeSession(guildId, 'manual-stop');
   if (!result.ok) {
     await interaction.editReply(`❌ ${result.reason}`);
@@ -121,7 +124,9 @@ async function handleStop(interaction: ChatInputCommandInteraction): Promise<voi
   if (typeof result.pendingCount === 'number' && result.pendingCount > 0) {
     note = ` ${result.pendingCount} GitHub action(s) are waiting on approval.`;
   }
-  await interaction.editReply(`✅ Stopped. Summary is posting to this channel.${note}`);
+  let where = 'Summary is posting to this channel.';
+  if (recorded) where = 'The summary, transcript and audio are on their way to your DMs.';
+  await interaction.editReply(`✅ Stopped. ${where}${note}`);
 }
 
 async function handleStatus(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -135,10 +140,12 @@ async function handleStatus(interaction: ChatInputCommandInteraction): Promise<v
     await interaction.reply({ content: '📭 No scribe session is running.', flags: MessageFlags.Ephemeral });
     return;
   }
+  let audio = '';
+  if (session.recording) audio = " This call's audio is being recorded and kept.";
   await interaction.reply({
     content:
       `📝 Active in <#${session.voiceChannelId}>, started by <@${session.startedBy}> ` +
-      `${elapsedMinutes(session.startedAt)}m ago. ${session.utteranceCount} utterance(s) so far.`,
+      `${elapsedMinutes(session.startedAt)}m ago. ${session.utteranceCount} utterance(s) so far.${audio}`,
     flags: MessageFlags.Ephemeral,
   });
 }
@@ -156,6 +163,12 @@ export const scribeCommand = {
             .setName('channel')
             .setDescription('Voice channel (default: the one you are in)')
             .addChannelTypes(ChannelType.GuildVoice)
+            .setRequired(false)
+        )
+        .addBooleanOption((o) =>
+          o
+            .setName('record')
+            .setDescription('Keep the audio too and DM it to EJ. The call is told first. Default: notes only')
             .setRequired(false)
         )
     )

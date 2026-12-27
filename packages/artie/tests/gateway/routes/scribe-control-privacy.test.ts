@@ -29,13 +29,12 @@ vi.mock('../../../src/gateway/routes/message-search.js', () => ({
   hasTargetedDeny: () => false,
 }));
 vi.mock('../../../src/gateway/voice/scribe-auto.js', () => ({ autoScribeConfig: () => null }));
-const session = vi.hoisted(() => ({ refusal: null as string | null, start: vi.fn() }));
+const session = vi.hoisted(() => ({ start: vi.fn() }));
 vi.mock('../../../src/gateway/voice/scribe-session.js', () => ({
   startVoiceScribeSession: session.start,
   stopVoiceScribeSession: vi.fn(),
   getActiveVoiceSession: () => null,
   ensureVoiceStateListener: vi.fn(),
-  scribeNotesRefusal: async () => session.refusal,
 }));
 vi.mock('../../../src/gateway/commands/scribe.js', () => ({ ANNOUNCE_TEXT: 'notes' }));
 
@@ -93,18 +92,16 @@ describe('scribe last_summary from a 🔒 voice channel that @everyone can view'
 });
 
 describe('scribe start refused by channel privacy', () => {
-  it('says so without announcing "taking notes" in the call', async () => {
-    const { client, voice } = world();
-    session.refusal = 'the notes would land outside';
+  // That nothing is announced first is tested where it happens: scribe-session-start-race.test.ts.
+  it('says so, and otherwise hands the session the notice to post', async () => {
+    const { client } = world();
+    session.start.mockResolvedValue({ ok: false, reason: 'the notes would land outside', refusedByPrivacy: true });
     const r = await scribeStart(client, ROOM302, OWNER_USER_ID, GENERAL, VOICE);
     expect(r.status).toBe(403);
     expect(r.body.error).toBe('the notes would land outside');
-    expect(voice.send).not.toHaveBeenCalled();
-    expect(session.start).not.toHaveBeenCalled();
 
-    session.refusal = null;
     session.start.mockResolvedValue({ ok: true, sessionId: 's1' });
     await scribeStart(client, ROOM302, OWNER_USER_ID, STUDIO, VOICE);
-    expect(voice.send).toHaveBeenCalledTimes(1);
+    expect(session.start).toHaveBeenLastCalledWith(expect.objectContaining({ notice: 'notes', record: false }));
   });
 });

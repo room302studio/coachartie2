@@ -123,6 +123,12 @@ export function getDatabasePath(): string {
 // Directories
 // ---------------------------------------------------------------------------
 
+/** Recorded calls waiting to be delivered (gateway/voice/scribe-recording.ts). Beside the DB,
+ * so it gets the same protection. `CALL_AUDIO_DIR` env wins. */
+export function getCallAudioDir(): string {
+  return process.env.CALL_AUDIO_DIR || join(dirname(getDatabasePath()), 'call-audio');
+}
+
 /**
  * Artie's per-guild notes, one Markdown file each. The `scratchpad` capability writes them and
  * the gateway puts them in that guild's context every turn: ONE file per guild, named by

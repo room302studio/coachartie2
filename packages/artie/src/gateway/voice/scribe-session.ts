@@ -3,8 +3,8 @@
  * asks him to (speak-up.ts), and hands each utterance to the engine through engine/api.ts ONLY (the seam
  * tests/architecture.test.ts enforces). STT, storage, summarization and the gated GitHub flow
  * are all engine-side (engine/jobs/scribe/orchestrator.ts) — this file's job is Discord voice
- * and nothing else: never writes audio to disk, discards each utterance's PCM the moment it's
- * handed off.
+ * and nothing else: it discards each utterance's PCM the moment it's handed off, and audio only
+ * reaches the disk in a call the owner asked to record (scribe-recording.ts).
  *
  * One active session per guild (the command layer already restricts scribe to the one
  * allowed guild — shared/config/guilds.ts's isScribeAllowedGuild — so in practice this map
@@ -27,11 +27,18 @@ import { opus } from 'prism-media';
 import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { isBlockedUser } from '../../shared/blocklist.js';
-import { isOwner } from '../../shared/config/owner.js';
+import { isOwner, OWNER_USER_ID } from '../../shared/config/owner.js';
 import * as engine from '../../engine/api.js';
 import { pcmToWav, pcmDurationSeconds, stereoToMonoPcm16 } from './wav.js';
 import { postIssueCallouts, clearMeetingCallouts, startMeetingCallouts } from './scribe-issue-callouts.js';
 import { speakInCall } from './speak-up.js';
+import {
+  CallRecorder,
+  dropMarker,
+  processRecordings,
+  recordingRefusal,
+  wearMarker,
+} from './scribe-recording.js';
 import { mayQuoteInto, unknownPlaceMayTake, type LabelableChannel } from '../channel-label.js';
 import {
   SILENCE_MS,
@@ -40,6 +47,7 @@ import {
   HARD_CAP_MS,
   countNonBotMembers,
   noHumanStep,
+  MAX_UTTERANCE_SECONDS,
 } from './scribe-timers.js';
 
 /** Discord's voice receiver hands back Opus decoded to interleaved 16-bit PCM at this rate. */
@@ -47,6 +55,28 @@ const OPUS_SAMPLE_RATE = 48000;
 const OPUS_CHANNELS = 2;
 /** How often the hard-cap and no-human checks run while a session is active. */
 const TICK_MS = 15_000;
+/** Discord's voice close code for "you were removed or moved: do not reconnect". */
+const CLOSED_BY_DISCORD = 4014;
+/** @discordjs/voice says this for each packet it can't decrypt, then drops it like silence. */
+const UNDECRYPTED = 'Failed to decrypt a packet';
+/** Three seconds of talking with none of it readable: decryption is broken. */
+const UNREADABLE_LIMIT = 150;
+
+/** Posted in the call's own chat before any audio is kept. Every recorded call gets it: it is
+ *  sent from here, so no caller can skip or reword it. */
+export const RECORDING_NOTICE =
+  "● This call's audio is being recorded and kept, and Artie is taking notes. The recording goes to EJ. " +
+  'Opted-out people (`/artie-optout`) are never recorded or transcribed. If you don\'t want to be ' +
+  'recorded, opt out or leave the call. `/scribe stop` ends it.';
+
+const NOT_RECORDED = 'This call is not being recorded after all. No audio was kept.';
+
+interface Recording {
+  recorder: CallRecorder;
+  /** Who has been shown the notice. Nobody else's audio is kept. */
+  told: Set<string>;
+  telling: Set<string>;
+}
 
 interface ActiveVoiceSession {
   sessionId: string;
@@ -62,6 +92,7 @@ interface ActiveVoiceSession {
   utteranceCount: number;
   noHumanSince: number | null;
   reconnectAttempted: boolean;
+  recording: Recording | null;
   stopping: boolean;
   tickTimer: ReturnType<typeof setInterval>;
 }
@@ -78,6 +109,7 @@ interface VoiceSessionSnapshot {
   startedBy: string;
   startedAt: number;
   utteranceCount: number;
+  recording: boolean;
 }
 
 export function getActiveVoiceSession(guildId: string): VoiceSessionSnapshot | null {
@@ -91,6 +123,7 @@ export function getActiveVoiceSession(guildId: string): VoiceSessionSnapshot | n
     startedBy: session.startedBy,
     startedAt: session.startedAt,
     utteranceCount: session.utteranceCount,
+    recording: session.recording !== null,
   };
 }
 
@@ -141,7 +174,41 @@ function tick(guildId: string): void {
     stopVoiceScribeSession(guildId, 'no-humans').catch((error) =>
       logger.error(`🎙️ Scribe no-humans stop failed for ${guildId}:`, getErrorMessage(error))
     );
+    return;
   }
+  const recorder = session.recording?.recorder;
+  if (recorder && recorder.packets === 0 && recorder.unreadable >= UNREADABLE_LIMIT) {
+    stopVoiceScribeSession(guildId, 'unreadable').catch((error) =>
+      logger.error(`Scribe unreadable stop failed for ${guildId}:`, getErrorMessage(error))
+    );
+  }
+}
+
+/** Show the notice to someone who wasn't here for it. Until it is posted they aren't recorded. */
+async function tellNewcomer(session: ActiveVoiceSession, userId: string): Promise<void> {
+  const { recording } = session;
+  if (!recording || recording.told.has(userId) || recording.telling.has(userId)) return;
+  const channel = currentVoiceChannel(session);
+  if (!channel) return;
+  recording.telling.add(userId);
+  try {
+    // Someone banned or opted out is told too, but never named.
+    let content = RECORDING_NOTICE;
+    if (!isBlockedUser(userId)) content = `<@${userId}> ${content}`;
+    await channel.send({ content, allowedMentions: { users: [userId] } });
+    recording.told.add(userId);
+  } catch (error) {
+    logger.warn('Recording notice for a newcomer failed; not recording them:', getErrorMessage(error));
+  } finally {
+    recording.telling.delete(userId);
+  }
+}
+
+/** Keep one received packet, if this person has been told and hasn't opted out since. */
+function keepPacket(session: ActiveVoiceSession, userId: string, packet: Buffer): void {
+  const { recording } = session;
+  if (!recording || session.stopping || !recording.told.has(userId) || isBlockedUser(userId)) return;
+  recording.recorder.add(userId, packet);
 }
 
 /** "Artie, …": if that line was for him, say the answer in the call. */
@@ -152,7 +219,10 @@ async function answerOutLoud(session: ActiveVoiceSession, userId: string, text: 
   let heard: 'all' | 'cut-off' | 'none' = 'none';
   try {
     if (!session.stopping) {
-      heard = await speakInCall(session.connection, Buffer.from(answer.audioBase64, 'base64'));
+      const self = session.client.user?.id;
+      heard = await speakInCall(session.connection, Buffer.from(answer.audioBase64, 'base64'), (packet) => {
+        if (self) session.recording?.recorder.add(self, packet);
+      });
     }
   } finally {
     await engine.callSpoke({ sessionId, userId, text: answer.text, heard });
@@ -166,18 +236,36 @@ function handleSpeakingStart(session: ActiveVoiceSession, userId: string): void 
   if (session.subscribedUsers.has(userId)) return; // already capturing this speaker
 
   session.subscribedUsers.add(userId);
-  const startedAt = new Date();
+  void tellNewcomer(session, userId);
+  let startedAt = new Date();
 
   const opusStream = session.connection.receiver.subscribe(userId, {
     end: { behavior: EndBehaviorType.AfterSilence, duration: SILENCE_MS },
   });
   const decoder = new opus.Decoder({ frameSize: 960, channels: OPUS_CHANNELS, rate: OPUS_SAMPLE_RATE });
-  const chunks: Buffer[] = [];
-  decoder.on('data', (chunk: Buffer) => chunks.push(chunk));
+  let chunks: Buffer[] = [];
+  let bytes = 0;
+  opusStream.on('data', (packet: Buffer) => keepPacket(session, userId, packet));
+  decoder.on('data', (chunk: Buffer) => {
+    chunks.push(chunk);
+    bytes += chunk.length;
+    // An open mic that never goes quiet: hand over what there is instead of holding it all.
+    if (bytes >= MAX_UTTERANCE_SECONDS * OPUS_SAMPLE_RATE * OPUS_CHANNELS * 2) {
+      submit().catch((error) => logger.warn(`Scribe utterance failed:`, getErrorMessage(error)));
+    }
+  });
 
   const finish = async (): Promise<void> => {
     session.subscribedUsers.delete(userId);
+    await submit();
+  };
+
+  const submit = async (): Promise<void> => {
     const stereoPcm = Buffer.concat(chunks);
+    const spokenAt = startedAt;
+    chunks = [];
+    bytes = 0;
+    startedAt = new Date();
     if (stereoPcm.length === 0) return;
     const monoPcm = stereoToMonoPcm16(stereoPcm);
     const durationSeconds = pcmDurationSeconds(monoPcm, { sampleRate: OPUS_SAMPLE_RATE, channels: 1 });
@@ -196,7 +284,7 @@ function handleSpeakingStart(session: ActiveVoiceSession, userId: string): void 
         userId,
         displayName,
         wavBase64,
-        startedAt: startedAt.toISOString(),
+        startedAt: spokenAt.toISOString(),
         durationSeconds,
       });
       session.utteranceCount++;
@@ -230,6 +318,8 @@ function handleSpeakingStart(session: ActiveVoiceSession, userId: string): void 
   });
   decoder.once('error', (error: unknown) => {
     logger.warn(`🎙️ Scribe opus decode error (user ${userId}):`, getErrorMessage(error));
+    // Or their next sentence would find this subscription still open and keep packets twice.
+    opusStream.destroy();
     finish().catch(() => {});
   });
   // .pipe() does NOT forward 'error' from its source — an unhandled error on the
@@ -243,10 +333,15 @@ function handleSpeakingStart(session: ActiveVoiceSession, userId: string): void 
   opusStream.pipe(decoder);
 }
 
-async function handleDisconnect(guildId: string): Promise<void> {
+async function handleDisconnect(guildId: string, closeCode?: number): Promise<void> {
   const session = activeSessions.get(guildId);
   if (!session || session.stopping) return;
 
+  // Someone took the recorder out of the call: it stays out.
+  if (session.recording && closeCode === CLOSED_BY_DISCORD) {
+    await stopVoiceScribeSession(guildId, 'moved-or-removed');
+    return;
+  }
   if (session.reconnectAttempted) {
     await stopVoiceScribeSession(guildId, 'disconnected');
     return;
@@ -267,6 +362,22 @@ interface StartVoiceResult {
   reason?: string;
   /** Refused by channel privacy: the same start will be refused again, so don't retry it. */
   refusedByPrivacy?: boolean;
+  /** The notes are running but the audio isn't being kept, and why. */
+  recordingProblem?: string;
+}
+
+interface StartVoiceInput {
+  client: Client;
+  channel: VoiceBasedChannel;
+  textChannelId: string;
+  startedBy: string;
+  /** End with the summary alone, no GitHub proposals (auto-joined meetings). */
+  summaryOnly?: boolean;
+  /** Posted in the call's own chat before joining; if it can't be, he doesn't join. */
+  notice?: string;
+  /** Keep the audio too (owner only). RECORDING_NOTICE replaces `notice`, and the summary goes
+   *  to the owner's DM with the rest. On a call he is already in, starts keeping it from now. */
+  record?: boolean;
 }
 
 /** Discord's "Unknown Channel" (10003): the channel is gone, a definite answer. */
@@ -334,16 +445,74 @@ export async function scribeNotesRefusal(
   return SCRIBE_PRIVACY_REFUSAL;
 }
 
-export async function startVoiceScribeSession(input: {
-  client: Client;
-  channel: VoiceBasedChannel;
-  textChannelId: string;
-  startedBy: string;
-  /** End with the summary alone, no GitHub proposals (auto-joined meetings). */
-  summaryOnly?: boolean;
-}): Promise<StartVoiceResult> {
-  const guildId = input.channel.guild.id;
+/** Post in the call's own chat. Returns why it couldn't, or null. */
+async function postInCall(channel: VoiceBasedChannel, content: string): Promise<string | null> {
+  try {
+    await channel.send({ content, allowedMentions: { parse: [] } });
+    return null;
+  } catch (error) {
+    logger.warn('Notice in the call chat failed:', getErrorMessage(error));
+    return "I couldn't post the notice in that call's chat, so I didn't start.";
+  }
+}
 
+/** Everyone in the call right now: who a notice posted now is shown to. */
+function presentIn(channel: VoiceBasedChannel): Set<string> {
+  return new Set(channel.members.keys());
+}
+
+/** The notice is up: mark his name and start keeping audio. Returns why not, or null. */
+async function beginRecording(
+  session: ActiveVoiceSession,
+  channel: VoiceBasedChannel,
+  told: Set<string>
+): Promise<string | null> {
+  let recorder: CallRecorder | null = null;
+  try {
+    recorder = new CallRecorder(session.sessionId);
+    await wearMarker(channel.guild, recorder.dir);
+    if (session.stopping) throw new Error('the call ended first');
+    session.recording = { recorder, told, telling: new Set() };
+    return null;
+  } catch (error) {
+    const why = getErrorMessage(error);
+    logger.error('Recording did not start:', why);
+    await recorder?.discard();
+    void processRecordings(session.client);
+    await postInCall(channel, NOT_RECORDED);
+    return why;
+  }
+}
+
+/** He is already taking notes in this call (auto-scribe usually is): start keeping the audio. */
+async function recordLiveSession(session: ActiveVoiceSession, input: StartVoiceInput): Promise<StartVoiceResult> {
+  if (session.recording) return { ok: false, reason: 'This call is already being recorded.' };
+  if (session.voiceChannelId !== input.channel.id) {
+    return { ok: false, reason: 'I am in another call in this server. Stop that one first.' };
+  }
+  const refusal = await recordingRefusal(input.channel.guild);
+  if (refusal) return { ok: false, reason: `I can't record: ${refusal}.` };
+  const told = presentIn(input.channel);
+  const unposted = await postInCall(input.channel, RECORDING_NOTICE);
+  if (unposted) return { ok: false, reason: unposted };
+  const problem = await beginRecording(session, input.channel, told);
+  if (problem) return { ok: false, reason: `The recording did not start: ${problem}. I'm still taking notes.` };
+  return { ok: true, sessionId: session.sessionId };
+}
+
+export async function startVoiceScribeSession(input: StartVoiceInput): Promise<StartVoiceResult> {
+  const guildId = input.channel.guild.id;
+  if (input.record && !isOwner(input.startedBy)) return { ok: false, reason: 'Only EJ can record a call.' };
+
+  const running = activeSessions.get(guildId);
+  if (running && input.record && !startingGuilds.has(guildId)) {
+    startingGuilds.add(guildId); // two asks at once must not both start a recorder
+    try {
+      return await recordLiveSession(running, input);
+    } finally {
+      startingGuilds.delete(guildId);
+    }
+  }
   if (activeSessions.has(guildId) || startingGuilds.has(guildId)) {
     return { ok: false, reason: 'A scribe session is already running in this server.' };
   }
@@ -358,15 +527,21 @@ export async function startVoiceScribeSession(input: {
   }
 }
 
-async function joinAndStart(input: {
-  client: Client;
-  channel: VoiceBasedChannel;
-  textChannelId: string;
-  startedBy: string;
-  summaryOnly?: boolean;
-}): Promise<StartVoiceResult> {
-  const { client, channel, textChannelId, startedBy, summaryOnly } = input;
+async function joinAndStart(input: StartVoiceInput): Promise<StartVoiceResult> {
+  const { client, channel, startedBy, summaryOnly, record } = input;
   const guildId = channel.guild.id;
+  let { textChannelId, notice } = input;
+
+  if (record) {
+    const cannot = await recordingRefusal(channel.guild);
+    if (cannot) return { ok: false, reason: `I can't record: ${cannot}.` };
+    notice = RECORDING_NOTICE;
+    try {
+      textChannelId = (await client.users.createDM(OWNER_USER_ID)).id;
+    } catch (error) {
+      return { ok: false, reason: `I can't open EJ's DM to deliver a recording: ${getErrorMessage(error)}` };
+    }
+  }
 
   // Channel privacy, checked again here for every caller (they check before announcing).
   let refusal: string | null;
@@ -392,6 +567,12 @@ async function joinAndStart(input: {
     }
   }
 
+  const told = presentIn(channel);
+  if (notice) {
+    const unposted = await postInCall(channel, notice);
+    if (unposted) return { ok: false, reason: unposted };
+  }
+
   // Join BEFORE creating the DB session row: if the join fails there's nothing to clean up.
   // Creating the row first (the original order) could leave a zombie 'active' row sitting
   // until the 7-day retention sweep whenever the join itself failed.
@@ -403,9 +584,11 @@ async function joinAndStart(input: {
       adapterCreator: channel.guild.voiceAdapterCreator,
       selfDeaf: false,
       selfMute: true,
+      debug: true,
     });
     await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
   } catch (error) {
+    if (record) await postInCall(channel, NOT_RECORDED);
     return { ok: false, reason: `Could not join the voice channel: ${getErrorMessage(error)}` };
   }
 
@@ -429,10 +612,17 @@ async function joinAndStart(input: {
     if (session) handleSpeakingStart(session, userId);
   };
   connection.receiver.speaking.on('start', speakingHandler);
-  connection.on(VoiceConnectionStatus.Disconnected, () => {
-    handleDisconnect(guildId).catch((error) =>
+  connection.on(VoiceConnectionStatus.Disconnected, (_was, now) => {
+    let closeCode: number | undefined;
+    if (now && 'closeCode' in now) closeCode = now.closeCode;
+    handleDisconnect(guildId, closeCode).catch((error) =>
       logger.error(`🎙️ Scribe disconnect handling failed for ${guildId}:`, getErrorMessage(error))
     );
+  });
+
+  connection.on('debug', (message: string) => {
+    const recorder = activeSessions.get(guildId)?.recording?.recorder;
+    if (recorder && message.includes(UNDECRYPTED)) recorder.unreadable++;
   });
 
   const session: ActiveVoiceSession = {
@@ -449,6 +639,7 @@ async function joinAndStart(input: {
     utteranceCount: 0,
     noHumanSince: null,
     reconnectAttempted: false,
+    recording: null,
     stopping: false,
     tickTimer: setInterval(() => tick(guildId), TICK_MS),
   };
@@ -456,6 +647,10 @@ async function joinAndStart(input: {
   startMeetingCallouts(session.sessionId);
   logger.info(`🎙️ Scribe session ${sessionId} joined voice channel ${channel.id} in guild ${guildId}`);
 
+  if (record) {
+    const recordingProblem = await beginRecording(session, channel, told);
+    if (recordingProblem) return { ok: true, sessionId, recordingProblem };
+  }
   return { ok: true, sessionId };
 }
 
@@ -489,6 +684,11 @@ export async function stopVoiceScribeSession(guildId: string, stopReason: string
     logger.warn(`🎙️ Scribe connection teardown warning for ${guildId}:`, getErrorMessage(error));
   }
 
+  const recorder = session.recording?.recorder;
+  if (recorder) {
+    await recorder.close();
+    await dropMarker(session.client, recorder.dir);
+  }
   try {
     const result = await engine.scribeStop(session.sessionId, stopReason);
     await engine.callEnded(session.sessionId);
@@ -499,6 +699,12 @@ export async function stopVoiceScribeSession(guildId: string, stopReason: string
   } catch (error) {
     logger.error(`🎙️ Scribe stop/summarize failed for ${session.sessionId}:`, getErrorMessage(error));
     return { ok: false, reason: `Stopped, but summarizing failed: ${getErrorMessage(error)}` };
+  } finally {
+    if (recorder) {
+      const name = recorder.release();
+      // At shutdown there is no time to mix; the next boot does it.
+      if (stopReason !== 'shutdown') void processRecordings(session.client, name);
+    }
   }
 }
 
@@ -521,6 +727,18 @@ export function ensureVoiceStateListener(client: Client): void {
     const guildId = newState.guild.id;
     const session = activeSessions.get(guildId);
     if (!session) return;
+    if (session.recording) {
+      if (newState.id === client.user?.id && newState.channelId && newState.channelId !== session.voiceChannelId) {
+        // Dragged into a call whose people were never told.
+        stopVoiceScribeSession(guildId, 'moved-or-removed').catch((error) =>
+          logger.error(`Scribe stop after a move failed for ${guildId}:`, getErrorMessage(error))
+        );
+        return;
+      }
+      if (newState.channelId === session.voiceChannelId && !newState.member?.user.bot) {
+        void tellNewcomer(session, newState.id);
+      }
+    }
     if (oldState.channelId === session.voiceChannelId || newState.channelId === session.voiceChannelId) {
       tick(guildId);
     }

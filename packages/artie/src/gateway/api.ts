@@ -369,10 +369,11 @@ export async function scribeStart(
   guildId: TrustedGuildId | null,
   userId: TrustedUserId | null,
   fromChannelId: TrustedChannelId | undefined,
-  voiceChannelId: string | undefined
+  voiceChannelId: string | undefined,
+  record = false
 ): Promise<ApiResult> {
   const c = client();
-  return (await scribe()).scribeStart(c, guildId, userId, fromChannelId, voiceChannelId);
+  return (await scribe()).scribeStart(c, guildId, userId, fromChannelId, voiceChannelId, record);
 }
 
 export async function scribeStop(
