@@ -8,7 +8,7 @@
  */
 import { execFile } from 'child_process';
 import { closeSync, mkdirSync, openSync, readdirSync, statSync, writeFileSync, writeSync } from 'fs';
-import { readFile, readdir, rm, rmdir, unlink } from 'fs/promises';
+import { mkdir, readFile, readdir, rm, rmdir, statfs, unlink } from 'fs/promises';
 import { join } from 'path';
 import { promisify } from 'util';
 import type { Client, Guild } from 'discord.js';
@@ -38,10 +38,18 @@ const MARKER = '[RECORDING]';
 /** Recordings still being written in this process. */
 const live = new Set<string>();
 
+/** The recordings share a small disk with the database, which breaks if it fills up. */
+async function freeMegabytes(): Promise<number> {
+  await mkdir(getCallAudioDir(), { recursive: true, mode: 0o700 });
+  const disk = await statfs(getCallAudioDir());
+  return (disk.bavail * disk.bsize) / 1e6;
+}
+
 /** Why a call can't be recorded, or null. Asked before anyone is told that it is. */
 export async function recordingProblem(guild: Guild): Promise<string | null> {
   const encoders = await run('ffmpeg', ['-hide_banner', '-encoders']).catch(() => ({ stdout: '' }));
   if (!encoders.stdout.includes('libmp3lame')) return "the server's ffmpeg can't write MP3";
+  if ((await freeMegabytes()) < 500) return 'the server is low on disk space';
   const me = guild.members.me;
   if (!me?.permissions.has('ChangeNickname')) return 'I need the Change Nickname permission to show [RECORDING] in my name';
   if (me.nickname?.startsWith(MARKER)) return 'my name still says [RECORDING] from an earlier call';
@@ -54,6 +62,17 @@ export async function wearMarker(guild: Guild): Promise<void> {
   if (me?.nickname?.startsWith(MARKER)) return;
   if (!me) throw new Error('I am not in that server');
   await me.setNickname(`${MARKER} ${me.displayName}`.slice(0, 32));
+}
+
+/** Why a running recording has to stop, or null. The 300 MB leaves room to mix it. */
+export async function recordingMustStop(guild: Guild): Promise<string | null> {
+  try {
+    await wearMarker(guild); // someone may have renamed him
+  } catch {
+    return 'could not keep [RECORDING] in my name';
+  }
+  if ((await freeMegabytes()) < 300) return 'the server was running out of disk space';
+  return null;
 }
 
 export async function dropMarker(client: Client, name: string): Promise<void> {
@@ -185,8 +204,6 @@ async function processOne(client: Client, name: string, justEnded: boolean): Pro
     await rm(dir, { recursive: true, force: true });
     return;
   }
-  if (isQuietHours() && !justEnded) return;
-
   const speakers = files.filter((f) => f.endsWith('.pcm'));
   if (speakers.length > 0) {
     if (!files.includes(NOTES)) writeNotes(name, []);
@@ -196,6 +213,7 @@ async function processOne(client: Client, name: string, justEnded: boolean): Pro
     for (const file of speakers) await unlink(join(dir, file));
     files = await readdir(dir);
   }
+  if (isQuietHours() && !justEnded) return;
 
   const parts = files.filter((f) => f.startsWith('part-')).sort();
   for (const file of [...files.filter((f) => f === NOTES), ...parts]) {

@@ -21,6 +21,11 @@ const engine = vi.hoisted(() => ({
   callEnded: vi.fn(),
 }));
 const alerts = vi.hoisted(() => ({ report: vi.fn(async () => 'logged') }));
+const disk = vi.hoisted(() => ({ freeMb: 1400 }));
+vi.mock('fs/promises', async (original) => ({
+  ...(await original<typeof import('fs/promises')>()),
+  statfs: async () => ({ bavail: disk.freeMb * 1000, bsize: 1000 }),
+}));
 vi.mock('@discordjs/voice', () => ({
   joinVoiceChannel: () => voiceLib.connection,
   entersState: vi.fn(async () => undefined),
@@ -169,6 +174,7 @@ beforeEach(() => {
   process.env.CALL_AUDIO_DIR = dir;
   vi.useFakeTimers({ toFake: ['Date'], now: NOON });
   alerts.report.mockClear();
+  disk.freeMb = 1400;
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -277,6 +283,11 @@ describe.runIf(hasFfmpeg())('a recording, mixed and delivered', () => {
     w.me.nickname = '[RECORDING] Coach';
     finishScribeSession(sessionId, { summary: '', pendingActionIds: [], stopReason: 'crash', status: 'error' });
 
+    vi.setSystemTime(NIGHT + 24 * 3600_000);
+    await processRecordings(w.client); // at night: mixed at once to free the disk, sent in the morning
+    expect(readdirSync(folder)).toEqual(['notes.txt', 'part-000.mp3']);
+    expect(w.dms).toHaveLength(0);
+    vi.setSystemTime(NOON + 24 * 3600_000);
     await processRecordings(w.client);
     expect(w.me.nickname).toBe('Coach');
     expect(w.dms[0].content).toContain('Ended: crash.');
@@ -483,6 +494,38 @@ describe('starting a recording on a call', () => {
     w.me.setNickname.mockRejectedValueOnce(new Error('Missing Permissions'));
     moves();
     await stoppedFor('could not keep [RECORDING] in my name');
+  });
+
+  it('refuses to start under 500 MB free, before telling anyone', async () => {
+    const w = world();
+    fakeConnection();
+    disk.freeMb = 499;
+    expect((await begin(w)).reason).toBe("I can't record: the server is low on disk space.");
+    expect(w.chat).toEqual([]);
+    expect(getActiveVoiceSession(GUILD)).toBeNull();
+  });
+
+  it('stops under 300 MB free, and delivers what it has with the reason', async () => {
+    const w = world();
+    const { connection, streams } = fakeConnection();
+    engine.scribeStop.mockImplementationOnce(async (...args: unknown[]) => {
+      finishScribeSession(String(args[0]), { summary: 's', pendingActionIds: [], stopReason: String(args[1]) });
+      return { pendingCount: 0, posted: true };
+    });
+    await begin(w);
+    connection.receiver.speaking.emit('start', ANA);
+    speech(1).forEach((p) => streams.get(ANA)!.write(p));
+    await settle();
+    const tick = () =>
+      discord.emit(Events.VoiceStateUpdate, { channelId: 'voice-1', guild: w.guild }, { id: ANA, channelId: 'voice-1', guild: w.guild });
+    disk.freeMb = 301;
+    tick();
+    await settle();
+    expect(getActiveVoiceSession(GUILD)).not.toBeNull();
+    disk.freeMb = 299;
+    tick();
+    await vi.waitFor(() => expect(w.dms.map((d) => d.name)).toEqual(['notes.txt', 'part-000.mp3']), 10_000);
+    expect(w.dms[0].content).toContain('Ended: the server was running out of disk space.');
   });
 
   it.each(['voice-2', null])('stops when he is moved or removed (now in %s)', async (channelId) => {

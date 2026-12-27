@@ -32,7 +32,7 @@ import * as engine from '../../engine/api.js';
 import { pcmToWav, pcmDurationSeconds, stereoToMonoPcm16 } from './wav.js';
 import { postIssueCallouts, clearMeetingCallouts, startMeetingCallouts } from './scribe-issue-callouts.js';
 import { speakInCall } from './speak-up.js';
-import { CallRecorder, dropMarker, processRecordings, recordingProblem, wearMarker } from './scribe-recording.js';
+import { CallRecorder, dropMarker, processRecordings, recordingMustStop, recordingProblem } from './scribe-recording.js';
 import { mayQuoteInto, unknownPlaceMayTake, type LabelableChannel } from '../channel-label.js';
 import {
   SILENCE_MS,
@@ -142,8 +142,11 @@ function tick(guildId: string): void {
   const channel = currentVoiceChannel(session);
   if (!channel) return;
   if (session.recorder) {
-    // Someone may have renamed him. No marker, no recording.
-    wearMarker(channel.guild).catch(() => stopVoiceScribeSession(guildId, 'could not keep [RECORDING] in my name'));
+    recordingMustStop(channel.guild)
+      .then(async (why) => {
+        if (why) await stopVoiceScribeSession(guildId, why);
+      })
+      .catch((error) => logger.error('Call recording: check failed:', getErrorMessage(error)));
   }
   const step = noHumanStep({
     noHumanSince: session.noHumanSince,
