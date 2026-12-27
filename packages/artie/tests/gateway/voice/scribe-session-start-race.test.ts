@@ -139,10 +139,7 @@ describe('startVoiceScribeSession', () => {
       },
     };
 
-    const announced = vi.fn();
-    Object.assign(privateVoice, { send: announced });
     const refused = await startVoiceScribeSession({
-      notice: 'taking notes',
       client: client as never,
       channel: privateVoice as never,
       textChannelId: 'general',
@@ -151,7 +148,6 @@ describe('startVoiceScribeSession', () => {
     });
     expect(refused.ok).toBe(false);
     expect(refused.reason).toContain('private channel');
-    expect(announced).not.toHaveBeenCalled(); // a refused start tells the call nothing
     // A text channel nobody can look up counts as public too.
     const unknown = await startVoiceScribeSession({
       client: client as never,

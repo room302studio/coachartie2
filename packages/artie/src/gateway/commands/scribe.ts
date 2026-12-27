@@ -80,7 +80,6 @@ async function handleStart(interaction: ChatInputCommandInteraction): Promise<vo
     channel: voiceChannel,
     textChannelId: interaction.channelId,
     startedBy: interaction.user.id,
-    notice: ANNOUNCE_TEXT,
     record,
   });
 
@@ -89,13 +88,20 @@ async function handleStart(interaction: ChatInputCommandInteraction): Promise<vo
     return;
   }
 
-  let audio = '';
-  if (result.recordingProblem) {
-    audio = ` Taking notes, but NOT recording: ${result.recordingProblem}.`;
-  } else if (record) {
-    audio = ' Recording. The audio and transcript come to your DMs when it ends.';
+  if (record) {
+    // The call was told before he joined (scribe-session.ts).
+    await interaction.editReply(`Recording **${voiceChannel.name}**. The summary, transcript and audio come to your DMs when it ends.`);
+    return;
   }
-  await interaction.editReply(`✅ Joined **${voiceChannel.name}**. Session \`${result.sessionId}\`.${audio}`);
+
+  await interaction.editReply(`✅ Joined **${voiceChannel.name}**. Session \`${result.sessionId}\`.`);
+  try {
+    if (interaction.channel && 'send' in interaction.channel) {
+      await interaction.channel.send(ANNOUNCE_TEXT);
+    }
+  } catch (error) {
+    logger.warn('🎙️ Scribe join-announcement failed:', getErrorMessage(error));
+  }
 }
 
 async function handleStop(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -113,7 +119,7 @@ async function handleStop(interaction: ChatInputCommandInteraction): Promise<voi
   }
 
   await interaction.deferReply();
-  const recorded = getActiveVoiceSession(guildId)?.recording ?? false;
+  const recorded = getActiveVoiceSession(guildId)?.recording;
   const result = await stopVoiceScribeSession(guildId, 'manual-stop');
   if (!result.ok) {
     await interaction.editReply(`❌ ${result.reason}`);
@@ -141,7 +147,7 @@ async function handleStatus(interaction: ChatInputCommandInteraction): Promise<v
     return;
   }
   let audio = '';
-  if (session.recording) audio = " This call's audio is being recorded and kept.";
+  if (session.recording) audio = ' The audio is being recorded and kept.';
   await interaction.reply({
     content:
       `📝 Active in <#${session.voiceChannelId}>, started by <@${session.startedBy}> ` +
@@ -166,10 +172,7 @@ export const scribeCommand = {
             .setRequired(false)
         )
         .addBooleanOption((o) =>
-          o
-            .setName('record')
-            .setDescription('Keep the audio too and DM it to EJ. The call is told first. Default: notes only')
-            .setRequired(false)
+          o.setName('record').setDescription('Keep the audio too and DM it to EJ. The call is told first').setRequired(false)
         )
     )
     .addSubcommand((s) => s.setName('stop').setDescription('Stop and post the summary (owner only)'))

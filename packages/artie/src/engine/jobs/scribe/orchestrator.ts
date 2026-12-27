@@ -200,7 +200,8 @@ async function summarizeAndFinish(
   stopReason: string
 ): Promise<StopScribeSessionResult> {
   const { sessionId } = session;
-  const utterances = listScribeUtterances(sessionId);
+  // Someone may have opted out mid-call: none of their words reach the summary.
+  const utterances = listScribeUtterances(sessionId).filter((u) => !isBlockedUser(u.speakerId));
 
   let summaryText: string;
   let pendingIds: number[] = [];

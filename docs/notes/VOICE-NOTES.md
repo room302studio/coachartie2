@@ -64,13 +64,15 @@ summarize, propose GitHub changes through the approval gate. No TTS, no live cap
 
 - Guild-gated to Room 302 Studio only (`isScribeAllowedGuild`); every other guild (Subway
   Builder included) is refused in the slash command before anything joins.
-- Before joining, the bot posts the announcement in the voice channel's own chat ("Artie is taking
-  notes on this call..."); if it can't, it doesn't join. (Auto-join still posts right after joining.)
+- On join, the bot posts the announcement in the invoking text channel verbatim:
+  "📝 Artie is taking notes on this call. Opted-out people (`/artie-optout`) are never
+  transcribed. `/scribe stop` ends it."
 - Opted-out/blocked users (`shared/privacy-opt-out.ts`, `shared/blocklist.ts`) are never
   subscribed to in the first place (`scribe-session.ts`'s `handleSpeakingStart` checks
   `isBlockedUser` before calling `receiver.subscribe`), with a second check engine-side
   (`submitScribeUtterance`) in case someone opts out mid-call.
-- Audio is never written to disk unless EJ asked to record that call (next section). Each utterance's PCM/WAV buffer lives only in memory for the
+- Audio is never written to disk, except in a call EJ asked to record (next section). Each
+  utterance's PCM/WAV buffer lives only in memory for the
   duration of one STT call and is discarded (GC'd) once it returns; only the transcript text
   persists, and only for `SCRIBE_RETENTION_DAYS` (default 7).
 - Only the owner (EJ) may run `/scribe start` or `/scribe stop`; anyone may run
@@ -81,26 +83,27 @@ summarize, propose GitHub changes through the approval gate. No TTS, no live cap
 
 ## Recording a call (2026-12-27)
 
-`/scribe start record:True`, or EJ asking Artie in words, also from his DM. Works on a call Artie is
-already taking notes in. Off by default; auto-joined meetings never keep audio.
+`/scribe start record:True`, or EJ asking Artie in the server. Off by default; auto-joined meetings
+never keep audio. In a call Artie is already taking notes in, those notes end (with their own
+summary) and a recorded session starts.
 
-- Only EJ. Server voice channels in `SCRIBE_ALLOWED_GUILD_IDS` only, like the notes. Discord's
-  join request takes a server id, so there is no documented way into a DM or group-DM call.
-- Notice first, in the call's chat, sent by `scribe-session.ts` itself so no caller can skip it. No
-  notice, no recording. Artie's server nickname then starts with `[RECORDING]` (needs Change
-  Nickname; without it he refuses) and is put back afterwards, at boot if he crashed.
-- Someone who joins later gets the notice by name; until it is posted their audio isn't kept.
-- Opted-out and blocked people are never subscribed to, are checked again per packet, and are left
-  out again at the mix. So opting out mid-call removes them from the whole recording. A voice
-  picked up by someone else's microphone can't be removed.
-- Capture appends Opus packets to one file, no decoding. After the call they are mixed into one
-  mono MP3 (32 kbit/s, 14.4 MB an hour) on the call's clock, silence kept so the transcript's times
-  match, in 30-minute parts. Needs `ffmpeg` with `libmp3lame`.
+- Only EJ. Server voice channels in `SCRIBE_ALLOWED_GUILD_IDS` only, like the notes.
+- `scribe-session.ts` posts the notice in the call's chat itself, then Artie's nickname starts with
+  `[RECORDING]`, and only then is audio kept. If the notice, the nickname or MP3 encoding isn't
+  possible, he refuses. The marker is checked every 15 seconds, and the old nickname is put back
+  afterwards, or at boot after a crash.
+- Each person who joins later gets the notice by name. If it can't be posted, the recording stops.
+- Opted-out and blocked people are never subscribed to, and are left out again at the mix, so
+  opting out mid-call removes them from the whole recording and the summary. A voice picked up by
+  someone else's microphone can't be removed.
+- Each speaker's decoded audio goes to one sparse 16 kHz file (115 MB per hour of actual talking).
+  After the call one `ffmpeg` command mixes them into 32 kbit/s mono MP3 (14.4 MB an hour) in
+  30-minute parts, silence kept so the transcript's times match.
 - EJ gets the summary, then `notes.txt` (summary and transcript), then the parts, by DM. Right away
-  when the call ends, like the summary; retries wait for 10:00. Each file is deleted once Discord
-  confirms it. Undelivered recordings are kept 7 days, and no new one starts while five are waiting.
-- It ends early, and says so in the DM, when: two hours pass, he is moved or removed, the
-  connection drops twice, or people talk and none of it can be decrypted.
+  when the call ends; retries wait for 10:00. Each file is deleted once Discord has it. Undelivered
+  recordings are deleted after 7 days, with an alert.
+- The DM says why it ended and what is missing. It ends early if Artie is moved or removed, the
+  connection drops twice, or the marker can't be kept.
 - Files: `gateway/voice/scribe-recording.ts`, in `data/call-audio/` (`CALL_AUDIO_DIR` overrides).
 
 ## Env knobs

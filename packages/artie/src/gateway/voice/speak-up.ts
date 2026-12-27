@@ -39,9 +39,7 @@ async function waitForGap(connection: VoiceConnection): Promise<boolean> {
 /** How much of it people heard. */
 export async function speakInCall(
   connection: VoiceConnection,
-  mp3: Buffer,
-  /** Each Opus packet as it is played (a recorded call keeps his side too). */
-  onPacket?: (packet: Buffer) => void
+  mp3: Buffer
 ): Promise<'all' | 'cut-off' | 'none'> {
   if (connection.state.status !== VoiceConnectionStatus.Ready) {
     return 'none';
@@ -79,16 +77,7 @@ export async function speakInCall(
   try {
     setMuted(connection, false);
     speaking.on('start', onTalk);
-    const resource = createAudioResource(Readable.from([mp3]));
-    if (onPacket) {
-      const read = resource.read.bind(resource);
-      resource.read = () => {
-        const packet = read();
-        if (packet) onPacket(packet);
-        return packet;
-      };
-    }
-    player.play(resource);
+    player.play(createAudioResource(Readable.from([mp3])));
     await entersState(player, AudioPlayerStatus.Playing, 5_000);
     heard = true;
     await entersState(player, AudioPlayerStatus.Idle, MAX_SPEECH_MS);

@@ -205,6 +205,24 @@ describe('stopScribeSession', () => {
     expect(getScribeStatus(guildId)).toBeNull();
   });
 
+  it('leaves out the words of someone who opted out mid-call', async () => {
+    const { sessionId } = freshSession();
+    const [stays, leaves] = [`user-${randomUUID()}`, `user-${randomUUID()}`];
+    for (const userId of [stays, leaves]) {
+      await submitScribeUtterance({
+        sessionId, userId, displayName: 'Dev', wavBase64: 'AAAA', startedAt: new Date().toISOString(), durationSeconds: 1,
+      });
+    }
+    optOut(leaves, ['scribe-test-user']);
+    try {
+      await stopScribeSession(sessionId, 'manual-stop');
+    } finally {
+      optIn(leaves);
+    }
+    const seen = generateScribeSummaryMock.mock.calls[0][0].utterances.map((u: { speakerId: string }) => u.speakerId);
+    expect(seen).toEqual([stays]);
+  });
+
   it('posts a Create/Skip card for each pending GitHub change after the summary', async () => {
     const { sessionId } = freshSession();
     const pendingId = createPendingAction({

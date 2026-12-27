@@ -3,8 +3,7 @@
  * status: anyone may ask whether notes are being taken and where the summary lands.
  * start/stop: EJ only (who:'owner'; the gateway checks again), from a Room 302 channel. The
  * summary posts to the channel it was started from, and the same "Artie is taking notes"
- * notice /scribe posts goes up on start, so nobody is recorded without being told. With
- * record, the audio is kept too and DMed to EJ; the notice then says so.
+ * notice /scribe posts goes up on start, so nobody is recorded without being told.
  */
 import type { RegisteredCapability, CapabilityContext } from '../registry.js';
 import * as gateway from '../../../gateway/api.js';
@@ -23,7 +22,7 @@ async function scribeHandler(params: Record<string, unknown>, context?: Capabili
       return JSON.stringify((await gateway.scribeLastSummary(guildId, userId, from)).body);
     }
     if (params.action === 'start') {
-      const record = params.record === true || params.record === 'true';
+      const record = String(params.record) === 'true';
       const resp = await gateway.scribeStart(guildId, userId, from, snowflakeOf(params.voiceChannelId), record);
       return JSON.stringify(resp.body);
     }
@@ -54,9 +53,7 @@ export const scribeCapability: RegisteredCapability = {
         },
         record: {
           type: 'boolean',
-          description:
-            'true only when EJ asks for the call to be recorded or its audio kept; leave out for notes. ' +
-            'Works on a call you are already taking notes in',
+          description: 'true only when EJ asks to record the call or keep its audio, also if you are already taking notes in it',
         },
       },
     },
@@ -69,9 +66,8 @@ export const scribeCapability: RegisteredCapability = {
     'the last meeting\'s summary text ("what did we decide?"), when everyone here can see where it ' +
     'was posted. start/stop: ' +
     'only when EJ asks; start joins his voice channel, posts the notes notice, and the summary ' +
-    'lands in the channel you started it from. With record: true it also keeps the audio (the call ' +
-    "is told first) and sends EJ the summary, transcript and audio by DM when the call ends; he can ask " +
-    'from his DM.',
+    'lands in the channel you started it from. With record: true the call is told first, and EJ gets ' +
+    'the summary, transcript and audio by DM when it ends.',
   requiredParams: ['action'],
   examples: ['<capability name="scribe" action="status" />'],
   handler: async (params: Record<string, unknown>, _content: string | undefined, context?: CapabilityContext) =>

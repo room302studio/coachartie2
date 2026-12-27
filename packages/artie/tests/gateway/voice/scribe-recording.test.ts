@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
 import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { ChannelType, Events } from 'discord.js';
@@ -34,6 +34,7 @@ import { OWNER_USER_ID } from '../../../src/shared/config/owner.js';
 import { OpusEncoder } from '@discordjs/opus';
 import { appendScribeUtterance, createScribeSession, finishScribeSession } from '../../../src/shared/db/scribe-store.js';
 import { optOut, optIn } from '../../../src/shared/privacy-opt-out.js';
+import { stereo48kToMono16k } from '../../../src/gateway/voice/wav.js';
 import { CallRecorder, processRecordings } from '../../../src/gateway/voice/scribe-recording.js';
 import {
   RECORDING_NOTICE,
@@ -60,9 +61,8 @@ function hasFfmpeg(): boolean {
   }
 }
 
-/** `seconds` of a tone as 20 ms Opus packets, the way Discord sends speech. */
+/** `seconds` of a tone as 20 ms chunks of 48 kHz stereo, as the decoder hands them over. */
 function tone(hz: number, seconds: number): Buffer[] {
-  const encoder = new OpusEncoder(48000, 2);
   const packets: Buffer[] = [];
   for (let p = 0; p < seconds * 50; p++) {
     const pcm = Buffer.alloc(960 * 4);
@@ -71,7 +71,7 @@ function tone(hz: number, seconds: number): Buffer[] {
       pcm.writeInt16LE(v, i * 4);
       pcm.writeInt16LE(v, i * 4 + 2);
     }
-    packets.push(encoder.encode(pcm));
+    packets.push(pcm);
   }
   return packets;
 }
@@ -176,42 +176,45 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** Play packets into a recorder on the fake clock: [speaker, start second, packets]. */
+/** Play decoded 20 ms chunks into a recorder on the fake clock, with network jitter. */
 function play(rec: CallRecorder, parts: Array<[string, number, Buffer[]]>, t0 = Date.now()): void {
-  const all = parts.flatMap(([user, start, packets]) =>
-    packets.map((packet, i) => ({ user, packet, at: start * 1000 + i * 20 + ((i * 7) % 30) }))
+  const all = parts.flatMap(([user, start, chunks]) =>
+    chunks.map((chunk, i) => ({ user, chunk, at: start * 1000 + i * 20 + ((i * 7) % 30) }))
   );
   all.sort((a, b) => a.at - b.at);
-  for (const { user, packet, at } of all) {
+  for (const { user, chunk, at } of all) {
     vi.setSystemTime(t0 + at);
-    rec.add(user, packet);
+    rec.write(user, chunk);
   }
 }
 
 describe.runIf(hasFfmpeg())('a recording, mixed and delivered', () => {
-  it('lines up overlapping speakers, sends notes then audio, and deletes everything', async () => {
+  it('lines up overlapping speakers, sends notes then audio, deletes everything, restores the name', async () => {
     const w = world();
+    w.me.nickname = 'Coach';
     const sessionId = newSession();
-    const rec = new CallRecorder(sessionId);
+    const rec = await CallRecorder.start(w.guild, sessionId);
+    expect(w.me.nickname).toMatch(/^\[RECORDING\]/);
     play(rec, [[ANA, 1, tone(400, 4)], [BEN, 3, tone(900, 4)]]);
-    rec.add(ANA, Buffer.from([0xff])); // not a valid Opus packet: reported, not fatal
     appendScribeUtterance({
       sessionId, speakerId: ANA, displayName: 'person 1', text: 'hello there',
       ts: new Date(NOON + 1000).toISOString(), durationSeconds: 4,
     });
     finishScribeSession(sessionId, { summary: 'We said hello.', pendingActionIds: [], stopReason: 'manual-stop' });
-    await rec.close();
     await processRecordings(w.client);
-    expect(w.dms).toHaveLength(0); // still reserved: its summary isn't in yet
+    expect(w.dms).toHaveLength(0); // still live
 
-    await processRecordings(w.client, rec.release());
+    rec.undecryptable = 150;
+    rec.finish();
+    await processRecordings(w.client, rec.name);
+    expect(w.me.nickname).toBe('Coach');
     expect(w.dms.map((d) => d.name)).toEqual(['notes.txt', 'part-000.mp3']);
     const notes = w.dms[0].data.toString();
     expect(notes).toContain('We said hello.');
-    expect(notes).toContain('[0:00:01] person 1: hello there');
-    expect(notes).not.toContain('ended early');
-    expect(w.dms[0].content).toContain('1 damaged 20 ms piece(s)');
-    expect(w.dms[1].content).toContain('part 1 of 1');
+    expect(notes).toContain('[00:00:01] person 1: hello there');
+    expect(w.dms[0].content).toContain('00:00:07 of audio. Ended: manual-stop.');
+    expect(w.dms[0].content).toContain('3 seconds of talking could not be decrypted');
+    expect(w.dms[1].content).toContain('Audio 1 of 1');
     const mp3 = w.dms[1].data;
     const heard = (hz: number, a: number, b: number) => level(mp3, hz, a, b) > 0.1;
     expect([heard(400, 0, 0.8), heard(900, 0, 2.8)]).toEqual([false, false]);
@@ -221,18 +224,18 @@ describe.runIf(hasFfmpeg())('a recording, mixed and delivered', () => {
     expect(folders()).toEqual([]);
   });
 
-  it('leaves someone who opted out mid-call out of all of it, audio and transcript', async () => {
+  it('leaves someone who opted out mid-call out of the audio and the transcript', async () => {
     const w = world();
     const sessionId = newSession();
-    const rec = new CallRecorder(sessionId);
+    const rec = await CallRecorder.start(w.guild, sessionId);
     play(rec, [[ANA, 0, tone(400, 2)], [CAM, 0, tone(900, 2)]]);
     for (const [speakerId, text] of [[ANA, 'keep me'], [CAM, 'forget me']]) {
       appendScribeUtterance({ sessionId, speakerId, displayName: 'x', text, ts: new Date(NOON).toISOString(), durationSeconds: 2 });
     }
     optOut(CAM);
     try {
-      await rec.close();
-      await processRecordings(w.client, rec.release());
+      rec.finish();
+      await processRecordings(w.client, rec.name);
     } finally {
       optIn(CAM);
     }
@@ -242,15 +245,14 @@ describe.runIf(hasFfmpeg())('a recording, mixed and delivered', () => {
     expect(level(w.dms[1].data, 900, 0.2, 1.8)).toBeLessThan(0.01);
   });
 
-  it('keeps what a failed DM left, tells EJ, waits out quiet hours, then sends only the rest', async () => {
+  it('keeps what a failed DM left, tells EJ, waits out quiet hours, then sends it', async () => {
     const w = world();
-    const rec = new CallRecorder(newSession());
+    const rec = await CallRecorder.start(w.guild, newSession());
     play(rec, [[ANA, 0, tone(400, 1)]]);
-    await rec.close();
+    rec.finish();
     w.failing.dm = true;
-    await processRecordings(w.client, rec.release());
-    expect(w.dms).toHaveLength(0);
-    expect(readdirSync(join(dir, folders()[0]))).toEqual(['notes.txt', 'part-000.mp3']);
+    await processRecordings(w.client, rec.name);
+    expect(readdirSync(join(dir, rec.name))).toEqual(['notes.txt', 'part-000.mp3']);
     expect(alerts.report).toHaveBeenCalledWith('warning', expect.stringContaining('could not be delivered'), expect.anything());
 
     w.failing.dm = false;
@@ -263,45 +265,60 @@ describe.runIf(hasFfmpeg())('a recording, mixed and delivered', () => {
     expect(folders()).toEqual([]);
   });
 
-  it('after a crash: puts the old nickname back and delivers everything up to a half-written packet', async () => {
+  it('after a crash: puts the old nickname back and delivers what was on disk', async () => {
     const w = world();
-    // What a killed process leaves: a folder nobody holds, a log cut mid-record, his name marked.
     const sessionId = newSession();
-    const rec = new CallRecorder(sessionId);
-    play(rec, [[ANA, 0, tone(400, 3)]]);
-    await rec.close();
-    const folder = join(dir, rec.release());
-    truncateSync(join(folder, 'packets.log'), statSync(join(folder, 'packets.log')).size - 5);
+    // What a killed process leaves: no notes, his name marked, a half-finished mix.
+    const folder = join(dir, `${NOON - 60_000}_${sessionId}`);
+    mkdirSync(folder);
     writeFileSync(join(folder, 'nickname.json'), JSON.stringify({ guildId: GUILD, nickname: 'Coach' }));
+    writeFileSync(join(folder, `${ANA}.pcm`), Buffer.concat(tone(400, 3).map(stereo48kToMono16k)));
+    writeFileSync(join(folder, 'part-004.mp3'), 'half a mix');
     w.me.nickname = '[RECORDING] Coach';
     finishScribeSession(sessionId, { summary: '', pendingActionIds: [], stopReason: 'crash', status: 'error' });
 
     await processRecordings(w.client);
     expect(w.me.nickname).toBe('Coach');
-    expect(w.dms[0].content).toContain('It ended early: I crashed mid-call');
+    expect(w.dms[0].content).toContain('Ended: crash.');
+    expect(w.dms.map((d) => d.name)).toEqual(['notes.txt', 'part-000.mp3']);
     expect(level(w.dms[1].data, 400, 0.2, 2.7)).toBeGreaterThan(0.1);
+    expect(folders()).toEqual([]);
+  });
+
+  it("a name he can't change back: the audio is still delivered, and the alert is about the name", async () => {
+    const w = world();
+    const rec = await CallRecorder.start(w.guild, newSession());
+    w.me.setNickname = async () => {
+      throw new Error('Missing Permissions');
+    };
+    rec.finish();
+    await processRecordings(w.client, rec.name);
+    expect(w.dms.map((d) => d.content)).toEqual([expect.stringContaining('no audio was captured')]);
+    expect(alerts.report).not.toHaveBeenCalled();
+    vi.setSystemTime(NOON + 8 * 24 * 3600_000);
+    await processRecordings(w.client);
+    expect(alerts.report).toHaveBeenCalledWith('warning', expect.stringContaining('Please rename me'), expect.anything());
     expect(folders()).toEqual([]);
   });
 
   it('splits a long call into numbered parts under the upload limit', async () => {
     const w = world();
-    const rec = new CallRecorder(newSession());
+    const rec = await CallRecorder.start(w.guild, newSession());
     play(rec, [[ANA, 0, tone(400, 1)], [BEN, 65 * 60, tone(900, 1)]]);
-    await rec.close();
-    await processRecordings(w.client, rec.release());
+    rec.finish();
+    await processRecordings(w.client, rec.name);
     const parts = w.dms.slice(1);
     expect(parts.map((p) => p.name)).toEqual(['part-000.mp3', 'part-001.mp3', 'part-002.mp3']);
-    expect(parts[2].content).toContain('part 3 of 3, from 1:00:00');
+    expect(parts[2].content).toContain('Audio 3 of 3');
     for (const part of parts) expect(part.data.length).toBeLessThan(8 * 1024 * 1024);
     expect(level(parts[2].data, 900, 300.2, 300.8)).toBeGreaterThan(0.1); // 65:00 is 5:00 into part 3
   }, 60_000);
 
   it('gives up after 7 days, says so, and deletes it', async () => {
     const w = world();
-    const rec = new CallRecorder(newSession());
+    const rec = await CallRecorder.start(w.guild, newSession());
     play(rec, [[ANA, 0, tone(400, 1)]]);
-    await rec.close();
-    rec.release();
+    rec.finish();
     vi.setSystemTime(NOON + 8 * 24 * 3600_000);
     await processRecordings(w.client);
     expect(alerts.report).toHaveBeenCalledWith('warning', expect.stringContaining('deleted'), expect.anything());
@@ -331,6 +348,9 @@ describe('starting a recording on a call', () => {
     voiceLib.connection = connection;
     return { connection, streams };
   }
+  const encoder = new OpusEncoder(48000, 2);
+  /** The way Discord sends speech. */
+  const speech = (seconds: number) => tone(400, seconds).map((pcm) => encoder.encode(pcm));
   const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
   const stoppedFor = (why: string) =>
     vi.waitFor(() => expect(engine.scribeStop).toHaveBeenLastCalledWith(expect.any(String), why), 5_000);
@@ -338,12 +358,13 @@ describe('starting a recording on a call', () => {
     startVoiceScribeSession({
       client: w.client, channel: w.voice, textChannelId: 'ej-dm', startedBy: OWNER_USER_ID, record: true, ...over,
     });
-  const packetsKept = () => {
-    const folder = folders()[0];
-    if (!folder) return 0;
-    const log = join(dir, folder, 'packets.log');
-    if (!existsSync(log)) return 0;
-    return statSync(log).size;
+  const bytesFrom = (id: string) => {
+    const file = join(dir, folders()[0], `${id}.pcm`);
+    return statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+  };
+  const joins = (w: ReturnType<typeof world>, id: string) => {
+    w.voice.members.set(id, w.human(id));
+    discord.emit(Events.VoiceStateUpdate, { channelId: null, guild: w.guild }, { id, channelId: 'voice-1', channel: w.voice, guild: w.guild });
   };
 
   beforeEach(() => {
@@ -380,108 +401,96 @@ describe('starting a recording on a call', () => {
     const { connection, streams } = fakeConnection();
     expect((await begin(w, { record: undefined })).ok).toBe(true);
     connection.receiver.speaking.emit('start', ANA);
-    tone(400, 0.2).forEach((p) => streams.get(ANA)!.write(p));
+    speech(0.2).forEach((p) => streams.get(ANA)!.write(p));
     await settle();
     expect(folders()).toEqual([]);
     expect(w.chat).toEqual([]);
     expect(w.me.nickname).toBeNull();
   });
 
-  it('keeps those who saw the notice; a late joiner only once told; an opted-out person never', async () => {
+  it('notice and marker first, then audio; a joiner is told by name; an opted-out person is never kept', async () => {
     const w = world();
     const { connection, streams } = fakeConnection();
+    w.voice.send.mockImplementationOnce(async (message: any) => {
+      w.chat.push(message);
+      w.voice.members.set(CAM, w.human(CAM)); // comes in while he is still joining
+    });
     expect((await begin(w)).ok).toBe(true);
     expect(w.chat[0].content).toBe(RECORDING_NOTICE);
     expect(RECORDING_NOTICE).toContain("This call's audio is being recorded and kept");
     expect(w.me.nickname).toBe('[RECORDING] Artie');
+    expect(w.chat[1].content).toContain(`<@${CAM}>`);
 
     const talk = async (id: string) => {
       connection.receiver.speaking.emit('start', id);
       const stream = streams.get(id);
-      if (stream) tone(400, 0.1).forEach((p) => stream.write(p));
+      if (stream) speech(0.1).forEach((p) => stream.write(p));
       await settle();
     };
     await talk(ANA);
-    const afterAna = packetsKept();
-    expect(afterAna).toBeGreaterThan(0);
-
-    w.failing.notice = true; // the newcomer's notice can't be posted
-    w.voice.members.set(CAM, w.human(CAM));
-    discord.emit(Events.VoiceStateUpdate, { channelId: null, guild: w.guild }, { id: CAM, channelId: 'voice-1', guild: w.guild });
-    await talk(CAM);
-    expect(packetsKept()).toBe(afterAna);
-
-    w.failing.notice = false;
-    streams.get(CAM)!.end();
-    await settle();
-    connection.receiver.speaking.emit('start', CAM);
-    await settle();
-    expect(w.chat.at(-1).content).toContain(`<@${CAM}>`);
-    expect(w.chat.at(-1).content).toContain('recorded and kept');
-    await talk(CAM);
-    streams.get(CAM)!.write(tone(400, 0.02)[0]);
-    await settle();
-    const afterCam = packetsKept();
-    expect(afterCam).toBeGreaterThan(afterAna);
-
+    expect(bytesFrom(ANA)).toBeGreaterThan(0);
     optOut(BEN);
     try {
+      joins(w, BEN);
       await talk(BEN);
-      expect(streams.has(BEN)).toBe(false);
-      expect(packetsKept()).toBe(afterCam);
+      expect(w.chat.at(-1).content).toBe(RECORDING_NOTICE); // told, not named
+      expect(bytesFrom(BEN)).toBe(0);
     } finally {
       optIn(BEN);
     }
+    w.failing.notice = true;
+    joins(w, CAM);
+    await stoppedFor("someone joined and I couldn't post their notice");
   });
 
-  it('starts keeping the audio of a call he is already taking notes in, notice first', async () => {
+  it('a call he is taking notes in: those notes end and a recorded session starts', async () => {
     const w = world();
-    fakeConnection();
+    const { connection } = fakeConnection();
     await begin(w, { record: undefined });
-    const order: string[] = [];
-    w.voice.send.mockImplementationOnce(async () => {
-      order.push(`notice, recording=${getActiveVoiceSession(GUILD)?.recording}`);
-    });
+    fakeConnection();
     expect((await begin(w)).ok).toBe(true);
-    expect(order).toEqual(['notice, recording=false']);
+    expect(connection.destroy).toHaveBeenCalled();
+    expect(engine.scribeStop).toHaveBeenCalledWith(expect.any(String), 'recording-started');
     expect(getActiveVoiceSession(GUILD)?.recording).toBe(true);
-    expect((await begin(w)).reason).toContain('already being recorded');
+    expect((await begin(w)).reason).toContain('already running');
   });
 
-  it('stops when dragged into another call, and when nobody can be decrypted', async () => {
+  it('a start that fails after the notice takes it back', async () => {
     const w = world();
     fakeConnection();
-    await begin(w);
-    discord.emit(Events.VoiceStateUpdate, { channelId: 'voice-1', guild: w.guild }, { id: BOT, channelId: 'voice-2', guild: w.guild });
-    await stoppedFor('moved-or-removed');
-
-    const { connection, streams } = fakeConnection();
-    await begin(w);
-    connection.receiver.speaking.emit('start', ANA);
-    for (let i = 0; i < 150; i++) connection.emit('debug', '[NW] [DAVE] Failed to decrypt a packet (1 consecutive fails)');
-    streams.get(ANA)!.write(Buffer.from([0xf8, 0xff, 0xfe])); // the silence filler still gets through
-    await settle();
-    discord.emit(Events.VoiceStateUpdate, { channelId: 'voice-1', guild: w.guild }, { id: ANA, channelId: 'voice-1', guild: w.guild });
-    await stoppedFor('unreadable');
-    if (hasFfmpeg()) {
-      await settle();
-      await processRecordings(w.client); // waits for the pass the stop queued
-      expect(w.dms.map((d) => d.content).join()).toContain('3 seconds of talking could not be decrypted');
-    }
+    engine.scribeStart.mockRejectedValueOnce(new Error('db locked'));
+    expect((await begin(w)).ok).toBe(false);
+    expect(w.chat.at(-1).content).toContain('not being recorded after all');
+    w.me.setNickname.mockRejectedValueOnce(new Error('Missing Permissions'));
+    expect((await begin(w)).ok).toBe(false);
+    expect(w.chat.at(-1).content).toContain('not being recorded after all');
+    expect(getActiveVoiceSession(GUILD)).toBeNull();
+    expect(folders()).toEqual([]);
   });
 
-  it('stops when he is kicked; a dropped line is retried', async () => {
+  it('puts the marker back when someone renames him, and stops when it cannot', async () => {
     const w = world();
     const { connection } = fakeConnection();
     await begin(w);
-    connection.emit('disconnected', {}, { closeCode: 4006 });
+    const moves = () =>
+      discord.emit(Events.VoiceStateUpdate, { channelId: 'voice-1', guild: w.guild }, { id: ANA, channelId: 'voice-1', guild: w.guild });
+    w.me.nickname = 'Renamed';
+    moves();
     await settle();
-    expect(connection.rejoin).toHaveBeenCalledTimes(1);
-    expect(getActiveVoiceSession(GUILD)).not.toBeNull();
-    connection.emit('disconnected', {}, { closeCode: 4014 });
-    await stoppedFor('moved-or-removed');
-    expect(getActiveVoiceSession(GUILD)).toBeNull();
-    expect(connection.rejoin).toHaveBeenCalledTimes(1);
+    expect(w.me.nickname).toMatch(/^\[RECORDING\]/);
+    expect(connection.destroy).not.toHaveBeenCalled();
+    w.me.nickname = 'Renamed';
+    w.me.setNickname.mockRejectedValueOnce(new Error('Missing Permissions'));
+    moves();
+    await stoppedFor('could not keep [RECORDING] in my name');
+  });
+
+  it.each(['voice-2', null])('stops when he is moved or removed (now in %s)', async (channelId) => {
+    const w = world();
+    fakeConnection();
+    await begin(w);
+    discord.emit(Events.VoiceStateUpdate, { channelId: 'voice-1', guild: w.guild }, { id: BOT, channelId, guild: w.guild });
+    await stoppedFor('I was moved or removed from the call');
     expect(w.me.nickname).toBeNull();
   });
 });

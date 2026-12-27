@@ -8,7 +8,7 @@
 import type { Client, GuildBasedChannel, VoiceBasedChannel } from 'discord.js';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import { isOwner } from '../../shared/config/owner.js';
-import { isScribeAllowedGuild, SCRIBE_ALLOWED_GUILD_IDS } from '../../shared/config/guilds.js';
+import { isScribeAllowedGuild } from '../../shared/config/guilds.js';
 import { getLastFinishedScribeSession } from '../../shared/db/scribe-store.js';
 import { autoScribeConfig } from '../voice/scribe-auto.js';
 import {
@@ -16,10 +16,13 @@ import {
   stopVoiceScribeSession,
   getActiveVoiceSession,
   ensureVoiceStateListener,
+  scribeNotesRefusal,
 } from '../voice/scribe-session.js';
 import { mayQuoteInto, unknownPlaceMayTake, type LabelableChannel } from '../channel-label.js';
 import { ANNOUNCE_TEXT } from '../commands/scribe.js';
 import { audienceReadable, hasTargetedDeny } from './message-search.js';
+import { logger } from '../../shared/logger.js';
+import { getErrorMessage } from '../../shared/errors.js';
 
 type Result = { status: number; body: Record<string, unknown> };
 
@@ -99,21 +102,12 @@ async function audienceVisibility(
   };
 }
 
-/** EJ's own DM has no server: he means the one the scribe runs in. */
-function guildOfCall(askedIn: string | null, userId: string | null): string | null {
-  if (!askedIn && userId && isOwner(userId)) {
-    return SCRIBE_ALLOWED_GUILD_IDS[0];
-  }
-  return askedIn;
-}
-
 export async function scribeStatus(
   client: Client,
-  askedIn: string | null,
+  guildId: string | null,
   askerId: string | null,
   fromChannelId: string | undefined
 ): Promise<Result> {
-  const guildId = guildOfCall(askedIn, askerId);
   if (!guildId || !isScribeAllowedGuild(guildId)) {
     return { status: 200, body: { success: true, available: false, note: ONLY_ROOM_302 } };
   }
@@ -217,13 +211,12 @@ export async function scribeLastSummary(
 
 export async function scribeStart(
   client: Client,
-  askedIn: string | null,
+  guildId: string | null,
   userId: string | null,
   fromChannelId: string | undefined,
   voiceChannelId: string | undefined,
   record = false
 ): Promise<Result> {
-  const guildId = guildOfCall(askedIn, userId);
   if (!guildId || !isScribeAllowedGuild(guildId)) {
     return { status: 403, body: { success: false, error: ONLY_ROOM_302 } };
   }
@@ -249,50 +242,71 @@ export async function scribeStart(
   if (!voice) {
     return { status: 400, body: { success: false, error: 'EJ is not in a voice channel; join one or name it.' } };
   }
+  if (record) {
+    // Posts its own notice before joining, and everything goes to EJ's DM.
+    ensureVoiceStateListener(client);
+    const started = await startVoiceScribeSession({ client, channel: voice, textChannelId: fromChannelId, startedBy: userId, record });
+    if (!started.ok) {
+      return { status: 409, body: { success: false, error: started.reason } };
+    }
+    return { status: 200, body: { success: true, recording: true, goesTo: "EJ's DMs, when the call ends" } };
+  }
+  // Channel privacy before the notice: a start that will be refused must not tell the call
+  // "taking notes" first.
+  let refusal: string | null;
+  try {
+    refusal = await scribeNotesRefusal(client, voice, fromChannelId);
+  } catch (error) {
+    // The notes channel couldn't be looked up just now: say so, nothing announced, try again.
+    return { status: 503, body: { success: false, error: `I didn't start: ${getErrorMessage(error)}. Try again.` } };
+  }
+  if (refusal) {
+    return { status: 403, body: { success: false, error: refusal } };
+  }
+  // Consent first (Codex High): the notice goes to the voice channel's own chat, which everyone
+  // in the call sees, BEFORE anything is captured. No notice, no recording.
+  try {
+    await voice.send({ content: ANNOUNCE_TEXT, allowedMentions: { parse: [] } });
+  } catch (error) {
+    logger.warn('🎙️ Scribe notice failed; not starting:', getErrorMessage(error));
+    const visible = await audienceVisibility(client, guildId, userId, fromChannelId);
+    return {
+      status: 403,
+      body: {
+        success: false,
+        error: `I couldn't post the notes notice in ${placeName(client, voice.id, visible)}'s chat, so I didn't start.`,
+      },
+    };
+  }
   ensureVoiceStateListener(client);
-  // The session posts the notice in the call's own chat before anything is captured, after it
-  // has checked everything that could refuse. No notice, no start.
   const result = await startVoiceScribeSession({
     client,
     channel: voice,
     textChannelId: fromChannelId,
     startedBy: userId,
-    notice: ANNOUNCE_TEXT,
-    record,
   });
   if (!result.ok) {
-    let status = 409;
-    if (result.refusedByPrivacy) {
-      status = 403;
-    }
-    return { status, body: { success: false, error: result.reason ?? 'could not start' } };
+    return { status: 409, body: { success: false, error: result.reason ?? 'could not start' } };
   }
   const visible = await audienceVisibility(client, guildId, userId, fromChannelId);
   const voiceName = placeName(client, voice.id, visible);
-  let summaryGoesTo = placeName(client, fromChannelId, visible);
-  if (record) {
-    summaryGoesTo = "EJ's DMs, with the transcript and audio";
-  }
   return {
     status: 200,
     body: {
       success: true,
       voiceChannel: voiceName,
-      summaryGoesTo,
+      summaryGoesTo: placeName(client, fromChannelId, visible),
       announcedIn: `${voiceName}'s chat`,
-      audioIsBeingKept: record && !result.recordingProblem,
-      problem: result.recordingProblem,
     },
   };
 }
 
 export async function scribeStop(
   client: Client,
-  askedIn: string | null,
+  guildId: string | null,
   userId: string | null,
   fromChannelId: string | undefined
 ): Promise<Result> {
-  const guildId = guildOfCall(askedIn, userId);
   if (!guildId || !isScribeAllowedGuild(guildId)) {
     return { status: 403, body: { success: false, error: ONLY_ROOM_302 } };
   }
@@ -308,7 +322,6 @@ export async function scribeStop(
     status: 200,
     body: {
       success: true,
-      audioGoingToEjDms: live?.recording ?? false,
       summaryPostingTo: placeName(client, live?.textChannelId, await audienceVisibility(client, guildId, userId, fromChannelId)),
       pendingGithubActions: result.pendingCount ?? 0,
     },

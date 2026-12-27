@@ -61,3 +61,14 @@ export function stereoToMonoPcm16(stereo: Buffer): Buffer {
   }
   return mono;
 }
+
+/** A third of the rate and one channel, for keeping speech: each sample averages the six it replaces. */
+export function stereo48kToMono16k(stereo: Buffer): Buffer {
+  const mono = Buffer.alloc(Math.floor(stereo.length / 12) * 2);
+  for (let i = 0; i < mono.length / 2; i++) {
+    let sum = 0;
+    for (let j = 0; j < 6; j++) sum += stereo.readInt16LE(i * 12 + j * 2);
+    mono.writeInt16LE(Math.round(sum / 6), i * 2);
+  }
+  return mono;
+}

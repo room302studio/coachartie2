@@ -19,9 +19,6 @@ export const NO_HUMAN_TIMEOUT_MS = 2 * 60 * 1000;
 /** Auto-stop: hard cap on a single session's wall-clock length, regardless of activity. */
 export const HARD_CAP_MS = 2 * 60 * 60 * 1000;
 
-/** Someone who never pauses is handed over in pieces this long, not held in memory. */
-export const MAX_UTTERANCE_SECONDS = 120;
-
 export function isUtteranceLongEnough(
   durationSeconds: number,
   minSeconds: number = MIN_UTTERANCE_SECONDS
