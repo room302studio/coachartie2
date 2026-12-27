@@ -19,8 +19,8 @@ import { getSyncDb, initializeDb } from '../../../../src/shared/db/client.js';
 import {
   MAX_NOTES_PER_DAY,
   MAX_OPEN_PER_CHANNEL,
+  approveProposal,
   claimJob,
-  finishJob,
   getJob,
   listOpenJobs,
   noteWorker,
@@ -148,12 +148,12 @@ describe('jobs in context', () => {
     await start(here);
     const id = listOpenJobs()[0].id;
     expect(at(here)).toContain('queued, nobody has started on it');
-    claimJob(id);
+    claimJob(id, 'desk');
     expect(at(here)).not.toContain('nobody has started');
-    proposeJob(id, { result: 'Two versions exported.', links: ['https://example.com/v1.mp4'] }, ['A fact.'], () => 'The text.');
+    proposeJob(id, { result: 'Two versions exported.', links: ['https://example.com/v1.mp4'] }, () => 'The text.');
     const block = at(here) ?? '';
     expect(block).toContain('being checked before it is sent');
-    expect(block).not.toMatch(/Two versions|example\.com|The text|A fact/);
+    expect(block).not.toMatch(/Two versions|example\.com|The text/);
   });
 
   it('calls a job stalled once its worker has gone silent', async () => {
@@ -167,7 +167,7 @@ describe('jobs in context', () => {
   it('says what can be taken on from a heartbeat under five minutes old, to people who may ask', () => {
     const now = Date.now();
     expect(workLine(CLIENT, now)).toContain('Nothing is set up to take on a new job');
-    noteWorker(['clip', 'supercut'], 'desk', now);
+    noteWorker(['clip', 'supercut'], now);
     expect(workLine(CLIENT, now + 299_000)).toContain('right now: clip, supercut.');
     expect(workLine(CLIENT, now + 300_000)).toContain('Nothing is set up');
     expect(workLine(STRANGER, now)).toBeNull();
@@ -185,7 +185,8 @@ describe('jobs in context', () => {
   it('keeps finished work and its links in view, so made work is never denied', async () => {
     await start(here);
     const id = listOpenJobs()[0].id;
-    expect(finishJob(id, { result: 'Two versions exported.', links: ['https://example.com/v1.mp4'] }).ok).toBe(true);
+    proposeJob(id, { result: 'Two versions exported.', links: ['https://example.com/v1.mp4'] }, () => 'The text.');
+    expect(approveProposal(id, 1).ok).toBe(true);
     const block = at(here) ?? '';
     expect(block).toContain('done');
     expect(block).toContain('https://example.com/v1.mp4');

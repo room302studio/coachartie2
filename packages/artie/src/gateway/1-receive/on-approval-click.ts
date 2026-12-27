@@ -4,8 +4,8 @@
  * resolves it), then edits the card so the buttons are gone and the outcome (issue link,
  * "skipped", or the error) sits in their place.
  *
- * Send / Not yet on a job's proposed result goes the same way, but the job's own row decides
- * (shared/db/jobs-store.ts), so a second tap or one after a restart finds it already decided.
+ * Send / Not yet on a job's proposed result: the job's own row decides (shared/db/jobs-store.ts),
+ * so a second tap, or one on an old card, changes nothing.
  */
 import { MessageFlags, type ButtonInteraction } from 'discord.js';
 import { logger } from '../../shared/logger.js';
@@ -30,60 +30,48 @@ export async function handleApprovalButton(interaction: ButtonInteraction): Prom
     await interaction.reply({ content: 'Only EJ can approve these.', flags: MessageFlags.Ephemeral });
     return true;
   }
+  if (job) await runJobClick(interaction, job.jobId, job.no, job.choice);
+  if (!parsed) return true;
 
   // A second click while the first is still running (or after it finished) must never touch
   // the card: its "already approved" result would overwrite the first click's issue link.
-  const card = interaction.customId.replace(/:(approve|deny)$/, '');
-  if (inFlight.has(card)) {
+  if (inFlight.has(parsed.pendingId)) {
     await interaction.reply({ content: 'Already on it.', flags: MessageFlags.Ephemeral });
     return true;
   }
-  inFlight.add(card);
+  inFlight.add(parsed.pendingId);
   try {
-    if (job) await runJobClick(interaction, job.jobId, job.no, job.choice);
-    if (parsed) await runApprovalClick(interaction, parsed.pendingId, parsed.choice);
+    await runApprovalClick(interaction, parsed.pendingId, parsed.choice);
   } finally {
-    inFlight.delete(card);
+    inFlight.delete(parsed.pendingId);
   }
   return true;
 }
 
-const inFlight = new Set<string>();
+const inFlight = new Set<number>();
 
-async function runJobClick(
-  interaction: ButtonInteraction,
-  jobId: number,
-  no: number,
-  choice: ApprovalChoice
-): Promise<void> {
+async function runJobClick(interaction: ButtonInteraction, jobId: number, no: number, choice: ApprovalChoice): Promise<void> {
   await interaction.deferUpdate();
-  let line = '◇ Not sent. The job stays open for a person to pick up, and any page linked above stays live.';
+  let line = '◇ Not sent. The job stays open, with nobody on it until a person proposes a result. Any page linked above stays live.';
   let refused: string | null = null;
   if (choice === 'approve') {
     const sent = await sendProposal(interaction.client, jobId, no);
+    line = '◇ Approved, but Discord did not take it. It is retried every five minutes until it goes.';
     if (!sent.ok) refused = sent.error;
     else if (sent.posted) line = '◆ Sent.';
-    else line = '◇ Approved, but Discord did not take it. It is retried every few minutes for a day.';
   } else {
     const back = sendBackProposal(jobId, no);
     if (!back.ok) refused = back.error;
   }
   if (refused !== null) {
-    // Decided already: the card may show how, so it is left alone.
+    // Answered already: the card shows how, so it is left alone.
     await interaction.followUp({ content: refused, flags: MessageFlags.Ephemeral });
     return;
   }
   logger.info(`jobs: J${jobId} proposal ${no} ${choice}: ${line}`);
-  await finishCard(interaction, line, `J${jobId}`);
-}
-
-/** Take the buttons off a card and say how it ended. */
-async function finishCard(interaction: ButtonInteraction, line: string, name: string): Promise<void> {
-  try {
-    await interaction.editReply({ content: `${interaction.message.content}\n${line}`, components: [] });
-  } catch (error) {
-    logger.warn(`Couldn't update approval card ${name}: ${getErrorMessage(error)}`);
-  }
+  await interaction.editReply({ content: `${interaction.message.content}\n${line}`, components: [] }).catch((error: unknown) => {
+    logger.warn(`Couldn't update the card for J${jobId}: ${getErrorMessage(error)}`);
+  });
 }
 
 async function runApprovalClick(
@@ -134,5 +122,9 @@ async function runApprovalClick(
   logger.info(`⏸️ Approval card #${parsed.pendingId} ${parsed.choice}: ${line}`);
   // Buttons go either way: approve claims the row before it runs, so a retry would only ever
   // read "already approved". A failed run is re-queued by asking Artie again.
-  await finishCard(interaction, line, `#${parsed.pendingId}`);
+  try {
+    await interaction.editReply({ content: `${interaction.message.content}\n${line}`, components: [] });
+  } catch (error) {
+    logger.warn(`⏸️ Couldn't update approval card #${parsed.pendingId}: ${getErrorMessage(error)}`);
+  }
 }

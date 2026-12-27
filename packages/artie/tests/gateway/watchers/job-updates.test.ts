@@ -8,7 +8,6 @@ import { OWNER_USER_ID } from '../../../src/shared/config/owner.js';
 import { getSyncDb, initializeDb } from '../../../src/shared/db/client.js';
 import {
   claimJob,
-  finishJob,
   getJob,
   listOpenJobs,
   noteWorker,
@@ -18,15 +17,19 @@ import {
   startJob,
 } from '../../../src/shared/db/jobs-store.js';
 import {
+  finishText,
   postFinished,
   runJobUpdates,
   sendJobUpdates,
 } from '../../../src/gateway/watchers/job-updates.js';
-import { finishJobRoute, listOpenJobsRoute, setJobStatusRoute } from '../../../src/gateway/routes/jobs.js';
+import { listOpenJobsRoute, sendProposal, setJobStatusRoute } from '../../../src/gateway/routes/jobs.js';
 
 // Saving to memory is tests/engine/memory/remember-job.test.ts; here, only that it is asked for.
 vi.mock('../../../src/engine/api.js', () => ({ rememberFinishedJob: vi.fn(async () => 1) }));
 import { rememberFinishedJob } from '../../../src/engine/api.js';
+// Never the real alert script: it pages a phone.
+vi.mock('../../../src/shared/anomalywatch.js', () => ({ reportToAnomalywatch: vi.fn(async () => 'logged') }));
+import { reportToAnomalywatch } from '../../../src/shared/anomalywatch.js';
 
 const MIN = 60 * 1000;
 const T0 = Date.parse('2026-12-22T15:00:00Z'); // 10:00 Eastern
@@ -76,6 +79,13 @@ function begin(at: number = T0, channelId = 'edit-room'): number {
   return result.row.id;
 }
 
+/** A result is proposed and the owner sends it. */
+async function finish(client: never, id: number, input: { result: string; links?: string[]; failed?: boolean }, at = Date.now()) {
+  const proposed = proposeJob(id, input, finishText, at);
+  if (!proposed.ok) throw new Error(proposed.error);
+  return sendProposal(client, id, proposed.row.proposal_no, at);
+}
+
 beforeAll(() => {
   initializeDb();
 });
@@ -103,7 +113,7 @@ describe('update schedule', () => {
   });
 
   it('after a gap (a restart) sends one update, not the ones it missed, and does not repeat', async () => {
-    claimJob(begin(), null, T0);
+    setJobStatus(begin(), 'cutting', T0);
     const before = fakeClient();
     await sendJobUpdates(before.client, T0 + 15 * MIN);
     expect(before.posts).toHaveLength(1);
@@ -147,9 +157,9 @@ describe('update schedule', () => {
 
   it('says so when there is nothing new, instead of implying progress', async () => {
     const id = begin();
-    claimJob(id, null, T0);
     const { client, posts } = fakeClient();
 
+    getSyncDb().run(`UPDATE jobs SET claimed_at = ${T0}`);
     await sendJobUpdates(client, T0 + 15 * MIN);
     expect(posts[0].content).toContain('we have no progress to report yet');
 
@@ -217,125 +227,85 @@ describe('update schedule', () => {
 
 describe('a worker that goes silent', () => {
   const at = (minute: number) => T0 + minute * MIN;
-  const stalls = (d: ReturnType<typeof fakeClient>) => ({
-    posts: d.posts.filter((p) => p.content.includes('it has stalled and we are looking at it.')).length,
-    dms: d.dms.filter((text) => text.includes('has stalled')).length,
-  });
+  const STALLED = 'it has stalled. Nobody is working on it right now.';
 
   function claimed(start = T0): number {
     resetJobsStoreState(start - 60 * MIN);
     const id = begin(start);
-    noteWorker(['clip'], 'desk', start);
+    noteWorker(['clip'], start);
     expect(claimJob(id, 'desk', start).ok).toBe(true);
     return id;
   }
 
-  it('is told once to the channel and the owner, and nothing else is said until it is back', async () => {
+  it('is said in the updates while it lasts, and to the owner when the updates run out', async () => {
     claimed();
     const d = fakeClient();
-    await runJobUpdates(d.client, at(4));
-    expect(stalls(d)).toEqual({ posts: 0, dms: 0 });
-    for (let minute = 5; minute <= 240; minute += 5) await runJobUpdates(d.client, at(minute));
-    expect(stalls(d)).toEqual({ posts: 1, dms: 1 });
-    expect(d.posts).toHaveLength(1);
-
-    noteWorker(['clip'], 'other', at(241));
-    await runJobUpdates(d.client, at(241));
-    expect(d.posts).toHaveLength(1);
-    noteWorker(['clip'], 'desk', at(242));
-    await runJobUpdates(d.client, at(242));
-    expect(d.posts).toHaveLength(2);
-    expect(d.posts[1].content).toContain('we have no progress to report yet.');
-    // A second silence is a new stall.
-    await runJobUpdates(d.client, at(250));
-    expect(stalls(d)).toEqual({ posts: 2, dms: 2 });
+    noteWorker(['clip'], at(12));
+    await runJobUpdates(d.client, at(15));
+    expect(d.posts[0].content).toContain('we have no progress to report yet.');
+    await runJobUpdates(d.client, at(30));
+    expect(d.posts[1].content).toContain(STALLED);
+    noteWorker(['clip'], at(58));
+    await runJobUpdates(d.client, at(60));
+    expect(d.posts[2].content).not.toContain('stalled');
+    await runJobUpdates(d.client, at(240));
+    expect(d.posts).toHaveLength(4);
+    expect(d.dms.filter((text) => text.includes('Its worker, desk, has gone silent.'))).toHaveLength(1);
   });
 
-  it('a restart of Artie is not a stall, and does not repeat or forget one', async () => {
+  it('a restart of Artie is not a stall until the worker has had its five minutes', async () => {
     claimed();
     const d = fakeClient();
-    resetJobsStoreState(at(20)); // up again, and has heard from nobody
-    await runJobUpdates(d.client, at(24));
-    expect(stalls(d)).toEqual({ posts: 0, dms: 0 });
-    expect(d.posts).toHaveLength(1); // the 15 minute update
-    await runJobUpdates(d.client, at(25));
-    expect(stalls(d)).toEqual({ posts: 1, dms: 1 });
-
-    resetJobsStoreState(at(60));
-    await runJobUpdates(d.client, at(61));
-    await runJobUpdates(d.client, at(66));
-    expect(stalls(d)).toEqual({ posts: 1, dms: 1 });
-    expect(d.posts).toHaveLength(2);
-  });
-
-  it('holds the owner DM through quiet hours, and drops it if the worker is back by then', async () => {
-    claimed(NIGHT);
-    const d = fakeClient();
-    await runJobUpdates(d.client, NIGHT + 10 * MIN);
-    expect(stalls(d)).toEqual({ posts: 1, dms: 0 });
-    await runJobUpdates(d.client, T0);
-    expect(stalls(d)).toEqual({ posts: 1, dms: 1 });
-
-    getSyncDb().run('DELETE FROM jobs');
-    claimed(NIGHT);
-    const back = fakeClient();
-    await runJobUpdates(back.client, NIGHT + 10 * MIN);
-    noteWorker(['clip'], 'desk', T0);
-    await runJobUpdates(back.client, T0);
-    expect(stalls(back)).toEqual({ posts: 1, dms: 0 });
+    resetJobsStoreState(at(13)); // up again, and has heard from nobody
+    await runJobUpdates(d.client, at(15));
+    expect(d.posts[0].content).not.toContain('stalled');
+    await runJobUpdates(d.client, at(30));
+    expect(d.posts[1].content).toContain(STALLED);
   });
 
   it('is over once someone reports on the job, and never applies to a person or a waiting result', async () => {
     const id = claimed();
     const d = fakeClient();
-    await runJobUpdates(d.client, at(10));
     setJobStatus(id, 'a person is cutting it', at(12));
-    await runJobUpdates(d.client, at(30));
-    await runJobUpdates(d.client, at(60));
-    expect(stalls(d)).toEqual({ posts: 1, dms: 1 });
-    expect(d.posts[1].content).toContain('a person is cutting it');
+    await runJobUpdates(d.client, at(15));
+    expect(d.posts[0].content).toContain('a person is cutting it');
 
     getSyncDb().run('DELETE FROM jobs');
-    claimJob(begin(), null, T0);
-    proposeJob(claimed(), { result: 'Ready.' }, [], () => 'text', T0);
+    setJobStatus(begin(), 'by hand', T0);
+    proposeJob(claimed(), { result: 'Ready.' }, () => 'text', T0);
     const calm = fakeClient();
     await runJobUpdates(calm.client, at(30));
     expect(calm.posts).toHaveLength(2);
-    expect(stalls(calm)).toEqual({ posts: 0, dms: 0 });
+    expect(calm.posts.map((p) => p.content).join()).not.toContain('stalled');
   });
 });
 
 describe('finishing', () => {
-  it('a finish Discord refuses for a day is told to the owner once, not dropped silently', async () => {
+  it('a finish Discord refuses is tried until it goes, and reported', async () => {
     const id = begin();
-    finishJob(id, { result: 'Ready.' }, T0);
-    const d = fakeClient(async () => {
+    const down = fakeClient(async () => {
       throw new Error('discord down');
     });
-    const lost = () => d.dms.filter((text) => text.includes(`J${id} "Recut of the intro" never went out`)).length;
-    await runJobUpdates(d.client, T0 + 24 * 60 * MIN);
-    expect(lost()).toBe(0);
-    await runJobUpdates(d.client, T0 + 24 * 60 * MIN + 5 * MIN);
-    await runJobUpdates(d.client, T0 + 24 * 60 * MIN + 10 * MIN);
-    expect(lost()).toBe(1);
+    expect(await finish(down.client, id, { result: 'Ready.' }, T0)).toEqual({ ok: true, posted: false });
+    await runJobUpdates(down.client, T0 + 3 * 24 * 60 * MIN);
+    expect(vi.mocked(reportToAnomalywatch).mock.calls.at(-1)?.[2]).toEqual({ kind: `job-finish:${id}` });
+    const up = fakeClient();
+    await runJobUpdates(up.client, T0 + 3 * 24 * 60 * MIN + 5 * MIN);
+    await runJobUpdates(up.client, T0 + 3 * 24 * 60 * MIN + 10 * MIN);
+    expect(up.posts).toHaveLength(1);
   });
-
 
   it('posts the result once with its links, and no update after it', async () => {
     const id = begin();
     const { client, posts } = fakeClient();
-    const done = await finishJobRoute(client, String(id), {
-      result: 'Two versions are ready.',
-      links: ['https://example.com/v1.mp4'],
-    });
-    expect(done.status).toBe(200);
-    expect(done.body.posted).toBe(true);
+    const done = await finish(client, id, { result: 'Two versions are ready.', links: ['https://example.com/v1.mp4'] });
+    expect(done).toEqual({ ok: true, posted: true });
     await postFinished(client);
     await runJobUpdates(client, Date.now() + 15 * MIN);
     expect(posts).toHaveLength(1);
-    expect(posts[0].content).toContain('"Recut of the intro" is done: Two versions are ready.');
+    expect(posts[0].content).toContain(`J${id} "Recut of the intro" is done: Two versions are ready.`);
     expect(posts[0].content).toContain('https://example.com/v1.mp4');
-    expect((await finishJobRoute(client, String(id), { result: 'again' })).status).toBe(400);
+    expect(proposeJob(id, { result: 'again' }, finishText).ok).toBe(false);
   });
 
   it('still posts in a channel he can write in but not read back', async () => {
@@ -343,42 +313,24 @@ describe('finishing', () => {
     const { client, posts } = fakeClient(undefined, async () => {
       throw Object.assign(new Error('Missing Access'), { code: 50001 });
     });
-    expect((await finishJobRoute(client, String(id), { result: 'Ready.' })).body.posted).toBe(true);
+    expect(await finish(client, id, { result: 'Ready.' })).toEqual({ ok: true, posted: true });
     await runJobUpdates(client);
     expect(posts).toHaveLength(1);
   });
 
-  it('a failure is said as one, and a refused post is retried by the loop', async () => {
+  it('a failure is said as one', async () => {
     const id = begin();
-    const broken = fakeClient(async () => {
-      throw new Error('discord down');
-    });
-    const failed = await finishJobRoute(broken.client, String(id), { result: 'The source file is missing.', failed: true });
-    expect(failed.body.posted).toBe(false);
     const { client, posts } = fakeClient();
-    await runJobUpdates(client);
-    await runJobUpdates(client);
-    expect(posts).toHaveLength(1);
-    expect(posts[0].content).toContain('We could not finish "Recut of the intro": The source file is missing.');
+    await finish(client, id, { result: 'The source file is missing.', failed: true });
+    expect(posts[0].content).toContain(`We could not finish J${id} "Recut of the intro": The source file is missing.`);
+    expect(getJob(id)?.status).toBe('failed');
   });
-});
 
-describe('memory', () => {
-  it('hands the finished job and its facts to memory, and a memory failure does not undo the finish', async () => {
+  it('hands the finished job to memory, and a memory failure does not undo the finish', async () => {
     const id = begin();
     vi.mocked(rememberFinishedJob).mockRejectedValueOnce(new Error('memory down'));
-    const done = await finishJobRoute(fakeClient().client, String(id), { result: 'Ready.', facts: [' At 2:10 the music starts. ', ''] });
-    expect(done.status).toBe(200);
-    expect(vi.mocked(rememberFinishedJob).mock.calls.at(-1)).toMatchObject([{ id, status: 'done' }, ['At 2:10 the music starts.']]);
-  });
-
-  it('refuses bad facts before closing the job', async () => {
-    const id = begin();
-    const { client } = fakeClient();
-    for (const facts of ['one', ['x'.repeat(401)], Array(41).fill('x')]) {
-      expect((await finishJobRoute(client, String(id), { result: 'Ready.', facts })).status).toBe(400);
-    }
-    expect(getJob(id)?.status).toBe('open');
+    expect((await finish(fakeClient().client, id, { result: 'Ready.' })).ok).toBe(true);
+    expect(vi.mocked(rememberFinishedJob).mock.calls.at(-1)).toMatchObject([{ id, status: 'done' }]);
   });
 });
 
@@ -390,8 +342,7 @@ describe('worker routes', () => {
     expect(setJobStatusRoute(String(id), {}).status).toBe(400);
     expect(setJobStatusRoute('nope', { text: 'x' }).status).toBe(400);
     expect(setJobStatusRoute('9999', { text: 'x' }).status).toBe(400);
-    expect(finishJob(id, { result: 'done', links: ['javascript:alert(1)'] }).ok).toBe(false);
-    expect(finishJob(id, { result: 'x'.repeat(601) }).ok).toBe(false);
-    expect(getJob(id)?.status).toBe('open');
+    expect(setJobStatusRoute(String(id), { text: 'see ||this||' }).status).toBe(400);
+    expect(setJobStatusRoute(String(id), { text: 'see [this](https://example.com)' }).status).toBe(400);
   });
 });

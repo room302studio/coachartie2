@@ -13,7 +13,6 @@
 
 import { isOwner } from '../../../shared/config/owner.js';
 import {
-  isHeldBack,
   isStalled,
   jobState,
   linksOf,
@@ -55,9 +54,7 @@ function jobLine(job: JobRow, now: number, everywhere: boolean): string {
       status = 'a result is in and is being checked before it is sent';
       if (everywhere) status = 'a result is waiting for Send or Not yet on its card in this DM';
     } else if (isStalled(job, now)) {
-      status = 'stalled, nobody is working on it right now and we are looking at it';
-    } else if (isHeldBack(job)) {
-      status = 'we are still working on it';
+      status = 'stalled, nobody is working on it right now';
     } else if (job.status_text && job.status_at !== null) {
       status = `latest status (${span(now - job.status_at)} ago): ${job.status_text}`;
     }
