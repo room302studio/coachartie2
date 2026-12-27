@@ -1,7 +1,8 @@
 /**
  * What an open job's channel hears while the work runs (shared/db/jobs-store.ts), with no model
  * call: an update at each of UPDATE_MINUTES after the start, and the finish or failure once. The
- * owner gets a DM when someone else starts a job, and when one is still open after the last update.
+ * owner gets a DM when someone else starts a job, when a result is waiting for their yes (with
+ * Send / Not yet buttons), and when a job is still open after the last update.
  *
  * Called on every tick of the five-minute loop (ej-asks-loop.ts), next to relay, so it runs
  * with the classifier off and under the kill switch: these are answers to something a person
@@ -10,16 +11,25 @@
  * Never twice: each message is claimed in the row before it is sent, and a failed send gives
  * the claim back. A restart therefore repeats nothing, and update times missed while down are
  * covered by one message. The cost: a crash between claim and send drops that one message.
- * An update for a channel that is gone or closed to him is not retried.
+ * An update for a channel that is gone or closed to him is not retried. A send can fail after
+ * Discord took it, so a finish looks for itself in the channel before it is posted.
  *
  * Honest: the update carries the latest status line as written. When nothing new has been
- * reported since the last update, it says that.
+ * reported since the last update, it says that. A job nobody has taken on is queued, and a result
+ * waiting for the owner is being checked; neither is called progress.
  *
  * Quiet hours (23:00 to 10:00 Eastern): channel posts still go out, silently (no notification),
  * because going quiet is the failure this fixes. The owner's DM waits until 10:00, like relay.
  */
 
-import { MessageFlags, RESTJSONErrorCodes, type Client } from 'discord.js';
+import {
+  MessageFlags,
+  RESTJSONErrorCodes,
+  type Client,
+  type MessageCreateOptions,
+  type SendableChannels,
+} from 'discord.js';
+import { jobApprovalRow } from '../../shared/approval-buttons.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { isQuietHours } from '../../shared/eastern-day.js';
 import { logger } from '../../shared/logger.js';
@@ -30,10 +40,15 @@ import {
   claimOwnerNotice,
   claimUpdate,
   finishedUnposted,
+  getJob,
+  isHeldBack,
+  jobState,
   jobsNeedingUpdate,
   jobsToAnnounceToOwner,
+  jobsToApprove,
   jobsToTellOwner,
   linksOf,
+  proposalOf,
   releaseFinishPost,
   releaseOwnerNotice,
   releaseUpdate,
@@ -55,10 +70,19 @@ function tagOf(job: JobRow): string {
 
 /** The update for an open job. `now` is when it is sent; the elapsed time is the real one. Pure. */
 function updateText(job: JobRow, now: number): string {
-  const head = `◆ ${tagOf(job)}"${job.title}", ${span(now - job.created_at)} in:`;
+  const state = jobState(job);
+  let head = `◆ ${tagOf(job)}"${job.title}", ${span(now - job.created_at)} in:`;
   let body: string;
   const lastUpdate = job.last_update_at ?? 0;
-  if (job.status_text && job.status_at !== null && job.status_at > lastUpdate) {
+  if (state === 'queued') {
+    head = `◆ ${tagOf(job)}"${job.title}", asked for ${span(now - job.created_at)} ago:`;
+    body = 'it is queued. Work on it has not started yet.';
+  } else if (state === 'awaiting_approval') {
+    // True of a failure too, which is also checked before it is said.
+    body = 'we have a result and are checking it before we send it.';
+  } else if (isHeldBack(job)) {
+    body = 'we checked a first result and are not sending it yet.';
+  } else if (job.status_text && job.status_at !== null && job.status_at > lastUpdate) {
     body = job.status_text;
   } else if (job.status_text && job.status_at !== null) {
     body = `we have no new progress to report since the last update. The last word, ${span(now - job.status_at)} ago: ${job.status_text}`;
@@ -73,7 +97,7 @@ function updateText(job: JobRow, now: number): string {
 }
 
 /** The one post when a job closes. Pure. */
-function finishText(job: JobRow): string {
+export function finishText(job: JobRow): string {
   let text: string;
   if (job.status === 'failed') {
     text = `◆ ${tagOf(job)}We could not finish "${job.title}": ${job.result ?? ''}`;
@@ -94,10 +118,30 @@ function startedText(job: JobRow, now: number): string {
 
 function ownerText(job: JobRow, now: number): string {
   let status = 'No status was ever reported.';
-  if (job.status_text && job.status_at !== null) {
+  if (jobState(job) === 'awaiting_approval') {
+    status = 'A result is waiting for your Send or Not yet.';
+  } else if (job.status_text && job.status_at !== null) {
     status = `Last status, ${span(now - job.status_at)} ago: ${job.status_text}`;
   }
   return `◇ J${job.id} "${job.title}" in <#${job.channel_id}> for <@${job.requester_id}> is still open after ${span(now - job.created_at)}. Scheduled updates there have stopped. ${status}`;
+}
+
+/**
+ * A proposed result, for the owner's yes: the message itself, as it would be posted, over two
+ * buttons. Discord hides a ||spoiler|| and the address behind a [masked](link), so a message
+ * with either also comes as plain text.
+ */
+function proposalCard(job: JobRow): MessageCreateOptions {
+  const text = proposalOf(job)?.text ?? '';
+  const card: MessageCreateOptions = {
+    content: `◇ J${job.id}, to go out in <#${job.channel_id}>. Send posts exactly this:\n\n${text}`,
+    components: [jobApprovalRow(job.id, job.proposal_no)],
+    allowedMentions: { parse: [] },
+  };
+  if (/\|\||\]\(/.test(text)) {
+    card.files = [{ attachment: Buffer.from(text, 'utf8'), name: `J${job.id}-as-written.txt` }];
+  }
+  return card;
 }
 
 class CannotPost extends Error {}
@@ -113,17 +157,37 @@ function isPermanent(error: unknown): boolean {
   );
 }
 
+/** This job's finish is in the channel already, from a send that looked like it failed. */
+async function isPosted(client: Client, channel: SendableChannels, job: JobRow, text: string): Promise<boolean> {
+  const recent = await channel.messages.fetch({ limit: 50 }).catch((error: unknown) => {
+    // Closed to reading but maybe not to posting: the send decides. Anything else is retried.
+    if (isPermanent(error)) return null;
+    throw error;
+  });
+  if (!recent) return false;
+  // A minute's grace: Discord's clock is not this one.
+  const since = (job.finished_at ?? 0) - 60 * 1000;
+  return recent.some((m) => m.author.id === client.user?.id && m.createdTimestamp >= since && m.content === text.trim());
+}
+
 /** Post in the job's own channel. Only the requester can be pinged, whatever the text holds. */
-async function post(client: Client, job: JobRow, text: string, now: number): Promise<void> {
+async function post(client: Client, job: JobRow, text: string, now: number, finish = false): Promise<void> {
   const channel = await client.channels.fetch(job.channel_id);
-  if (!channel || !channel.isTextBased() || !('send' in channel)) {
+  if (!channel || !channel.isSendable()) {
     throw new CannotPost(`job ${job.id}: its channel is not one that can be posted in`);
   }
   let users: string[] = [];
   if (canTag(job.requester_id)) users = [job.requester_id];
   let flags: MessageFlags.SuppressNotifications[] = [];
   if (isQuietHours(new Date(now))) flags = [MessageFlags.SuppressNotifications];
-  await channel.send({ content: text, allowedMentions: { parse: [], users }, flags });
+  const message: MessageCreateOptions = { content: text, allowedMentions: { parse: [], users }, flags };
+  if (finish) {
+    if (await isPosted(client, channel, job, text)) return;
+    // discord.js resends on a timeout; with this Discord keeps only one.
+    message.nonce = `job-finish-${job.id}`;
+    message.enforceNonce = true;
+  }
+  await channel.send(message);
 }
 
 /** Announce each closed job once, in its channel. Never throws. */
@@ -132,7 +196,8 @@ export async function postFinished(client: Client, now: number = Date.now()): Pr
   for (const job of finishedUnposted(now)) {
     if (!claimFinishPost(job.id, now)) continue;
     try {
-      await post(client, job, finishText(job), now);
+      // An approved proposal goes out as the owner read it.
+      await post(client, job, proposalOf(job)?.text ?? finishText(job), now, true);
       sent++;
     } catch (error) {
       releaseFinishPost(job.id);
@@ -168,20 +233,28 @@ async function tellOwner(
   client: Client,
   jobs: JobRow[],
   notice: OwnerNotice,
-  textOf: (job: JobRow, now: number) => string,
+  messageOf: (job: JobRow, now: number) => string | MessageCreateOptions,
   now: number
 ): Promise<void> {
   if (isQuietHours(new Date(now))) return;
   for (const job of jobs) {
     if (!claimOwnerNotice(job.id, notice, now)) continue;
+    // Read again: it may have closed, or its result been replaced, while an earlier DM was sent.
+    const current = getJob(job.id);
+    if (!current || current.status !== 'open') continue;
     try {
       const owner = await client.users.fetch(OWNER_USER_ID);
-      await owner.send(textOf(job, now));
+      await owner.send(messageOf(current, now));
     } catch (error) {
       releaseOwnerNotice(job.id, notice);
       logger.warn(`jobs: owner DM for J${job.id} failed, will retry`, error);
     }
   }
+}
+
+/** Send the owner the card for each result waiting on their yes. Never throws. */
+export async function sendProposalCards(client: Client, now: number = Date.now()): Promise<void> {
+  await tellOwner(client, jobsToApprove(), 'proposal_told_at', proposalCard, now);
 }
 
 /** Everything due now: finishes first, so a job that just closed gets no stale update. */
@@ -190,6 +263,7 @@ export async function runJobUpdates(client: Client, now: number = Date.now()): P
     await postFinished(client, now);
     await sendJobUpdates(client, now);
     await tellOwner(client, jobsToAnnounceToOwner(OWNER_USER_ID), 'start_told_at', startedText, now);
+    await sendProposalCards(client, now);
     await tellOwner(client, jobsToTellOwner(), 'owner_told_at', ownerText, now);
   } catch (error) {
     logger.warn('jobs: update pass failed', error);

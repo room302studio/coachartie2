@@ -1,6 +1,4 @@
 import { RegisteredCapability } from '../registry.js';
-import { isOwner } from '../../../shared/config/owner.js';
-import { findByUserId } from '../../../shared/identity.js';
 import { isSmsChannelKey } from '../../../shared/sms-history.js';
 import {
   MAX_BRIEF_CHARS,
@@ -11,7 +9,7 @@ import {
   startJob,
 } from '../../../shared/db/jobs-store.js';
 import { destinationFor } from '../../privacy.js';
-import { jobsBlock, jobsVisibleAt } from '../../3-context/sources/jobs.js';
+import { jobsBlock, jobsVisibleAt, mayStartJobs } from '../../3-context/sources/jobs.js';
 
 // =====================================================
 // JOBS: work someone asked for that takes longer than a reply (shared/db/jobs-store.ts).
@@ -65,8 +63,8 @@ export const jobsCapability: RegisteredCapability = {
   },
   supportedActions: ['start', 'note', 'list'],
   description:
-    'Work that takes longer than a reply (an edit, a batch of clips, a render): start records it so it gets done and tracked; note adds a change or detail to an open job in this channel (edit notes go here, not to relay, and are not counted against relay). ' +
-    `Start it in the same turn you say work is starting. Updates then post in this channel on their own at ${UPDATE_MINUTES.join(', ')} minutes and when it finishes, so do not promise a finish time. ` +
+    'Work that takes longer than a reply (an edit, a batch of clips, a render): start records it and puts it in the queue, where it waits until someone takes it on; note adds a change or detail to an open job in this channel (edit notes go here, not to relay, and are not counted against relay). ' +
+    `Call start in the same turn you say we will take it on. It is queued, not started: say work has begun only when the job's own record says so. Updates then post in this channel on their own at ${UPDATE_MINUTES.join(', ')} minutes and when it finishes, so do not promise a finish time. ` +
     'This channel\'s open and recently finished jobs are already in your context; list repeats them.',
   examples: [
     '<capability name="jobs" action="start" title="Recut of the intro" brief="Trim the first 20 seconds, keep the title card, export 16:9 and 9:16." />',
@@ -90,7 +88,7 @@ export const jobsCapability: RegisteredCapability = {
     }
     // A job makes Artie post here for hours and puts work on the owner's desk, so it is for the
     // owner and the people linked by hand (shared/identity.ts), not every member of a server.
-    if (!isOwner(callerId) && !findByUserId(callerId)) {
+    if (!mayStartJobs(callerId)) {
       return "❌ Not started: I can only take on tracked work for people EJ has set up with me. Tell them that plainly; relay can pass a request to EJ.";
     }
 
@@ -103,7 +101,7 @@ export const jobsCapability: RegisteredCapability = {
         brief: String(params.brief ?? ''),
       });
       if (!result.ok) return `❌ ${result.error}`;
-      return `✅ Started J${result.row.id} "${result.row.title}". Tell them, as "we", that it has started and that updates will post here at ${UPDATE_MINUTES.join(', ')} minutes and when it is done. Nothing has been made yet: don't say otherwise, and don't promise a finish time.`;
+      return `◆ Queued J${result.row.id} "${result.row.title}". Tell them, as "we", that it is queued and that updates will post here at ${UPDATE_MINUTES.join(', ')} minutes and when it is done. Nobody has started on it yet: don't say it has started or is being worked on, and don't promise a finish time.`;
     }
 
     const id = parseId(params.id);

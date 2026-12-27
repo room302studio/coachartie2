@@ -7,6 +7,7 @@ import { MessageFlags } from 'discord.js';
 import { OWNER_USER_ID } from '../../../src/shared/config/owner.js';
 import { getSyncDb, initializeDb } from '../../../src/shared/db/client.js';
 import {
+  claimJob,
   finishJob,
   getJob,
   listOpenJobs,
@@ -37,13 +38,14 @@ interface Sent {
   flags: number[];
 }
 
-function fakeClient(send: (m: Sent) => Promise<void> = async () => undefined) {
+function fakeClient(send: (m: Sent) => Promise<void> = async () => undefined, history: () => Promise<never[]> = async () => []) {
   const posts: Sent[] = [];
   const dms: string[] = [];
   const client = {
     channels: {
       fetch: async (channelId: string) => ({
-        isTextBased: () => true,
+        isSendable: () => true,
+        messages: { fetch: history },
         send: async (options: Omit<Sent, 'channelId'>) => {
           const message = { channelId, ...options };
           await send(message);
@@ -77,7 +79,7 @@ beforeEach(() => {
 
 describe('update schedule', () => {
   it('posts at 15, 30, 60, 120 and 240 minutes, once each, in the job channel, tagging the requester', async () => {
-    begin();
+    setJobStatus(begin(), 'cutting', T0);
     const { client, posts } = fakeClient();
     const sentAt: number[] = [];
     for (let minute = 0; minute <= 300; minute += 5) {
@@ -92,7 +94,7 @@ describe('update schedule', () => {
   });
 
   it('after a gap (a restart) sends one update, not the ones it missed, and does not repeat', async () => {
-    begin();
+    claimJob(begin(), T0);
     const before = fakeClient();
     await sendJobUpdates(before.client, T0 + 15 * MIN);
     expect(before.posts).toHaveLength(1);
@@ -136,6 +138,7 @@ describe('update schedule', () => {
 
   it('says so when there is nothing new, instead of implying progress', async () => {
     const id = begin();
+    claimJob(id, T0);
     const { client, posts } = fakeClient();
 
     await sendJobUpdates(client, T0 + 15 * MIN);
@@ -150,6 +153,17 @@ describe('update schedule', () => {
     await sendJobUpdates(client, T0 + 60 * MIN);
     expect(posts[2].content).toContain('we have no new progress to report since the last update');
     expect(posts[2].content).toContain('40 min ago');
+  });
+
+  it('a job nobody has taken on is queued, and never described as under way', async () => {
+    begin();
+    const { client, posts } = fakeClient();
+    await sendJobUpdates(client, T0 + 15 * MIN);
+    await sendJobUpdates(client, T0 + 240 * MIN);
+    for (const post of posts) {
+      expect(post.content).toContain('it is queued. Work on it has not started yet.');
+      expect(post.content).not.toMatch(/ in:|progress/);
+    }
   });
 
   it('tells the owner once after the last update, and stops', async () => {
@@ -208,6 +222,16 @@ describe('finishing', () => {
     expect(posts[0].content).toContain('"Recut of the intro" is done: Two versions are ready.');
     expect(posts[0].content).toContain('https://example.com/v1.mp4');
     expect((await finishJobRoute(client, String(id), { result: 'again' })).status).toBe(400);
+  });
+
+  it('still posts in a channel he can write in but not read back', async () => {
+    const id = begin();
+    const { client, posts } = fakeClient(undefined, async () => {
+      throw Object.assign(new Error('Missing Access'), { code: 50001 });
+    });
+    expect((await finishJobRoute(client, String(id), { result: 'Ready.' })).body.posted).toBe(true);
+    await runJobUpdates(client);
+    expect(posts).toHaveLength(1);
   });
 
   it('a failure is said as one, and a refused post is retried by the loop', async () => {
