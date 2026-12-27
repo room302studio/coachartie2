@@ -3,8 +3,11 @@
  *
  *   GET  /api/jobs                 open jobs, each with its brief, notes and state: queued,
  *                                  working, awaiting_approval or sent_back
- *   POST /api/jobs/worker/heartbeat {can}                    a worker is there, and what it can do
- *   POST /api/jobs/:id/claim       {}                        take it on; 409 if someone has
+ *   POST /api/jobs/worker/heartbeat {can, worker?}           a worker is there, and what it can do
+ *   POST /api/jobs/:id/claim       {worker?}                 take it on; 409 if someone has, unless
+ *                                  it was this same named worker. A named worker that then goes
+ *                                  silent has its jobs called stalled, so it must send its name
+ *                                  with its heartbeats too
  *   POST /api/jobs/:id/status      {text}                     the latest word on how it is going
  *   POST /api/jobs/:id/finish      {result, links?, failed?, facts?}
  *                                  close it; posted once in its channel and kept in his memory
@@ -35,6 +38,7 @@ import {
   claimJob,
   finishJob,
   getJob,
+  isShortName,
   jobState,
   linksOf,
   listOpenJobs,
@@ -110,17 +114,33 @@ export async function sendProposal(
   return { ok: true, posted };
 }
 
-export function heartbeatRoute(body: { can?: unknown } | undefined, now: number = Date.now()): ApiResult {
-  if (!noteWorker(body?.can, now)) {
+const WORKER_ERROR: ApiResult = { status: 400, body: { success: false, error: 'worker: a short name' } };
+
+/** The worker's name, null when none was given, undefined when it isn't a short name. */
+function parseWorker(raw: unknown): string | null | undefined {
+  if (raw === undefined || raw === null) return null;
+  if (isShortName(raw)) return raw;
+  return undefined;
+}
+
+export function heartbeatRoute(
+  body: { can?: unknown; worker?: unknown } | undefined,
+  now: number = Date.now()
+): ApiResult {
+  const worker = parseWorker(body?.worker);
+  if (worker === undefined) return WORKER_ERROR;
+  if (!noteWorker(body?.can, worker, now)) {
     return { status: 400, body: { success: false, error: 'can: a list of up to 20 short names' } };
   }
   return { status: 200, body: { success: true } };
 }
 
-export function claimJobRoute(rawId: string): ApiResult {
+export function claimJobRoute(rawId: string, body?: { worker?: unknown }, now: number = Date.now()): ApiResult {
   const id = parseId(rawId);
   if (id === null) return { status: 400, body: { success: false, error: 'id' } };
-  const result = claimJob(id);
+  const worker = parseWorker(body?.worker);
+  if (worker === undefined) return WORKER_ERROR;
+  const result = claimJob(id, worker, now);
   if (!result.ok) return { status: 409, body: { success: false, error: result.error } };
   return { status: 200, body: { success: true, job: wireJob(result.row) } };
 }
@@ -182,7 +202,7 @@ export function createJobsRouter(client: Client): Router {
   const router = Router();
   router.get('/jobs', (_req: Request, res: Response) => sendResult(res, listOpenJobsRoute()));
   router.post('/jobs/worker/heartbeat', (req: Request, res: Response) => sendResult(res, heartbeatRoute(req.body)));
-  router.post('/jobs/:id/claim', (req: Request, res: Response) => sendResult(res, claimJobRoute(req.params.id)));
+  router.post('/jobs/:id/claim', (req: Request, res: Response) => sendResult(res, claimJobRoute(req.params.id, req.body)));
   router.post('/jobs/:id/propose', async (req: Request, res: Response) =>
     sendResult(res, await proposeJobRoute(client, req.params.id, req.body))
   );

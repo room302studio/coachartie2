@@ -106,7 +106,23 @@ beforeEach(() => {
 describe('worker routes', () => {
   it('a heartbeat names what the worker can do', () => {
     expect(heartbeatRoute({ can: ['clip'] }).status).toBe(200);
+    expect(heartbeatRoute({ can: ['clip'], worker: 'desk' }).status).toBe(200);
+    expect(heartbeatRoute({ can: ['clip'], worker: 'a: b' }).status).toBe(400);
     expect(heartbeatRoute(undefined).status).toBe(400);
+  });
+
+  it('a named worker can claim its own job again, and nobody else can', () => {
+    const id = begin();
+    expect(claimJobRoute(id, { worker: '' }).status).toBe(400);
+    expect(claimJobRoute(id, { worker: 'desk' })).toMatchObject({ status: 200, body: { job: { claimed_by: 'desk' } } });
+    resetJobsStoreState();
+    expect(claimJobRoute(id, { worker: 'desk' }).status).toBe(200);
+    expect(claimJobRoute(id, { worker: 'other' }).status).toBe(409);
+    expect(claimJobRoute(id, {}).status).toBe(409);
+    expect(getJob(Number(id))?.claimed_by).toBe('desk');
+    const person = begin();
+    claimJobRoute(person, {});
+    expect(claimJobRoute(person, { worker: 'desk' }).status).toBe(409);
   });
 
   it('only one caller claims a job, and not one a person is already reporting on', () => {
@@ -264,7 +280,7 @@ describe('a proposed result', () => {
 describe('a database from before proposals', () => {
   it('gains the columns and keeps its jobs', () => {
     const db = getRawDb();
-    for (const column of ['claimed_at', 'proposal', 'proposal_no', 'proposal_told_at', 'sent_back_at']) {
+    for (const column of ['claimed_at', 'claimed_by', 'stall_posted_at', 'stall_told_at', 'unposted_told_at', 'proposal', 'proposal_no', 'proposal_told_at', 'sent_back_at']) {
       db.exec(`ALTER TABLE jobs DROP COLUMN ${column}`);
     }
     const add = db.prepare(

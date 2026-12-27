@@ -2,7 +2,8 @@
  * What an open job's channel hears while the work runs (shared/db/jobs-store.ts), with no model
  * call: an update at each of UPDATE_MINUTES after the start, and the finish or failure once. The
  * owner gets a DM when someone else starts a job, when a result is waiting for their yes (with
- * Send / Not yet buttons), and when a job is still open after the last update.
+ * Send / Not yet buttons), when a job's worker goes silent, when a job is still open after the
+ * last update, and when a finish could not be posted within a day and is no longer tried.
  *
  * Called on every tick of the five-minute loop (ej-asks-loop.ts), next to relay, so it runs
  * with the classifier off and under the kill switch: these are answers to something a person
@@ -37,25 +38,27 @@ import {
   MAX_LINE_CHARS,
   UPDATE_MINUTES,
   claimFinishPost,
-  claimOwnerNotice,
+  claimNotice,
   claimUpdate,
   finishedUnposted,
+  finishesGivenUp,
   getJob,
   isHeldBack,
   jobState,
   jobsNeedingUpdate,
+  jobsStalled,
   jobsToAnnounceToOwner,
   jobsToApprove,
   jobsToTellOwner,
   linksOf,
   proposalOf,
   releaseFinishPost,
-  releaseOwnerNotice,
+  releaseNotice,
   releaseUpdate,
   span,
   updatesDue,
+  type JobNotice,
   type JobRow,
-  type OwnerNotice,
 } from '../../shared/db/jobs-store.js';
 
 /** A Discord user id (a snowflake). A stand-in id for someone not on Discord can't be tagged. */
@@ -124,6 +127,18 @@ function ownerText(job: JobRow, now: number): string {
     status = `Last status, ${span(now - job.status_at)} ago: ${job.status_text}`;
   }
   return `◇ J${job.id} "${job.title}" in <#${job.channel_id}> for <@${job.requester_id}> is still open after ${span(now - job.created_at)}. Scheduled updates there have stopped. ${status}`;
+}
+
+function stallText(job: JobRow, now: number): string {
+  return `◆ ${tagOf(job)}"${job.title}", ${span(now - job.created_at)} in: it has stalled and we are looking at it.`;
+}
+
+function ownerStallText(job: JobRow): string {
+  return `◇ J${job.id} "${job.title}" in <#${job.channel_id}> has stalled: its worker, ${job.claimed_by}, has gone silent. It picks up again if that worker comes back.`;
+}
+
+function unpostedText(job: JobRow): string {
+  return `◇ The finished message for J${job.id} "${job.title}" never went out in <#${job.channel_id}>. It could not be posted for a day and is no longer tried, so <@${job.requester_id}> has not heard.`;
 }
 
 /**
@@ -228,25 +243,38 @@ export async function sendJobUpdates(client: Client, now: number = Date.now()): 
   return sent;
 }
 
+/** Tell the channel of each job whose worker went silent, once. Never throws. */
+async function postStalls(client: Client, now: number): Promise<void> {
+  for (const job of jobsStalled('stall_posted_at', now)) {
+    if (!claimNotice(job.id, 'stall_posted_at', now)) continue;
+    try {
+      await post(client, job, stallText(job, now), now);
+    } catch (error) {
+      logger.warn(`jobs: stall post for J${job.id} failed`, error);
+      if (!isPermanent(error)) releaseNotice(job.id, 'stall_posted_at');
+    }
+  }
+}
+
 /** DM the owner, once per job and notice. Waits out quiet hours. Never throws. */
 async function tellOwner(
   client: Client,
   jobs: JobRow[],
-  notice: OwnerNotice,
+  notice: JobNotice,
   messageOf: (job: JobRow, now: number) => string | MessageCreateOptions,
   now: number
 ): Promise<void> {
   if (isQuietHours(new Date(now))) return;
   for (const job of jobs) {
-    if (!claimOwnerNotice(job.id, notice, now)) continue;
+    if (!claimNotice(job.id, notice, now)) continue;
     // Read again: it may have closed, or its result been replaced, while an earlier DM was sent.
     const current = getJob(job.id);
-    if (!current || current.status !== 'open') continue;
+    if (!current || current.status !== job.status) continue;
     try {
       const owner = await client.users.fetch(OWNER_USER_ID);
       await owner.send(messageOf(current, now));
     } catch (error) {
-      releaseOwnerNotice(job.id, notice);
+      releaseNotice(job.id, notice);
       logger.warn(`jobs: owner DM for J${job.id} failed, will retry`, error);
     }
   }
@@ -261,9 +289,12 @@ export async function sendProposalCards(client: Client, now: number = Date.now()
 export async function runJobUpdates(client: Client, now: number = Date.now()): Promise<void> {
   try {
     await postFinished(client, now);
+    await postStalls(client, now);
     await sendJobUpdates(client, now);
     await tellOwner(client, jobsToAnnounceToOwner(OWNER_USER_ID), 'start_told_at', startedText, now);
     await sendProposalCards(client, now);
+    await tellOwner(client, jobsStalled('stall_told_at', now), 'stall_told_at', ownerStallText, now);
+    await tellOwner(client, finishesGivenUp(now), 'unposted_told_at', unpostedText, now);
     await tellOwner(client, jobsToTellOwner(), 'owner_told_at', ownerText, now);
   } catch (error) {
     logger.warn('jobs: update pass failed', error);

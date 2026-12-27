@@ -14,6 +14,7 @@
 import { isOwner } from '../../../shared/config/owner.js';
 import {
   isHeldBack,
+  isStalled,
   jobState,
   linksOf,
   listJobs,
@@ -33,7 +34,7 @@ export function mayStartJobs(userId: string): boolean {
 /** What happens to a job started now, for someone who may start one. */
 export function workLine(userId: string, now: number = Date.now()): string | null {
   if (!mayStartJobs(userId)) return null;
-  const can = workerCan(now) ?? [];
+  const can = workerCan(now);
   let line = 'Nothing is set up to take on a new job right now. It would be saved in the queue until someone picks it up, so say queued, never started.';
   if (can.length > 0) {
     line = `Kinds of work we can take on right now: ${can.join(', ')}. A job of any other kind waits in the queue until someone picks it up.`;
@@ -53,6 +54,8 @@ function jobLine(job: JobRow, now: number, everywhere: boolean): string {
     } else if (state === 'awaiting_approval') {
       status = 'a result is in and is being checked before it is sent';
       if (everywhere) status = 'a result is waiting for Send or Not yet on its card in this DM';
+    } else if (isStalled(job, now)) {
+      status = 'stalled, nobody is working on it right now and we are looking at it';
     } else if (isHeldBack(job)) {
       status = 'a first result was checked and is not being sent yet';
     } else if (job.status_text && job.status_at !== null) {

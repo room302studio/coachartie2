@@ -11,6 +11,8 @@ import {
   finishJob,
   getJob,
   listOpenJobs,
+  noteWorker,
+  proposeJob,
   resetJobsStoreState,
   setJobStatus,
   startJob,
@@ -53,7 +55,7 @@ function fakeClient(send: (m: Sent) => Promise<void> = async () => undefined, hi
         },
       }),
     },
-    users: { fetch: async () => ({ send: async (text: string) => void dms.push(text) }) },
+    users: { fetch: async () => ({ send: async (text: unknown) => void dms.push(String(text)) }) },
   };
   return { client: client as never, posts, dms };
 }
@@ -94,7 +96,7 @@ describe('update schedule', () => {
   });
 
   it('after a gap (a restart) sends one update, not the ones it missed, and does not repeat', async () => {
-    claimJob(begin(), T0);
+    claimJob(begin(), null, T0);
     const before = fakeClient();
     await sendJobUpdates(before.client, T0 + 15 * MIN);
     expect(before.posts).toHaveLength(1);
@@ -138,7 +140,7 @@ describe('update schedule', () => {
 
   it('says so when there is nothing new, instead of implying progress', async () => {
     const id = begin();
-    claimJob(id, T0);
+    claimJob(id, null, T0);
     const { client, posts } = fakeClient();
 
     await sendJobUpdates(client, T0 + 15 * MIN);
@@ -206,7 +208,112 @@ describe('update schedule', () => {
   });
 });
 
+describe('a worker that goes silent', () => {
+  const at = (minute: number) => T0 + minute * MIN;
+  const stalls = (d: ReturnType<typeof fakeClient>) => ({
+    posts: d.posts.filter((p) => p.content.includes('it has stalled and we are looking at it.')).length,
+    dms: d.dms.filter((text) => text.includes('has stalled')).length,
+  });
+
+  function claimed(start = T0): number {
+    resetJobsStoreState(start - 60 * MIN);
+    const id = begin(start);
+    noteWorker(['clip'], 'desk', start);
+    expect(claimJob(id, 'desk', start).ok).toBe(true);
+    return id;
+  }
+
+  it('is told once to the channel and the owner, and nothing else is said until it is back', async () => {
+    claimed();
+    const d = fakeClient();
+    await runJobUpdates(d.client, at(4));
+    expect(stalls(d)).toEqual({ posts: 0, dms: 0 });
+    for (let minute = 5; minute <= 240; minute += 5) await runJobUpdates(d.client, at(minute));
+    expect(stalls(d)).toEqual({ posts: 1, dms: 1 });
+    expect(d.posts).toHaveLength(1);
+
+    noteWorker(['clip'], 'other', at(241));
+    await runJobUpdates(d.client, at(241));
+    expect(d.posts).toHaveLength(1);
+    noteWorker(['clip'], 'desk', at(242));
+    await runJobUpdates(d.client, at(242));
+    expect(d.posts).toHaveLength(2);
+    expect(d.posts[1].content).toContain('we have no progress to report yet.');
+    // A second silence is a new stall.
+    await runJobUpdates(d.client, at(250));
+    expect(stalls(d)).toEqual({ posts: 2, dms: 2 });
+  });
+
+  it('a restart of Artie is not a stall, and does not repeat or forget one', async () => {
+    claimed();
+    const d = fakeClient();
+    resetJobsStoreState(at(20)); // up again, and has heard from nobody
+    await runJobUpdates(d.client, at(24));
+    expect(stalls(d)).toEqual({ posts: 0, dms: 0 });
+    expect(d.posts).toHaveLength(1); // the 15 minute update
+    await runJobUpdates(d.client, at(25));
+    expect(stalls(d)).toEqual({ posts: 1, dms: 1 });
+
+    resetJobsStoreState(at(60));
+    await runJobUpdates(d.client, at(61));
+    await runJobUpdates(d.client, at(66));
+    expect(stalls(d)).toEqual({ posts: 1, dms: 1 });
+    expect(d.posts).toHaveLength(2);
+  });
+
+  it('holds the owner DM through quiet hours, and drops it if the worker is back by then', async () => {
+    claimed(NIGHT);
+    const d = fakeClient();
+    await runJobUpdates(d.client, NIGHT + 10 * MIN);
+    expect(stalls(d)).toEqual({ posts: 1, dms: 0 });
+    await runJobUpdates(d.client, T0);
+    expect(stalls(d)).toEqual({ posts: 1, dms: 1 });
+
+    getSyncDb().run('DELETE FROM jobs');
+    claimed(NIGHT);
+    const back = fakeClient();
+    await runJobUpdates(back.client, NIGHT + 10 * MIN);
+    noteWorker(['clip'], 'desk', T0);
+    await runJobUpdates(back.client, T0);
+    expect(stalls(back)).toEqual({ posts: 1, dms: 0 });
+  });
+
+  it('is over once someone reports on the job, and never applies to a person or a waiting result', async () => {
+    const id = claimed();
+    const d = fakeClient();
+    await runJobUpdates(d.client, at(10));
+    setJobStatus(id, 'a person is cutting it', at(12));
+    await runJobUpdates(d.client, at(30));
+    await runJobUpdates(d.client, at(60));
+    expect(stalls(d)).toEqual({ posts: 1, dms: 1 });
+    expect(d.posts[1].content).toContain('a person is cutting it');
+
+    getSyncDb().run('DELETE FROM jobs');
+    claimJob(begin(), null, T0);
+    proposeJob(claimed(), { result: 'Ready.' }, [], () => 'text', T0);
+    const calm = fakeClient();
+    await runJobUpdates(calm.client, at(30));
+    expect(calm.posts).toHaveLength(2);
+    expect(stalls(calm)).toEqual({ posts: 0, dms: 0 });
+  });
+});
+
 describe('finishing', () => {
+  it('a finish Discord refuses for a day is told to the owner once, not dropped silently', async () => {
+    const id = begin();
+    finishJob(id, { result: 'Ready.' }, T0);
+    const d = fakeClient(async () => {
+      throw new Error('discord down');
+    });
+    const lost = () => d.dms.filter((text) => text.includes(`J${id} "Recut of the intro" never went out`)).length;
+    await runJobUpdates(d.client, T0 + 24 * 60 * MIN);
+    expect(lost()).toBe(0);
+    await runJobUpdates(d.client, T0 + 24 * 60 * MIN + 5 * MIN);
+    await runJobUpdates(d.client, T0 + 24 * 60 * MIN + 10 * MIN);
+    expect(lost()).toBe(1);
+  });
+
+
   it('posts the result once with its links, and no update after it', async () => {
     const id = begin();
     const { client, posts } = fakeClient();

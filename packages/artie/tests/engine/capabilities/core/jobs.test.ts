@@ -156,10 +156,18 @@ describe('jobs in context', () => {
     expect(block).not.toMatch(/Two versions|example\.com|The text|A fact/);
   });
 
+  it('calls a job stalled once its worker has gone silent', async () => {
+    await start(here);
+    claimJob(listOpenJobs()[0].id, 'desk');
+    const later = Date.now() + 6 * 60 * 1000;
+    expect(at(here)).not.toContain('stalled');
+    expect(trackedJobsBlock(destinationFor(here), later)).toContain('stalled, nobody is working on it');
+  });
+
   it('says what can be taken on from a heartbeat under five minutes old, to people who may ask', () => {
     const now = Date.now();
     expect(workLine(CLIENT, now)).toContain('Nothing is set up to take on a new job');
-    noteWorker(['clip', 'supercut'], now);
+    noteWorker(['clip', 'supercut'], 'desk', now);
     expect(workLine(CLIENT, now + 299_000)).toContain('right now: clip, supercut.');
     expect(workLine(CLIENT, now + 300_000)).toContain('Nothing is set up');
     expect(workLine(STRANGER, now)).toBeNull();
