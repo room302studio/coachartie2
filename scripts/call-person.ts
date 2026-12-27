@@ -23,7 +23,7 @@ import { OWNER_USER_ID } from '../packages/artie/src/shared/config/owner.js';
 import { getDatabasePath } from '../packages/artie/src/shared/paths.js';
 import { saveCallJob, type CallJob } from '../packages/artie/src/shared/call-job.js';
 import { canonicalUserId, findByPhone } from '../packages/artie/src/shared/identity.js';
-import { logCall } from '../packages/artie/src/shared/call-log.js';
+import { logCall, reachedVoicemail } from '../packages/artie/src/shared/call-log.js';
 import { getSyncDb } from '../packages/artie/src/shared/db/client.js';
 
 function arg(name: string): string | undefined {
@@ -93,19 +93,22 @@ async function lookUp(callSid: string): Promise<TwilioCall | null> {
 }
 
 /**
- * Wait for the call to end. True if a person picked up: Twilio heard one, or it lasted a minute
- * (Artie hangs up on voicemail well before that, and Twilio sometimes takes a person for a machine).
+ * Wait for the call to end. True if a person picked up: Artie didn't take it for voicemail, and
+ * Twilio heard one or it lasted a minute (Twilio sometimes takes a person for a machine).
  */
 async function pickedUp(callSid: string): Promise<boolean> {
-  const giveUp = Date.now() + 45 * 60_000;
+  const dialed = Date.now();
+  const giveUp = dialed + 45 * 60_000;
   while (Date.now() < giveUp) {
     await sleep(15_000);
     const call = await lookUp(callSid);
     if (!call) continue;
     if (!['completed', 'busy', 'no-answer', 'failed', 'canceled'].includes(call.status)) continue;
     const seconds = Number(call.duration);
-    const answered = call.status === 'completed' && (call.answered_by === 'human' || seconds >= 60);
-    log('outcome', { answered, status: call.status, answeredBy: call.answered_by, seconds });
+    const voicemail = reachedVoicemail(run, dialed);
+    if (voicemail?.left) job.leftVoicemail = true;
+    const answered = call.status === 'completed' && !voicemail && (call.answered_by === 'human' || seconds >= 60);
+    log('outcome', { answered, status: call.status, answeredBy: call.answered_by, seconds, voicemail: voicemail !== null });
     return answered;
   }
   log('outcome_unknown'); // so don't risk calling again
@@ -150,7 +153,8 @@ async function waitUntilFree(): Promise<void> {
 // No top-level await: tsx runs a .ts file outside the package as CommonJS.
 async function callUntilAnswered(to: string): Promise<void> {
   log('started', { tries: waits.length + 1, recorded: job.recorded === true });
-  for (const minutes of [0, ...waits]) {
+  for (const [at, minutes] of [0, ...waits].entries()) {
+    job.nextTryMinutes = waits[at];
     if (minutes > 0) {
       log('retry_later', { minutes });
       await sleep(minutes * 60_000);
