@@ -138,13 +138,20 @@ function proposalCard(job: JobRow): OwnerDm {
   };
 }
 
-/** Send, then mark. A send that throws, or answers false, is tried again on the next tick. */
-async function tellOnce(job: JobRow, what: JobNotice | 'finish', now: number, send: () => Promise<unknown>): Promise<void> {
+const sending = new Set<string>();
+
+/** Send, then mark. One at a time per job and notice, so a route and the loop can't both send it. */
+async function tellOnce(job: JobRow, what: JobNotice | 'finish', now: number, send: () => Promise<boolean>): Promise<void> {
+  const key = `${job.id}:${what}`;
+  if (sending.has(key)) return;
+  sending.add(key);
   try {
-    if ((await send()) === false) return;
+    if (!(await send())) return;
   } catch (error) {
     logger.warn(`jobs: ${what} for J${job.id} failed, will retry`, error);
     return;
+  } finally {
+    sending.delete(key);
   }
   if (what === 'finish') markFinishPosted(job.id, now);
   else markTold(job.id, what, now);
@@ -201,7 +208,10 @@ export async function postFinished(client: Client, now: number = Date.now()): Pr
   for (const job of finishedUnposted(now)) {
     // An approved proposal goes out as the owner read it.
     const text = proposalOf(job)?.text ?? finishText(job);
-    await tellOnce(job, 'finish', now, () => post(client, job, text, now, true));
+    await tellOnce(job, 'finish', now, async () => {
+      await post(client, job, text, now, true);
+      return true;
+    });
   }
 }
 
@@ -230,12 +240,13 @@ export async function sendJobUpdates(client: Client, now: number = Date.now()): 
 async function postStalls(client: Client, now: number): Promise<void> {
   for (const job of listOpenJobs()) {
     if (!isStalled(job, now) || toldAt(job.id, 'stall_posted') !== null) continue;
-    // A channel that is gone can't be told: that counts, or it would be tried forever.
-    const told = () =>
-      post(client, job, stallText(job, now), now).catch((error: unknown) => {
+    await tellOnce(job, 'stall_posted', now, async () => {
+      // A channel that is gone can't be told: that counts, or it would be tried forever.
+      await post(client, job, stallText(job, now), now).catch((error: unknown) => {
         if (!isPermanent(error)) throw error;
       });
-    await tellOnce(job, 'stall_posted', now, told);
+      return true;
+    });
   }
 }
 

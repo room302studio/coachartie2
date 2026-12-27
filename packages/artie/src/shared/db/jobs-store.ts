@@ -110,24 +110,18 @@ type JobResult = { ok: true; row: JobRow } | { ok: false; error: string };
 
 let ensuredFor: unknown = null;
 
-const ADDED_COLUMNS = {
-  claimed_at: 'INTEGER',
-  claimed_by: 'TEXT',
-  proposal: 'TEXT',
-  proposal_no: 'INTEGER NOT NULL DEFAULT 0',
-  sent_back_at: 'INTEGER',
-};
-
-/** Columns the table was first made without, each added where it is missing. */
+/** Columns the table was first made without. Only ever adds, all at once or not at all. */
 function addProposalColumns(raw: ReturnType<typeof getRawDb>): void {
-  const have = (raw.prepare(`PRAGMA table_info(jobs)`).all() as Array<{ name: string }>).map((column) => column.name);
+  const columns = raw.prepare(`PRAGMA table_info(jobs)`).all() as Array<{ name: string }>;
+  if (columns.some((column) => column.name === 'claimed_at')) return;
   raw.transaction(() => {
-    for (const [name, type] of Object.entries(ADDED_COLUMNS)) {
-      if (have.includes(name)) continue;
-      raw.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
-      // Someone already reporting on a job has it.
-      if (name === 'claimed_at') raw.exec(`UPDATE jobs SET claimed_at = status_at WHERE status_at IS NOT NULL`);
-    }
+    raw.exec(`ALTER TABLE jobs ADD COLUMN claimed_at INTEGER`);
+    raw.exec(`ALTER TABLE jobs ADD COLUMN claimed_by TEXT`);
+    raw.exec(`ALTER TABLE jobs ADD COLUMN proposal TEXT`);
+    raw.exec(`ALTER TABLE jobs ADD COLUMN proposal_no INTEGER NOT NULL DEFAULT 0`);
+    raw.exec(`ALTER TABLE jobs ADD COLUMN sent_back_at INTEGER`);
+    // Someone already reporting on a job has it.
+    raw.exec(`UPDATE jobs SET claimed_at = status_at WHERE status_at IS NOT NULL`);
   })();
 }
 
@@ -454,8 +448,7 @@ function checkResult(input: ResultInput): CheckedResult {
 
 /**
  * Close an open job with a result line and links. `failed` closes it as failed. A proposal still
- * waiting is dropped: this result is the one posted. Never for a job a named worker holds: its
- * result reaches the channel only through the owner's Send, so it is proposed.
+ * waiting is dropped: this result is the one posted. Never a named worker's job: that is proposed.
  */
 export function finishJob(id: number, input: ResultInput, now: number = Date.now()): JobResult {
   const checked = checkResult(input);

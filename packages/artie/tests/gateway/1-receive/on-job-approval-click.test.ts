@@ -277,7 +277,7 @@ describe('a proposed result', () => {
     const d = discord();
     await finishJobRoute(d.client, id, { result: 'Ready.' });
     getRawDb().exec('UPDATE jobs SET finish_posted_at = NULL');
-    await runJobUpdates(d.client);
+    await Promise.all([runJobUpdates(d.client), runJobUpdates(d.client)]); // the loop and a route at once
     expect(d.posts).toHaveLength(1);
     expect(getJob(Number(id))?.finish_posted_at).not.toBeNull();
   });
@@ -315,9 +315,8 @@ describe('a database from before proposals', () => {
     expect(listOpenJobs()).toHaveLength(2);
   });
 
-  it('gains a column an earlier build of this branch left out, and what the owner was already told', async () => {
+  it('carries over what the owner was already told', async () => {
     const db = getRawDb();
-    db.exec('ALTER TABLE jobs DROP COLUMN claimed_by');
     db.exec('DROP TABLE job_told');
     db.exec(`INSERT INTO jobs (title, brief, requester_id, channel_id, created_at, start_told_at) VALUES ('old', 'b', 'u', 'c', 1, 2)`);
     resetJobsStoreState();
