@@ -21,10 +21,14 @@ const engine = vi.hoisted(() => ({
   callEnded: vi.fn(),
 }));
 const alerts = vi.hoisted(() => ({ report: vi.fn(async () => 'logged') }));
-const disk = vi.hoisted(() => ({ freeMb: 1400 }));
+const disk = vi.hoisted(() => ({ freeMb: 1400, appFreeMb: 1400 }));
 vi.mock('fs/promises', async (original) => ({
   ...(await original<typeof import('fs/promises')>()),
-  statfs: async () => ({ bavail: disk.freeMb * 1000, bsize: 1000 }),
+  statfs: async (path: string) => {
+    let free = disk.freeMb;
+    if (path === process.cwd()) free = disk.appFreeMb;
+    return { bavail: free * 1000, bsize: 1000 };
+  },
 }));
 vi.mock('@discordjs/voice', () => ({
   joinVoiceChannel: () => voiceLib.connection,
@@ -175,6 +179,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: NOON });
   alerts.report.mockClear();
   disk.freeMb = 1400;
+  disk.appFreeMb = 1400;
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -496,10 +501,10 @@ describe('starting a recording on a call', () => {
     await stoppedFor('could not keep [RECORDING] in my name');
   });
 
-  it('refuses to start under 500 MB free, before telling anyone', async () => {
+  it.each(['freeMb', 'appFreeMb'] as const)('refuses to start under 500 MB of %s, before telling anyone', async (which) => {
     const w = world();
     fakeConnection();
-    disk.freeMb = 499;
+    disk[which] = 499;
     expect((await begin(w)).reason).toBe("I can't record: the server is low on disk space.");
     expect(w.chat).toEqual([]);
     expect(getActiveVoiceSession(GUILD)).toBeNull();

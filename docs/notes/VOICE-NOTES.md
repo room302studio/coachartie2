@@ -104,8 +104,8 @@ summary) and a recorded session starts.
   recordings are deleted after 7 days, with an alert.
 - The DM says why it ended and what is missing. It ends early if Artie is moved or removed, the
   connection drops twice, or the marker can't be kept.
-- `data/` is a small disk shared with the database: he won't start with under 500 MB free, and stops
-  (and delivers what he has) under 300 MB. The per-speaker files go as soon as the MP3s are written.
+- `data/` shares its disk with the database: he won't start with under 500 MB free there or on the
+  app's own disk, and stops (and delivers what he has) under 300 MB. The per-speaker files go as soon as the MP3s are written.
 - Files: `gateway/voice/scribe-recording.ts`, in `data/call-audio/` (`CALL_AUDIO_DIR` overrides).
 
 ## Env knobs

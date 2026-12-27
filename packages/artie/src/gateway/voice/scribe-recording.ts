@@ -38,11 +38,12 @@ const MARKER = '[RECORDING]';
 /** Recordings still being written in this process. */
 const live = new Set<string>();
 
-/** The recordings share a small disk with the database, which breaks if it fills up. */
+/** The recordings share a disk with the database, which breaks if it fills up. That disk can be a
+ * file that grows on the app's own disk, so the fuller of the two counts. */
 async function freeMegabytes(): Promise<number> {
   await mkdir(getCallAudioDir(), { recursive: true, mode: 0o700 });
-  const disk = await statfs(getCallAudioDir());
-  return (disk.bavail * disk.bsize) / 1e6;
+  const disks = await Promise.all([statfs(getCallAudioDir()), statfs(process.cwd())]);
+  return Math.min(...disks.map((disk) => disk.bavail * disk.bsize)) / 1e6;
 }
 
 /** Why a call can't be recorded, or null. Asked before anyone is told that it is. */
