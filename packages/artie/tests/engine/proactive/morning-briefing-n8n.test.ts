@@ -8,7 +8,7 @@ function answer(status: number, body: unknown) {
   return vi.fn(async (_url: string, _init: RequestInit) => new Response(JSON.stringify(body), { status }));
 }
 
-// A refused login used to come out as "Calendar: clear day".
+// A refused login used to drop the line without a word, and any JSON error read as "clear day".
 describe('briefing sections from n8n', () => {
   beforeEach(() => {
     vi.stubEnv('N8N_WEBHOOK_AUTH', 'user:secret');
