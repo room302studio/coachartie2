@@ -14,7 +14,9 @@ import {
   setJobStatusRoute,
 } from '../../../src/gateway/routes/jobs.js';
 import { runJobUpdates } from '../../../src/gateway/watchers/job-updates.js';
-import { handleApprovalButton } from '../../../src/gateway/1-receive/on-approval-click.js';
+import { handleApprovalButton, handleJobNotYet } from '../../../src/gateway/1-receive/on-approval-click.js';
+import { trackedJobsBlock } from '../../../src/engine/3-context/sources/jobs.js';
+import { destinationFor } from '../../../src/engine/privacy.js';
 
 vi.mock('../../../src/engine/api.js', () => ({ rememberFinishedJob: vi.fn(async () => 1) }));
 import { rememberFinishedJob } from '../../../src/engine/api.js';
@@ -67,12 +69,14 @@ function discord() {
   return { client: client as never, posts, cards, told, fail };
 }
 
-async function tap(client: never, card: Card, label: 'Send' | 'Not yet', userId: string = OWNER_USER_ID) {
+/** Tap a button. Not yet opens a box: `note` is what is typed in it before sending, null closes it unsent. */
+async function tap(client: never, card: Card, label: 'Send' | 'Not yet', userId: string = OWNER_USER_ID, note: string | null = '') {
   const button = card.components[0].components.find((b) => b.label === label)!;
   const said: string[] = [];
   const edits: Array<{ content: string; components: unknown[] }> = [];
+  const boxes: Array<{ custom_id: string }> = [];
   const say = async (message: { content: string }) => void said.push(message.content);
-  const handled = await handleApprovalButton({
+  const interaction = {
     client,
     customId: button.custom_id,
     user: { id: userId },
@@ -81,8 +85,14 @@ async function tap(client: never, card: Card, label: 'Send' | 'Not yet', userId:
     reply: say,
     followUp: say,
     editReply: async (edit: { content: string; components: unknown[] }) => void edits.push(edit),
-  } as never);
-  expect(handled).toBe(true);
+    showModal: async (box: { custom_id: string }) => void boxes.push(box),
+    isFromMessage: () => true,
+    fields: { getTextInputValue: () => note },
+  };
+  expect(await handleApprovalButton(interaction as never)).toBe(true);
+  if (boxes.length > 0 && note !== null) {
+    expect(await handleJobNotYet({ ...interaction, customId: boxes[0].custom_id } as never)).toBe(true);
+  }
   return { said, edits };
 }
 
@@ -200,6 +210,39 @@ describe('a proposed result', () => {
     expect(d.posts[0]).toContain('Fixed the ending.');
   });
 
+  it('Not yet with a note sends the job back to its worker once, and the note stays private', async () => {
+    const NOTE = 'Open on the rocket line instead.';
+    const id = begin();
+    const asked = getJob(Number(id))!.created_at;
+    const d = discord();
+    claimJobRoute(id, { worker: 'desk' });
+    await proposeJobRoute(d.client, id, READY, DAY);
+
+    await tap(d.client, d.cards[0], 'Not yet', OWNER_USER_ID, null); // the box is closed unsent
+    expect(stateOf()).toBe('awaiting_approval');
+    expect((await tap(d.client, d.cards[0], 'Not yet', REQUESTER, NOTE)).said).toEqual(['Only EJ can approve these.']);
+    expect(stateOf()).toBe('awaiting_approval');
+
+    expect((await tap(d.client, d.cards[0], 'Not yet', OWNER_USER_ID, NOTE)).edits[0].content).toContain('One more version');
+    expect(listOpenJobsRoute().body.jobs[0]).toMatchObject({ state: 'working', claimed_by: 'desk', redo_note: NOTE });
+    expect((await tap(d.client, d.cards[0], 'Not yet', OWNER_USER_ID, 'again')).said[0]).toContain('already answered');
+    heartbeatRoute({ can: ['clip'] }, asked + 14 * 60 * 1000);
+    await runJobUpdates(d.client, asked + 15 * 60 * 1000);
+    expect(d.posts[0]).toContain('15 min in: we have no progress to report yet.');
+
+    // The second version: a second Not yet, note or not, leaves it for a person.
+    await proposeJobRoute(d.client, id, { result: 'Now it opens on the rocket line.' }, DAY);
+    await tap(d.client, d.cards[1], 'Not yet', OWNER_USER_ID, 'Still not it.');
+    expect(listOpenJobsRoute().body.jobs[0]).toMatchObject({ claimed_by: null, redo_note: NOTE });
+    await proposeJobRoute(d.client, id, { result: 'Done by hand.' }, DAY);
+    await tap(d.client, d.cards[2], 'Send');
+
+    const here = { userId: REQUESTER, guildId: 'g1', channelId: CHANNEL };
+    const seen = [...d.posts, ...d.told, trackedJobsBlock(destinationFor(here)), JSON.stringify(vi.mocked(rememberFinishedJob).mock.calls[0][0].result)];
+    expect(seen.join('\n')).not.toMatch(/rocket line instead|Still not it/);
+    expect(d.posts.at(-1)).toContain('Done by hand.');
+  });
+
   it('a replaced card sends nothing, neither its own text nor the newer one', async () => {
     const id = begin();
     const d = discord();
@@ -298,7 +341,7 @@ describe('a proposed result', () => {
 describe('a database from before proposals', () => {
   it('gains the columns, keeps its jobs, and does not post finishes given up on long ago', async () => {
     const db = getRawDb();
-    for (const column of ['claimed_at', 'claimed_by', 'proposal', 'proposal_no', 'card_told_at']) {
+    for (const column of ['claimed_at', 'claimed_by', 'proposal', 'proposal_no', 'card_told_at', 'redo_note']) {
       db.exec(`ALTER TABLE jobs DROP COLUMN ${column}`);
     }
     const add = db.prepare(

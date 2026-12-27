@@ -61,7 +61,7 @@ import {
 import { processUserIntent } from '../4-reply/stream-reply.js';
 import { BEHAVIOR_BUTTON_PREFIX, handleBehaviorButton } from '../behaviors/signals.js';
 import { buttonIdOfForm, handleComponentClick, handleFormSubmit } from './on-component-click.js';
-import { handleApprovalButton } from './on-approval-click.js';
+import { handleApprovalButton, handleJobNotYet } from './on-approval-click.js';
 import { APPROVAL_BUTTON_PREFIX } from '../../shared/approval-buttons.js';
 import { handleFiledCloseButton } from './on-filed-close-click.js';
 import { FILED_CLOSE_PREFIX } from '../../shared/filed-issue-buttons.js';
@@ -726,6 +726,7 @@ async function handleVoteButton(
  * Modal submit dispatcher. Only handles the daily quiz answer modal for now.
  */
 async function handleModalSubmit(interaction: ModalSubmitInteraction): Promise<void> {
+  if (await handleJobNotYet(interaction)) return;
   // Forms behind Artie's buttons (on-component-click.ts) come back as a turn.
   if (buttonIdOfForm(interaction.customId)) {
     await handleFormSubmit(interaction);

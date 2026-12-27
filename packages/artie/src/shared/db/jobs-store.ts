@@ -94,6 +94,11 @@ export interface JobRow {
   proposal_no: number;
   /** When the owner was sent the card for the waiting proposal. */
   card_told_at: number | null;
+  /**
+   * What the owner said should change, with their first Not yet. PRIVATE to the owner and the
+   * worker (the job list): never in a post, the channel's context or memory.
+   */
+  redo_note: string | null;
 }
 
 export interface Proposal {
@@ -120,6 +125,7 @@ function addProposalColumns(raw: ReturnType<typeof getRawDb>): void {
     raw.exec(`ALTER TABLE jobs ADD COLUMN proposal TEXT`);
     raw.exec(`ALTER TABLE jobs ADD COLUMN proposal_no INTEGER NOT NULL DEFAULT 0`);
     raw.exec(`ALTER TABLE jobs ADD COLUMN card_told_at INTEGER`);
+    raw.exec(`ALTER TABLE jobs ADD COLUMN redo_note TEXT`);
     // Someone already reporting on a job has it.
     raw.exec(`UPDATE jobs SET claimed_at = status_at WHERE status_at IS NOT NULL`);
     // A finish is now retried until it posts. One given up on long ago is old news, not a burst.
@@ -425,14 +431,20 @@ export function approveProposal(id: number, no: number, now: number = Date.now()
   return { ok: true, row: getJob(id) as JobRow };
 }
 
-/** The owner's Not yet: nothing is posted, and the open job is nobody's until a person proposes. */
-export function sendBackProposal(id: number, no: number): JobResult {
+/**
+ * The owner's Not yet: nothing is posted. With a note, the first time, the job stays its worker's
+ * for one more version made from that note. Otherwise it is nobody's until a person proposes.
+ */
+export function sendBackProposal(id: number, no: number, note = ''): JobResult {
+  const words = note.trim().slice(0, MAX_LINE_CHARS);
   const info = db()
     .prepare(
-      `UPDATE jobs SET proposal = NULL, claimed_by = NULL, status_text = NULL, status_at = NULL
+      `UPDATE jobs SET proposal = NULL, status_text = NULL, status_at = NULL,
+         claimed_by = CASE WHEN ? != '' AND redo_note IS NULL THEN claimed_by END,
+         redo_note = coalesce(redo_note, nullif(?, ''))
        WHERE id = ? AND status = 'open' AND proposal_no = ? AND proposal IS NOT NULL`
     )
-    .run(id, no);
+    .run(words, words, id, no);
   if (info.changes === 0) return decided(id);
   return { ok: true, row: getJob(id) as JobRow };
 }

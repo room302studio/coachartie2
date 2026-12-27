@@ -7,7 +7,12 @@
  * Send / Not yet on a job's proposed result: the job's own row decides (shared/db/jobs-store.ts),
  * so a second tap, or one on an old card, changes nothing.
  */
-import { MessageFlags, type ButtonInteraction } from 'discord.js';
+import {
+  MessageFlags,
+  type ButtonInteraction,
+  type ModalMessageModalSubmitInteraction,
+  type ModalSubmitInteraction,
+} from 'discord.js';
 import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { isOwner } from '../../shared/config/owner.js';
@@ -30,7 +35,8 @@ export async function handleApprovalButton(interaction: ButtonInteraction): Prom
     await interaction.reply({ content: 'Only EJ can approve these.', flags: MessageFlags.Ephemeral });
     return true;
   }
-  if (job) await runJobClick(interaction, job.jobId, job.no, job.choice);
+  if (job && job.choice === 'deny') await interaction.showModal(notYetBox(interaction.customId, job.jobId));
+  else if (job) await runJobClick(interaction, job.jobId, job.no, job.choice);
   if (!parsed) return true;
 
   // A second click while the first is still running (or after it finished) must never touch
@@ -50,7 +56,33 @@ export async function handleApprovalButton(interaction: ButtonInteraction): Prom
 
 const inFlight = new Set<number>();
 
-async function runJobClick(interaction: ButtonInteraction, jobId: number, no: number, choice: ApprovalChoice): Promise<void> {
+/**
+ * The box Not yet opens came back. Closing it without sending changes nothing. What is typed is
+ * the owner's, for the worker's next session only: it is never posted or shown to the client.
+ */
+export async function handleJobNotYet(interaction: ModalSubmitInteraction): Promise<boolean> {
+  const job = parseJobApprovalId(interaction.customId);
+  if (!job || !interaction.isFromMessage()) return false;
+  if (!isOwner(interaction.user.id)) {
+    await interaction.reply({ content: 'Only EJ can approve these.', flags: MessageFlags.Ephemeral });
+    return true;
+  }
+  await runJobClick(interaction, job.jobId, job.no, 'deny', interaction.fields.getTextInputValue('note'));
+  return true;
+}
+
+function notYetBox(customId: string, jobId: number) {
+  const note = { type: 4, custom_id: 'note', style: 2, label: 'What should change? (optional)', required: false, max_length: 500 };
+  return { custom_id: customId, title: `Not yet: J${jobId}`, components: [{ type: 1, components: [note] }] };
+}
+
+async function runJobClick(
+  interaction: ButtonInteraction | ModalMessageModalSubmitInteraction,
+  jobId: number,
+  no: number,
+  choice: ApprovalChoice,
+  note = ''
+): Promise<void> {
   await interaction.deferUpdate();
   let line = '◇ Not sent. The job stays open, with nobody on it until a person proposes a result. Any page linked above stays live.';
   let refused: string | null = null;
@@ -60,8 +92,9 @@ async function runJobClick(interaction: ButtonInteraction, jobId: number, no: nu
     if (!sent.ok) refused = sent.error;
     else if (sent.posted) line = '◆ Sent.';
   } else {
-    const back = sendBackProposal(jobId, no);
+    const back = sendBackProposal(jobId, no, note);
     if (!back.ok) refused = back.error;
+    else if (back.row.claimed_by) line = '◇ Not sent. One more version is being made from your note. Any page linked above stays live.';
   }
   if (refused !== null) {
     // Answered already: the card shows how, so it is left alone.
