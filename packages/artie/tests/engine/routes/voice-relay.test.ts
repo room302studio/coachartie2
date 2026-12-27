@@ -24,9 +24,10 @@ const generate = vi.fn(
       options.onToolCalls?.([{ id: 't1', name: 'send_to_discord', arguments: '{"message":"1. Pick Room 302"}' }]);
       return 'One sec.';
     }
-    const words = ['Hey ', '**EJ**', ', ', 'all good.'];
-    // The model marks the reply that ends the call.
+    let words = ['Hey ', '**EJ**', ', ', 'all good.'];
+    // The model marks the reply that ends the call, and the ones meant for a voicemail.
     const latest = (_messages as Array<{ content: string }>).at(-1)?.content ?? '';
+    if (/voicemail|tone/.test(latest)) words = ['¶', ' Hey EJ, ', 'it is Artie.'];
     if (latest.includes('talk soon')) words.push(' §');
     for (const word of words) {
       if (options.stop?.aborted) break;
@@ -75,10 +76,12 @@ vi.mock('../../../src/gateway/api.js', () => ({
 vi.mock('../../../src/engine/capabilities/registry.js', () => ({ capabilityRegistry: { list: () => [] } }));
 vi.mock('../../../src/engine/5-tool-loop/execute-tool-call.js', () => ({ executeNativeToolCall: vi.fn() }));
 
+process.env.VOICE_GREETING_OVER_MS = '150';
 const { attachVoiceRelay, closeVoiceRelay, expectCall, callDestination } = await import(
   '../../../src/engine/routes/voice-relay.js'
 );
 const { OWNER_USER_ID } = await import('../../../src/shared/config/owner.js');
+const { reachedVoicemail } = await import('../../../src/shared/call-log.js');
 const { getRawDb } = await import('../../../src/shared/db/client.js');
 const { twilioSignature } = await import('../../../src/engine/routes/sms-inbound.js');
 
@@ -317,6 +320,43 @@ describe('voice relay', () => {
         .map((row) => (row as { event: string }).event);
     await until(() => steps().includes('after_call'));
     expect(steps()).toEqual(['connected', 'ended', 'tool', 'after_call']);
+  });
+
+  // 2026-12-27: he said "[SILENT]" out loud into EJ's voicemail three times, then texted about it.
+  it('leaves one voicemail once the greeting is over, and never talks over it', async () => {
+    submitTurn.mockClear();
+    const ws = connect(expectCall('CA-vm', person));
+    const got = collect(ws);
+    await opened(ws);
+    const hear = (voicePrompt: string) => ws.send(JSON.stringify({ type: 'prompt', voicePrompt, last: true }));
+    const spoken = () => got.filter((m) => m.type === 'text');
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-vm' }));
+    hear('Your call has been forwarded to voicemail.');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    hear('At the tone, please record your message.');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(spoken()).toEqual([]);
+    await until(() => got.some((m) => m.type === 'end'));
+    expect(spoken()).toEqual([{ type: 'text', token: 'Hey EJ, it is Artie.', last: true, interruptible: false }]);
+    expect(reachedVoicemail('CA-vm', 0)).toEqual({ left: true });
+    ws.close();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(submitTurn).not.toHaveBeenCalled();
+  });
+
+  it('carries on when the voicemail turns out to be a person', async () => {
+    const ws = connect(expectCall('CA-person', person));
+    const got = collect(ws);
+    await opened(ws);
+    ws.send(JSON.stringify({ type: 'setup', callSid: 'CA-person' }));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'Your call has been forwarded to voicemail.', last: true }));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    ws.send(JSON.stringify({ type: 'prompt', voicePrompt: 'kidding, hi', last: true }));
+    await until(() => got.some((m) => m.last === true));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(got.filter((m) => m.type === 'text').map((m) => m.token).join('')).toBe('Hey EJ, all good.');
+    expect(reachedVoicemail('CA-person', 0)).toBeNull();
+    ws.close();
   });
 
   it('chimes when a message lands on their screen', async () => {

@@ -15,6 +15,10 @@ export interface CallJob {
   recorded?: boolean;
   /** The call-person.ts run that placed it, so the call's steps land in the same log. */
   run?: string;
+  /** If nobody picks up, he calls again this many minutes later. */
+  nextTryMinutes?: number;
+  /** An earlier try left a voicemail: one is enough. */
+  leftVoicemail?: boolean;
 }
 
 function key(id: string): string {
