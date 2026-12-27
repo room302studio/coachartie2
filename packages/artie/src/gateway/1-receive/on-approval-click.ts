@@ -57,7 +57,7 @@ async function runJobClick(
   choice: ApprovalChoice
 ): Promise<void> {
   await interaction.deferUpdate();
-  let line = '◇ Not sent. The job is still open.';
+  let line = '◇ Not sent. The job stays open for a person to pick up, and any page linked above stays live.';
   let refused: string | null = null;
   if (choice === 'approve') {
     const sent = await sendProposal(interaction.client, jobId, no);

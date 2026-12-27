@@ -55,7 +55,14 @@ function fakeClient(send: (m: Sent) => Promise<void> = async () => undefined, hi
         },
       }),
     },
-    users: { fetch: async () => ({ send: async (text: unknown) => void dms.push(String(text)) }) },
+    users: {
+      fetch: async () => ({
+        send: async (message: { content: string }) => {
+          dms.push(message.content);
+          return { id: 'm1' };
+        },
+      }),
+    },
   };
   return { client: client as never, posts, dms };
 }

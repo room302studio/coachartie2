@@ -83,27 +83,16 @@ export interface JobRow {
   updates_sent: number;
   last_update_at: number | null;
   finish_posted_at: number | null;
-  /** When the owner was told someone else started it. */
-  start_told_at: number | null;
-  /** When the owner was told it outlived its updates. */
-  owner_told_at: number | null;
   /** When someone took it on: by claiming it, or by reporting on it. Null means still queued. */
   claimed_at: number | null;
   /** The worker that claimed it, by name. Null for a person's session. */
   claimed_by: string | null;
-  /** When the channel was told its worker went silent, and the owner. Cleared when it is back. */
-  stall_posted_at: number | null;
-  stall_told_at: number | null;
   /** JSON Proposal: the latest result put up for the owner's yes. */
   proposal: string | null;
   /** Counts proposals. A card names the one it shows, so an old card can't send a newer text. */
   proposal_no: number;
-  /** When the owner was sent the card for the latest proposal. */
-  proposal_told_at: number | null;
   /** When the owner said "Not yet" to the latest proposal. */
   sent_back_at: number | null;
-  /** When the owner was told its finish was never posted. */
-  unposted_told_at: number | null;
 }
 
 export interface Proposal {
@@ -121,25 +110,41 @@ type JobResult = { ok: true; row: JobRow } | { ok: false; error: string };
 
 let ensuredFor: unknown = null;
 
-/** Columns the table was first made without. Only ever adds, all at once or not at all. */
+const ADDED_COLUMNS = {
+  claimed_at: 'INTEGER',
+  claimed_by: 'TEXT',
+  proposal: 'TEXT',
+  proposal_no: 'INTEGER NOT NULL DEFAULT 0',
+  sent_back_at: 'INTEGER',
+};
+
+/** Columns the table was first made without, each added where it is missing. */
 function addProposalColumns(raw: ReturnType<typeof getRawDb>): void {
-  const columns = raw.prepare(`PRAGMA table_info(jobs)`).all() as Array<{ name: string }>;
-  if (columns.some((column) => column.name === 'claimed_at')) return;
+  const have = (raw.prepare(`PRAGMA table_info(jobs)`).all() as Array<{ name: string }>).map((column) => column.name);
   raw.transaction(() => {
-    raw.exec(`ALTER TABLE jobs ADD COLUMN claimed_at INTEGER`);
-    raw.exec(`ALTER TABLE jobs ADD COLUMN claimed_by TEXT`);
-    raw.exec(`ALTER TABLE jobs ADD COLUMN stall_posted_at INTEGER`);
-    raw.exec(`ALTER TABLE jobs ADD COLUMN stall_told_at INTEGER`);
-    raw.exec(`ALTER TABLE jobs ADD COLUMN unposted_told_at INTEGER`);
-    raw.exec(`ALTER TABLE jobs ADD COLUMN proposal TEXT`);
-    raw.exec(`ALTER TABLE jobs ADD COLUMN proposal_no INTEGER NOT NULL DEFAULT 0`);
-    raw.exec(`ALTER TABLE jobs ADD COLUMN proposal_told_at INTEGER`);
-    raw.exec(`ALTER TABLE jobs ADD COLUMN sent_back_at INTEGER`);
-    // Someone already reporting on a job has it.
-    raw.exec(`UPDATE jobs SET claimed_at = status_at WHERE status_at IS NOT NULL`);
-    // Finishes given up on before this column are old news, not a burst of DMs.
+    for (const [name, type] of Object.entries(ADDED_COLUMNS)) {
+      if (have.includes(name)) continue;
+      raw.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
+      // Someone already reporting on a job has it.
+      if (name === 'claimed_at') raw.exec(`UPDATE jobs SET claimed_at = status_at WHERE status_at IS NOT NULL`);
+    }
+  })();
+}
+
+/**
+ * What has been told about a job outside its schedule, each once (JobNotice). One row per job
+ * and notice. The two notices that used to be columns on jobs are carried over when the table
+ * is first made; those columns stay where they are and are no longer read.
+ */
+function addToldTable(raw: ReturnType<typeof getRawDb>): void {
+  if (raw.prepare(`SELECT 1 FROM sqlite_master WHERE name = 'job_told'`).get()) return;
+  raw.transaction(() => {
+    raw.exec(`CREATE TABLE job_told (job_id INTEGER NOT NULL, what TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (job_id, what))`);
+    raw.exec(`INSERT INTO job_told SELECT id, 'started', start_told_at FROM jobs WHERE start_told_at IS NOT NULL`);
+    raw.exec(`INSERT INTO job_told SELECT id, 'still_open', owner_told_at FROM jobs WHERE owner_told_at IS NOT NULL`);
+    // Finishes given up on before this notice existed are old news, not a burst of DMs.
     raw
-      .prepare(`UPDATE jobs SET unposted_told_at = finished_at WHERE finish_posted_at IS NULL AND finished_at < ?`)
+      .prepare(`INSERT INTO job_told SELECT id, 'unposted', finished_at FROM jobs WHERE finish_posted_at IS NULL AND finished_at < ?`)
       .run(Date.now() - DAY_MS);
   })();
 }
@@ -172,6 +177,7 @@ function db() {
     `);
     raw.exec(`CREATE INDEX IF NOT EXISTS idx_jobs_channel ON jobs(channel_id, status)`);
     addProposalColumns(raw);
+    addToldTable(raw);
     ensuredFor = raw;
   }
   return raw;
@@ -206,10 +212,28 @@ function hearWorker(worker: string, can: string[], now: number): void {
   workers.set(worker, { at: now, can });
   db()
     .prepare(
-      `UPDATE jobs SET stall_posted_at = NULL, stall_told_at = NULL
-       WHERE status = 'open' AND claimed_by = ? AND coalesce(stall_posted_at, stall_told_at) IS NOT NULL`
+      `DELETE FROM job_told WHERE what IN ('stall_posted', 'stalled')
+         AND job_id IN (SELECT id FROM jobs WHERE status = 'open' AND claimed_by = ?)`
     )
     .run(worker);
+}
+
+/**
+ * What is told about a job outside its schedule, each once. To the owner: it was asked for
+ * (started), it ran long (still_open), a result is waiting (card:<proposal number>), its worker
+ * went silent (stalled), its finish was never posted (unposted). To its channel: stall_posted.
+ */
+export type JobNotice = 'started' | 'still_open' | 'stalled' | 'unposted' | 'stall_posted' | `card:${number}`;
+
+/** When this was told, or null. */
+export function toldAt(id: number, what: JobNotice): number | null {
+  const row = db().prepare(`SELECT at FROM job_told WHERE job_id = ? AND what = ?`).get(id, what) as { at: number } | undefined;
+  return row?.at ?? null;
+}
+
+/** It has been told: marked after the send, so a crash in between sends it again and loses nothing. */
+export function markTold(id: number, what: JobNotice, now: number): void {
+  db().prepare(`INSERT OR IGNORE INTO job_told (job_id, what, at) VALUES (?, ?, ?)`).run(id, what, now);
 }
 
 /** A worker says it is there and what kinds of work it can do. False when `can` isn't short names. */
@@ -272,7 +296,8 @@ export function isStalled(row: JobRow, now: number = Date.now()): boolean {
   if (!row.claimed_by || (state !== 'working' && state !== 'sent_back')) return false;
   if (isHeard(row.claimed_by, now)) return false;
   const reportedAt = row.status_at ?? 0;
-  if (row.stall_posted_at !== null) return reportedAt <= row.stall_posted_at;
+  const posted = toldAt(row.id, 'stall_posted');
+  if (posted !== null) return reportedAt <= posted;
   return now - bootedAt >= WORKER_PRESENT_MS && now - reportedAt >= WORKER_PRESENT_MS;
 }
 
@@ -431,7 +456,8 @@ function checkResult(input: ResultInput): CheckedResult {
 
 /**
  * Close an open job with a result line and links. `failed` closes it as failed. A proposal still
- * waiting is dropped: this result is the one posted.
+ * waiting is dropped: this result is the one posted. Never for a job a named worker holds: its
+ * result reaches the channel only through the owner's Send, so it is proposed.
  */
 export function finishJob(id: number, input: ResultInput, now: number = Date.now()): JobResult {
   const checked = checkResult(input);
@@ -439,9 +465,12 @@ export function finishJob(id: number, input: ResultInput, now: number = Date.now
   const info = db()
     .prepare(
       `UPDATE jobs SET status = ?, result = ?, links = ?, finished_at = ?, proposal = NULL
-       WHERE id = ? AND status = 'open'`
+       WHERE id = ? AND status = 'open' AND claimed_by IS NULL`
     )
     .run(checked.status, checked.result, JSON.stringify(checked.links), now, id);
+  if (info.changes === 0 && getJob(id)?.status === 'open') {
+    return { ok: false, error: `job ${id} is a worker's: propose its result, and the owner sends it` };
+  }
   if (info.changes === 0) return { ok: false, error: `no open job ${id}` };
   return { ok: true, row: getJob(id) as JobRow };
 }
@@ -470,7 +499,7 @@ export function proposeJob(
   const proposal: Proposal = { result, links, failed: status === 'failed', facts, text };
   db()
     .prepare(
-      `UPDATE jobs SET proposal = ?, proposal_no = proposal_no + 1, proposal_told_at = NULL,
+      `UPDATE jobs SET proposal = ?, proposal_no = proposal_no + 1,
          sent_back_at = NULL, claimed_at = coalesce(claimed_at, ?)
        WHERE id = ? AND status = 'open'`
     )
@@ -534,8 +563,8 @@ export function jobsNeedingUpdate(now: number = Date.now()): JobRow[] {
 }
 
 /** Stalled jobs whose channel, or whose owner, hasn't been told. */
-export function jobsStalled(notice: 'stall_posted_at' | 'stall_told_at', now: number = Date.now()): JobRow[] {
-  return listOpenJobs().filter((job) => job[notice] === null && isStalled(job, now));
+export function jobsStalled(notice: 'stall_posted' | 'stalled', now: number = Date.now()): JobRow[] {
+  return listOpenJobs().filter((job) => toldAt(job.id, notice) === null && isStalled(job, now));
 }
 
 /**
@@ -574,55 +603,29 @@ export function finishesGivenUp(now: number = Date.now()): JobRow[] {
   return db()
     .prepare(
       `SELECT * FROM jobs WHERE status != 'open' AND finish_posted_at IS NULL AND finished_at < ?
-         AND unposted_told_at IS NULL ORDER BY finished_at ASC`
+         AND id NOT IN (SELECT job_id FROM job_told WHERE what = 'unposted') ORDER BY finished_at ASC`
     )
     .all(now - DAY_MS) as JobRow[];
 }
 
-export function claimFinishPost(id: number, now: number): boolean {
-  const info = db()
-    .prepare(`UPDATE jobs SET finish_posted_at = ? WHERE id = ? AND finish_posted_at IS NULL`)
-    .run(now, id);
-  return info.changes > 0;
-}
-
-export function releaseFinishPost(id: number): void {
-  db().prepare(`UPDATE jobs SET finish_posted_at = NULL WHERE id = ?`).run(id);
+/** The finish is in its channel: marked after the send, like markTold. */
+export function markFinishPosted(id: number, now: number): void {
+  db().prepare(`UPDATE jobs SET finish_posted_at = ? WHERE id = ? AND finish_posted_at IS NULL`).run(now, id);
 }
 
 /** Open jobs someone other than the owner started, that the owner hasn't heard of. */
 export function jobsToAnnounceToOwner(ownerId: string): JobRow[] {
-  return listOpenJobs().filter((job) => job.requester_id !== ownerId && job.start_told_at === null);
+  return listOpenJobs().filter((job) => job.requester_id !== ownerId && toldAt(job.id, 'started') === null);
 }
 
 /** Still open after the last update, and the owner hasn't been told. */
 export function jobsToTellOwner(): JobRow[] {
-  return listOpenJobs().filter((job) => job.updates_sent >= UPDATE_MINUTES.length && job.owner_told_at === null);
+  return listOpenJobs().filter((job) => job.updates_sent >= UPDATE_MINUTES.length && toldAt(job.id, 'still_open') === null);
 }
 
-/** Waiting for the owner's yes, and the owner hasn't been sent the card. */
+/** Waiting for the owner's yes, and the owner hasn't been sent the card for this result. */
 export function jobsToApprove(): JobRow[] {
-  return listOpenJobs().filter((job) => jobState(job) === 'awaiting_approval' && job.proposal_told_at === null);
-}
-
-/**
- * What is told about a job outside its schedule, each once. To the owner: it was asked for, it
- * ran long, a result is waiting, its worker went silent, its finish was never posted. To its
- * channel: it has stalled.
- */
-export type JobNotice =
-  | 'start_told_at'
-  | 'owner_told_at'
-  | 'proposal_told_at'
-  | 'stall_told_at'
-  | 'unposted_told_at'
-  | 'stall_posted_at';
-
-export function claimNotice(id: number, notice: JobNotice, now: number): boolean {
-  const info = db().prepare(`UPDATE jobs SET ${notice} = ? WHERE id = ? AND ${notice} IS NULL`).run(now, id);
-  return info.changes > 0;
-}
-
-export function releaseNotice(id: number, notice: JobNotice): void {
-  db().prepare(`UPDATE jobs SET ${notice} = NULL WHERE id = ?`).run(id);
+  return listOpenJobs().filter(
+    (job) => jobState(job) === 'awaiting_approval' && toldAt(job.id, `card:${job.proposal_no}`) === null
+  );
 }

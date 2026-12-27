@@ -35,6 +35,7 @@ interface Card {
 function discord() {
   const posts: string[] = [];
   const cards: Card[] = [];
+  const told: string[] = [];
   const fail: Array<'refused' | 'taken'> = [];
   const messages: Array<{ author: { id: string }; createdTimestamp: number; content: string }> = [];
   const client = {
@@ -55,13 +56,15 @@ function discord() {
     },
     users: {
       fetch: async () => ({
-        send: async (message: Card | string) => {
-          if (typeof message !== 'string') cards.push(message);
+        send: async (message: Card) => {
+          if (message.components) cards.push(message);
+          else told.push(message.content);
+          return { id: 'm1' };
         },
       }),
     },
   };
-  return { client: client as never, posts, cards, fail };
+  return { client: client as never, posts, cards, told, fail };
 }
 
 async function tap(client: never, card: Card, label: 'Send' | 'Not yet', userId: string = OWNER_USER_ID) {
@@ -158,7 +161,7 @@ describe('a proposed result', () => {
     await runJobUpdates(d.client);
 
     expect(d.posts).toHaveLength(1);
-    expect(d.cards[0].content.endsWith(`\n\n${d.posts[0]}`)).toBe(true);
+    expect(d.cards[0].content.endsWith(`\n\n${d.posts[0]}\n\n-# jobs · card`)).toBe(true);
     expect(d.posts[0]).toContain('is done: Two versions are ready.\nhttps://example.com/v1.mp4');
     expect(vi.mocked(rememberFinishedJob).mock.calls).toMatchObject([[{ id: Number(id), status: 'done' }, READY.facts]]);
   });
@@ -221,7 +224,7 @@ describe('a proposed result', () => {
     await runJobUpdates(d.client);
     await runJobUpdates(d.client);
     expect(d.posts).toHaveLength(1);
-    expect(d.cards[0].content.endsWith(d.posts[0])).toBe(true);
+    expect(d.cards[0].content).toContain(d.posts[0]);
     expect(getJob(Number(id))?.finish_posted_at).not.toBeNull();
   });
 
@@ -272,17 +275,39 @@ describe('a proposed result', () => {
     expect(d.posts[0]).toContain('we have a result and are checking it before we send it.');
     await tap(d.client, d.cards[0], 'Not yet');
     await runJobUpdates(d.client, asked + 30 * 60 * 1000);
-    expect(d.posts[1]).toContain('we checked a first result and are not sending it yet.');
+    expect(d.posts[1]).toContain('30 min in: we are still working on it.');
     expect(d.posts.join()).not.toContain('Two versions');
+  });
+
+  it('a crash between posting a finish and marking it posted does not post it twice', async () => {
+    const id = begin();
+    const d = discord();
+    await finishJobRoute(d.client, id, { result: 'Ready.' });
+    getRawDb().exec('UPDATE jobs SET finish_posted_at = NULL');
+    await runJobUpdates(d.client);
+    expect(d.posts).toHaveLength(1);
+    expect(getJob(Number(id))?.finish_posted_at).not.toBeNull();
+  });
+
+  it("a worker's job can't be finished around the owner, but a person can propose for it", async () => {
+    const id = begin();
+    const d = discord();
+    claimJobRoute(id, { worker: 'desk' });
+    expect((await finishJobRoute(d.client, id, { result: 'Ready.' })).status).toBe(409);
+    expect(d.posts).toEqual([]);
+    expect((await proposeJobRoute(d.client, id, READY, DAY)).status).toBe(200);
+    await tap(d.client, d.cards[0], 'Send');
+    expect(d.posts).toHaveLength(1);
   });
 });
 
 describe('a database from before proposals', () => {
   it('gains the columns and keeps its jobs', () => {
     const db = getRawDb();
-    for (const column of ['claimed_at', 'claimed_by', 'stall_posted_at', 'stall_told_at', 'unposted_told_at', 'proposal', 'proposal_no', 'proposal_told_at', 'sent_back_at']) {
+    for (const column of ['claimed_at', 'claimed_by', 'proposal', 'proposal_no', 'sent_back_at']) {
       db.exec(`ALTER TABLE jobs DROP COLUMN ${column}`);
     }
+    db.exec('DROP TABLE job_told');
     const add = db.prepare(
       `INSERT INTO jobs (title, brief, requester_id, channel_id, created_at, status_text, status_at) VALUES (?, 'b', 'u', 'c', 1, ?, ?)`
     );
@@ -295,5 +320,17 @@ describe('a database from before proposals', () => {
     ]);
     resetJobsStoreState(); // a second start changes nothing
     expect(listOpenJobs()).toHaveLength(2);
+  });
+
+  it('gains a column an earlier build of this branch left out, and what the owner was already told', async () => {
+    const db = getRawDb();
+    db.exec('ALTER TABLE jobs DROP COLUMN claimed_by');
+    db.exec('DROP TABLE job_told');
+    db.exec(`INSERT INTO jobs (title, brief, requester_id, channel_id, created_at, start_told_at) VALUES ('old', 'b', 'u', 'c', 1, 2)`);
+    resetJobsStoreState();
+    const d = discord();
+    expect(claimJobRoute(String(listOpenJobs()[0].id), { worker: 'desk' }).status).toBe(200);
+    await runJobUpdates(d.client, DAY);
+    expect(d.told.join()).not.toContain('New job');
   });
 });

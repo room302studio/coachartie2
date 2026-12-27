@@ -193,6 +193,8 @@ export async function finishJobRoute(
     links: body?.links,
     failed: body?.failed === true,
   });
+  // A named worker's job: only the owner's Send closes it.
+  if (!result.ok && getJob(id)?.claimed_by) return { status: 409, body: { success: false, error: result.error } };
   if (!result.ok) return { status: 400, body: { success: false, error: result.error } };
   const { posted, remembered } = await announceFinish(client, result.row, facts, Date.now());
   return { status: 200, body: { success: true, posted, remembered, job: wireJob(result.row) } };

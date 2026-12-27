@@ -57,7 +57,7 @@ function jobLine(job: JobRow, now: number, everywhere: boolean): string {
     } else if (isStalled(job, now)) {
       status = 'stalled, nobody is working on it right now and we are looking at it';
     } else if (isHeldBack(job)) {
-      status = 'a first result was checked and is not being sent yet';
+      status = 'we are still working on it';
     } else if (job.status_text && job.status_at !== null) {
       status = `latest status (${span(now - job.status_at)} ago): ${job.status_text}`;
     }
