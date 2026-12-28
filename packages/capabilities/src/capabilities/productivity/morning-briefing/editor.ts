@@ -23,11 +23,11 @@ STYLE:
 - If away from home: lead with local context, HV in background
 - If everything is quiet: make it the shortest brief you've ever written`;
 
-export async function editorPass(raw: Record<string,string>, dateStr: string, footer: string): Promise<string> {
+export async function editorPass(raw: Record<string,string>, dateStr: string, footer: string, maxChars = 1800): Promise<string> {
   const dump = Object.entries(raw).filter(([,v]) => v.length>0).map(([k,v]) => `=== ${k} ===\n${v}`).join('\n\n');
   const messages = [
     { role: 'system' as const, content: PROMPT },
-    { role: 'user' as const, content: `Date: ${dateStr}\n\nRaw intelligence sections:\n\n${dump}\n\nFooter (include verbatim at end):\n${footer}\n\nWrite the morning brief. Under 1800 characters total.` },
+    { role: 'user' as const, content: `Date: ${dateStr}\n\nRaw intelligence sections:\n\n${dump}\n\nFooter (include verbatim at end):\n${footer}\n\nWrite the morning brief. Under ${maxChars} characters total.` },
   ];
   let result = '';
   try {
