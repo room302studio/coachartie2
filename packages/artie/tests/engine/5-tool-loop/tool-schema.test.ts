@@ -171,7 +171,7 @@ describe('registryToTools over the real registry', () => {
   // reading content, remove it here on purpose.
   it('tools whose handlers read content keep offering it', () => {
     const CONTENT_READERS = [
-      'hermes', 'email', 'stripe', 'mediawiki', 'approvals', 'reddit', 'deep_research', 'http',
+      'email', 'stripe', 'mediawiki', 'approvals', 'reddit', 'deep_research', 'http',
       'discord-ui', 'github', 'memory', 'scratchpad', 'system_memory',
     ];
     for (const name of CONTENT_READERS) {
@@ -181,7 +181,13 @@ describe('registryToTools over the real registry', () => {
     }
   });
 
-  it('the overlapping-tool use-when sentence lands inside the clipped first line', () => {
+  it('sends the whole description: a clipped one hid what discord-reaction read is for (2026-12-28)', () => {
+    const reaction = capabilityRegistry.list().find((c) => c.name === 'discord-reaction')!;
+    const sent = tools.find((t) => t.function.name === 'discord-reaction')!.function.description;
+    expect(sent).toContain(reaction.description);
+  });
+
+  it('the overlapping tools say when to use the other one', () => {
     for (const name of ['memory', 'scratchpad', 'system_memory', 'relay', 'proactive-dm']) {
       const desc = tools.find((t) => t.function.name === name)!.function.description;
       expect(desc.length, name).toBeGreaterThan(0);

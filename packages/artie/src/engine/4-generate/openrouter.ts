@@ -739,9 +739,7 @@ class OpenRouterService {
     // SHORT-CIRCUIT: If credits are exhausted, don't even try the API
     if (creditMonitor.areCreditsExhausted()) {
       logger.info('💳 Skipping API call - credits exhausted (in cooldown period)');
-      throw new Error(
-        '💳 OUT OF CREDITS: OpenRouter account needs more credits. Visit https://openrouter.ai/settings/credits to add funds.'
-      );
+      throw new Error(creditMonitor.outOfCreditsMessage());
     }
 
     const startTime = Date.now();
@@ -1235,6 +1233,7 @@ class OpenRouterService {
           errorMessage.includes('credit') ||
           errorMessage.includes('billing') ||
           errorMessage.includes('quota') ||
+          /key limit exceeded/i.test(errorMessage) ||
           errorStatus === 402;
 
         // A 402 that mentions "afford" / "fewer max_tokens" means there IS still
@@ -1308,9 +1307,7 @@ class OpenRouterService {
           const froze = await creditMonitor.markCreditsExhaustedIfConfirmed();
           if (isLastModel) {
             if (froze) {
-              throw new Error(
-                '💳 OUT OF CREDITS: OpenRouter account needs more credits. Visit https://openrouter.ai/settings/credits to add funds.'
-              );
+              throw new Error(creditMonitor.outOfCreditsMessage());
             }
             throw new Error(
               `❌ LLM billing error (balance still positive): ${errorMessage.substring(0, 160)}`
@@ -1748,6 +1745,7 @@ class OpenRouterService {
           errorMessage.includes('credit') ||
           errorMessage.includes('billing') ||
           errorMessage.includes('quota') ||
+          /key limit exceeded/i.test(errorMessage) ||
           errorStatus === 402;
 
         // Words already spoken can't be restarted by another model.
@@ -1760,9 +1758,7 @@ class OpenRouterService {
         // Throw clear errors on last model failure
         if (isLastModel) {
           if (isCreditError) {
-            throw new Error(
-              '💳 OUT OF CREDITS: OpenRouter account needs more credits. Visit https://openrouter.ai/settings/credits to add funds.'
-            );
+            throw new Error(creditMonitor.outOfCreditsMessage());
           } else if (errorStatus === 429) {
             throw new Error(
               '⏱️ RATE LIMITED: Too many requests to OpenRouter. Please wait and try again.'

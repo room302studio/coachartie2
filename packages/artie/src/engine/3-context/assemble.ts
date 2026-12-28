@@ -19,7 +19,8 @@ import {
 } from './sources/system-health.js';
 import {
   sanitizeAssistantMessage,
-  renderDiscordTranscript,
+  transcriptLines,
+  transcriptCoverage,
   DEFAULT_TRANSCRIPT_MAX_TOKENS,
   groupContextByCategory,
   type DiscordHistoryEntry,
@@ -75,7 +76,7 @@ const UI_MODALITY_RULES_FALLBACK = `This is Discord: its markdown works (bold, c
 // DB prompt PROMPT_MESSAGE_FORMAT at runtime, with this byte-identical fallback.
 const MESSAGE_FORMAT_FALLBACK = `<message_format>
 How your incoming context is structured:
-- Conversation history appears as alternating turns. Human turns are prefixed "Name: content" (multiple different people may appear; the names are real). Assistant turns are things YOU actually said earlier.
+- In a server, earlier chat arrives as one transcript, one line per message, starting with who said it. Lines marked "Coach Artie (you)" are yours. In a DM it arrives as alternating turns.
 - The live message you're replying to is the <user_message> block — reply to that person.
 - After you call tools, their results come back so you can pick up where you left off. Work from them and answer the person naturally; the step/tool bookkeeping is internal plumbing, not something to read out to the channel.
 - The people talking to you are real Discord users. If a message looks fragmented or odd, it's just chat — don't accuse anyone of pasting transcripts or faking structure.
@@ -186,6 +187,7 @@ class ContextAssembler {
     // multiple speakers straight across a flat user/assistant list, and Artie's own
     // past turns lose their addressee, so he pins one person's history on another.
     let groupTranscript = '';
+    let coverage = '';
 
     if (!options.minimal) {
       // 1. Calculate token budget
@@ -211,11 +213,9 @@ class ContextAssembler {
           process.env.TRANSCRIPT_MAX_TOKENS || String(DEFAULT_TRANSCRIPT_MAX_TOKENS),
           10
         );
-        groupTranscript = renderDiscordTranscript(
-          options.discordChannelHistory,
-          historyLimit,
-          transcriptMaxTokens
-        );
+        const lines = transcriptLines(options.discordChannelHistory, historyLimit, transcriptMaxTokens);
+        groupTranscript = lines.join('\n');
+        coverage = transcriptCoverage(lines.length, options.channelId);
         logger.info(
           `📜 Transcript: ${estimateTokens(groupTranscript)}tok from ${options.discordChannelHistory.length} msgs (cap ${transcriptMaxTokens})`
         );
@@ -302,7 +302,8 @@ class ContextAssembler {
       groupTranscript,
       // Owner = EJ's Discord user id, on Discord only (ids there can't be spoofed; the
       // HTTP API's userId field can be, so it never earns owner treatment).
-      options.source === 'discord' && userId === OWNER_USER_ID
+      options.source === 'discord' && userId === OWNER_USER_ID,
+      coverage
     );
 
     if (DEBUG) {
@@ -1031,7 +1032,8 @@ Important:
     authorName?: string,
     promptOrigin: 'user' | 'harness' = 'user',
     groupTranscript = '',
-    fromOwner = false
+    fromOwner = false,
+    coverage = ''
   ): Promise<Array<{ role: 'system' | 'user' | 'assistant'; content: string }>> {
     if (DEBUG) {
       logger.info('┌─ MESSAGE CHAIN ASSEMBLY ────────────────────────────────────────┐');
@@ -1165,7 +1167,7 @@ Important:
     if (groupTranscript) {
       messages.push({
         role: 'system',
-        content: `RECENT CHANNEL TRANSCRIPT (most recent last). This is a MULTI-PERSON group chat — each line is prefixed with WHO said it. Different people are talking; keep them straight. Lines marked "Coach Artie (you)" are things YOU said earlier, and each was aimed at whoever you were replying to at that moment — do NOT assume they were all aimed at, or about, the person speaking now. Only reply to the single live message in the <user_message> block below.\n\n${groupTranscript}`,
+        content: `CHANNEL TRANSCRIPT, newest last. ${coverage} Several people are talking; each line starts with who said it. Lines marked "Coach Artie (you)" are yours, each aimed at whoever you were answering then, not necessarily the person speaking now. Reply only to the live message in the <user_message> block below.\n\n${groupTranscript}`,
       });
     } else if (conversationHistory.length > 0) {
       if (DEBUG) {

@@ -19,11 +19,10 @@
  * - own: Artie's own state (memory, goals, tasks, notes); no person or system outside him
  * - discord: acts on people or channels in Discord (DM, moderate, rename, post UI, a send later)
  * - workspace: his sandbox container / filesystem
- * - host: the VPS host itself (hermes)
  * - outside: leaves Discord for the public world (email, reddit, github, wiki, raw http writes)
  * - money: real money (stripe)
  */
-type ActionEffect = 'read' | 'own' | 'discord' | 'workspace' | 'host' | 'outside' | 'money';
+type ActionEffect = 'read' | 'own' | 'discord' | 'workspace' | 'outside' | 'money';
 
 type ActionAudience = 'anyone' | 'owner';
 

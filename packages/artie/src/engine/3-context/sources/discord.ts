@@ -122,8 +122,7 @@ export function whereLines(ctx: Record<string, unknown>): string[] {
 }
 
 /**
- * Add channel vibes - the social context of the room
- * Helps the LLM understand channel activity, type, and adjust response style
+ * Where this is: platform, channel name and type, and the ids a tool may need
  * Works for both Discord and Slack
  */
 export async function addChannelVibes(
@@ -137,10 +136,6 @@ export async function addChannelVibes(
       return;
     }
 
-    // Import database for recent activity check
-    const { database } = await import('../../memory/sync-db.js');
-
-    const channelId = messageContext.channelId;
     const channelName = messageContext.channelName || messageContext.channelId || 'unknown';
     const channelType = messageContext.channelType || 'text';
     let platform: string;
@@ -150,31 +145,6 @@ export async function addChannelVibes(
       platform = 'Discord';
     }
 
-    // Get recent activity in this channel (last 10 minutes)
-    const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-    const recentActivity = await database.all(
-      `SELECT COUNT(*) as count FROM messages
-         WHERE channel_id = ? AND created_at > ?`,
-      [channelId, tenMinutesAgo]
-    );
-
-    // Get Artie's recent usage in this channel (last hour)
-    const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-    const artieUsage = await database.all(
-      `SELECT COUNT(*) as count FROM messages
-         WHERE channel_id = ? AND created_at > ? AND user_id = 'artie'`,
-      [channelId, oneHourAgo]
-    );
-
-    const messageCount = recentActivity[0]?.count || 0;
-    const artieCount = artieUsage[0]?.count || 0;
-
-    // Determine channel activity level
-    let activityLevel = 'quiet';
-    if (messageCount > 20) activityLevel = 'very busy';
-    else if (messageCount > 10) activityLevel = 'busy';
-    else if (messageCount > 3) activityLevel = 'moderate';
-
     // Build vibes context (ONLY dynamic channel-specific info)
     // Static delivery instructions belong in PROMPT_SYSTEM database prompt
     const vibes = [
@@ -182,8 +152,6 @@ export async function addChannelVibes(
       `- Platform: ${platform}`,
       `- Name: ${channelName}`,
       `- Type: ${channelType}`,
-      `- Activity: ${activityLevel} (${messageCount} msgs in last 10 min)`,
-      `- Your recent usage: ${artieCount} responses in last hour`,
       ...whereLines(messageContext),
     ];
 
@@ -199,7 +167,7 @@ export async function addChannelVibes(
 
     if (DEBUG) {
       logger.info(
-        `│ ✅ Channel vibes (${platform}): ${channelName} (${activityLevel}, ${messageCount} recent msgs)`
+        `│ ✅ Channel vibes (${platform}): ${channelName}`
       );
     }
   } catch (error) {
@@ -230,9 +198,9 @@ export async function addChannelDigest(
     if (Date.now() - new Date(d.updatedAt).getTime() > DIGEST_MAX_AGE_MS) return;
 
     const content =
-      `WHAT'S BEEN GOING ON IN #${d.channelName} (your notes from ${digestAge(d.updatedAt)}; ` +
-      `the live transcript below is newer and wins. These are paraphrase and can credit the wrong ` +
-      `person: never quote from them or use them for a recap):\n${d.digest}`;
+      `AUTO-SUMMARY OF #${d.channelName} (written ${digestAge(d.updatedAt)} by a small model, not by you. ` +
+      `It paraphrases and can credit the wrong person: good for what the topics are, not for who ` +
+      `said what, a quote or a recap. The live transcript below is newer and wins):\n${d.digest}`;
 
     sources.push({
       name: 'channel_digest',

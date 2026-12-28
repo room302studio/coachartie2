@@ -24,7 +24,7 @@ function ownerOnly(tool: string, action: string): boolean {
 // The full per-action matrix lives in policy.test.ts; these are the headline rules.
 describe('owner-only, derived from each tool declaration', () => {
   it('locks every action of the dangerous tools, including an undeclared synonym', () => {
-    for (const tool of ['sandbox', 'hermes', 'http', 'osint', 'system_memory', 'mention_proxy']) {
+    for (const tool of ['sandbox', 'http', 'osint', 'system_memory', 'mention_proxy']) {
       const cap = capabilityRegistry.list().find((c) => c.name === tool)!;
       for (const action of cap.supportedActions) {
         expect(ownerOnly(tool, action), `${tool}:${action}`).toBe(true);
@@ -52,8 +52,7 @@ describe('registry refuses owner-only calls from anyone else', () => {
     ['http', 'get', { url: 'http://127.0.0.1:47324/api/memories' }],
     ['osint', 'investigations', {}],
     ['system_memory', 'read', {}],
-    ['hermes', 'execute', { task: 'df -h' }],
-    ['hermes', 'run', { task: 'df -h' }], // an old synonym gets the tool's strictest gates
+    ['sandbox', 'run', { command: 'df -h' }], // an old synonym gets the tool's strictest gates
     ['mention_proxy', 'create', { target_user_id: OWNER_USER_ID, response_mode: 'direct' }],
     // EJ's review, 2026-12-10: the briefing is his feeds, health numbers and task board.
     ['morning-briefing', 'now', {}],
