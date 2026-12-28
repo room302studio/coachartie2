@@ -76,7 +76,7 @@ const UI_MODALITY_RULES_FALLBACK = `This is Discord: its markdown works (bold, c
 // DB prompt PROMPT_MESSAGE_FORMAT at runtime, with this byte-identical fallback.
 const MESSAGE_FORMAT_FALLBACK = `<message_format>
 How your incoming context is structured:
-- In a server, earlier chat arrives as one transcript, one line per message, starting with who said it. Lines marked "Coach Artie (you)" are yours. In a DM it arrives as alternating turns.
+- Earlier chat usually arrives as one transcript, one line per message, starting with who said it. Lines marked "Coach Artie (you)" are yours.
 - The live message you're replying to is the <user_message> block — reply to that person.
 - After you call tools, their results come back so you can pick up where you left off. Work from them and answer the person naturally; the step/tool bookkeeping is internal plumbing, not something to read out to the channel.
 - The people talking to you are real Discord users. If a message looks fragmented or odd, it's just chat — don't accuse anyone of pasting transcripts or faking structure.
@@ -1167,7 +1167,7 @@ Important:
     if (groupTranscript) {
       messages.push({
         role: 'system',
-        content: `CHANNEL TRANSCRIPT, newest last. ${coverage} Several people are talking; each line starts with who said it. Lines marked "Coach Artie (you)" are yours, each aimed at whoever you were answering then, not necessarily the person speaking now. Reply only to the live message in the <user_message> block below.\n\n${groupTranscript}`,
+        content: `CHANNEL TRANSCRIPT, newest last. ${coverage} Each line starts with who said it, and there may be several people. Lines marked "Coach Artie (you)" are yours, each aimed at whoever you were answering then, not necessarily the person speaking now. Reply only to the live message in the <user_message> block below.\n\n${groupTranscript}`,
       });
     } else if (conversationHistory.length > 0) {
       if (DEBUG) {
