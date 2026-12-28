@@ -2,6 +2,7 @@ import { LOC_FILE, DB, q, rjson, dtag, saveCache } from './shared.js';
 import { weather, calendar, mail, tasks, health, healthNarrative, briefingLink, recentTrips } from './personal.js';
 import { skywatch, county, contracts, donors, anomalies, masint, riverwatch, tension, confidence, crossDomain, locationIntel, sourceHealth } from './intel.js';
 import { editorPass } from './editor.js';
+import { fetchWeatherAlerts, prependWeatherAlerts } from './weather-alerts.js';
 import type { BriefingConfig } from './shared.js';
 
 const FOOTER = '─── [sky](https://skywatch.tools.ejfox.com) · [kanban](https://kanban.tools.ejfox.com) · [health](https://fitness.tools.ejfox.com/insights) · [intel](https://intel.tools.ejfox.com) · [briefings](https://briefings.tools.ejfox.com)';
@@ -17,6 +18,7 @@ export async function generateBriefing(_config: BriefingConfig): Promise<string>
 
   const s: Record<string,string> = {};
   s['location_context'] = inHV ? `Currently in ${town}, ${cnty} Co. (Hudson Valley home base).${ride}` : `Currently in ${town}, ${state} — AWAY FROM HOME BASE.${ride} Lead with what's relevant HERE.`;
+  const weatherAlerts = await fetchWeatherAlerts(lat, lon, _config.timezone);
   s['weather'] = await weather(loc);
   s['health'] = health();
   const narr = await healthNarrative();
@@ -41,8 +43,8 @@ export async function generateBriefing(_config: BriefingConfig): Promise<string>
   const tItems = (s['tension']||'').split('\n').filter(l => l.includes('·')).map(l => l.replace(/^\s*·\s*/,'').trim());
   saveCache(tItems);
 
-  const edited = await editorPass(s, dateStr, FOOTER);
-  if (edited && edited.length > 100) return edited;
+  const edited = await editorPass(s, dateStr, FOOTER, 1800 - (weatherAlerts ? weatherAlerts.length + 2 : 0));
+  if (edited && edited.length > 100) return prependWeatherAlerts(weatherAlerts, edited, FOOTER);
 
   // Fallback: raw assembly
   const parts = [`**Morning Brief — ${dateStr}**`];
@@ -52,5 +54,5 @@ export async function generateBriefing(_config: BriefingConfig): Promise<string>
   parts.push(FOOTER);
   let result = parts.join('\n\n');
   if (result.length > 1950) result = result.substring(0, 1950-FOOTER.length-10) + '\n\n' + FOOTER;
-  return result;
+  return prependWeatherAlerts(weatherAlerts, result, FOOTER);
 }

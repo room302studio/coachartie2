@@ -6,6 +6,7 @@
  *
  * Data sources:
  *   - Open-Meteo (weather, free API)
+ *   - National Weather Service (point-specific official hazard alerts)
  *   - OwnTracks (location context)
  *   - Skywatch (aviation monitoring)
  *   - Countywatch (local news)
@@ -28,6 +29,7 @@ import type {
   CapabilityContext,
 } from '../../services/capability/capability-registry.js';
 import { schedulerService } from '../../services/core/scheduler.js';
+import { fetchWeatherAlerts, prependWeatherAlerts } from './morning-briefing/weather-alerts.js';
 import { execSync } from 'child_process';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from 'fs';
 import { basename, dirname } from 'path';
@@ -1510,7 +1512,7 @@ WRITING STYLE:
 - Skip a section entirely if it has nothing interesting — except tasks, relays and errors, always keep those
 - If everything is genuinely quiet, make it the shortest brief you've ever written`;
 
-async function editorPass(rawSections: Record<string, string>, dateStr: string, footer: string): Promise<string> {
+async function editorPass(rawSections: Record<string, string>, dateStr: string, footer: string, maxChars = 1800): Promise<string> {
   const rawDump = Object.entries(rawSections)
     .filter(([, v]) => v.length > 0)
     .map(([k, v]) => `=== ${k} ===\n${v}`)
@@ -1525,7 +1527,7 @@ ${rawDump}
 Footer (include verbatim at end):
 ${footer}
 
-Write the morning brief. Under 1800 characters total.`;
+Write the morning brief. Under ${maxChars} characters total.`;
 
   const messages = [
     { role: 'system' as const, content: EDITOR_SYSTEM_PROMPT },
@@ -1625,6 +1627,7 @@ async function generateBriefing(_config: BriefingConfig): Promise<string> {
   const rawSections: Record<string, string> = {};
   rawSections['location_context'] = locationContext;
 
+  const weatherAlerts = await fetchWeatherAlerts(currentLat, currentLon, _config.timezone);
   rawSections['weather'] = await generateWeatherSection();
   rawSections['health'] = generateHealthSection();
 
@@ -1700,20 +1703,22 @@ async function generateBriefing(_config: BriefingConfig): Promise<string> {
   });
 
   // --- Editor pass: LLM synthesizes raw data into a tight brief ---
-  const edited = await editorPass(rawSections, dateStr, footer);
+  const edited = await editorPass(rawSections, dateStr, footer, 1800 - (weatherAlerts ? weatherAlerts.length + 2 : 0));
 
   if (edited && edited.length > 100) {
     // The brief carried the relays, so retire them. On the fallback path below they stay
     // pending and ride along tomorrow instead of vanishing into a brief that never landed.
-    markRelaysDelivered(relays.ids);
-    return edited;
+    const result = prependWeatherAlerts(weatherAlerts, edited, footer);
+    // Don't retire relays if reserving space for alerts truncated the editor output.
+    if (!weatherAlerts || result === `${weatherAlerts}\n\n${edited}`) markRelaysDelivered(relays.ids);
+    return result;
   }
 
   // --- Fallback: editor failed (LLM down / no credits) ---
   // Do NOT dump the raw, unedited sections — that's the rambling slop we want to avoid.
   // Send a short honest line instead; the raw data is in the logs for debugging.
   logger.warn('Morning briefing: editor pass returned empty — sending minimal fallback, not raw dump');
-  return `**Morning Brief — ${dateStr}**\n\n_Brief unavailable — the editor pass couldn't run (LLM/credits). Raw intel is in the logs._\n\n${footer}`;
+  return prependWeatherAlerts(weatherAlerts, `**Morning Brief — ${dateStr}**\n\n_Brief unavailable — the editor pass couldn't run (LLM/credits). Raw intel is in the logs._\n\n${footer}`, footer);
 }
 
 // ---------------------------------------------------------------------------
