@@ -103,8 +103,6 @@ describe('the native tool loop', () => {
       (createMock.mock.calls[call][0].tools as Array<{ function: { name: string } }>).map((t) => t.function.name);
     // Round 1: the core tools and the loader, not the whole registry.
     expect(toolNames(0)).toEqual([
-      'calculator',
-      'discord-reaction',
       'discord-ui',
       'memory',
       'promises',

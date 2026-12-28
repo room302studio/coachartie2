@@ -445,8 +445,8 @@ export const discordReactionCapability: RegisteredCapability = {
           description: 'Another channel of this server ("#name" or id); default: this channel',
           aliases: ['channel_id'],
         },
-        hours: { type: 'integer', description: 'Look back this many hours (default 24, max 336)' },
-        limit: { type: 'integer', description: 'Max messages to return (default 10, max 25)' },
+        hours: { type: 'integer', description: 'Reactions from this many hours back (default 24, max 336)' },
+        limit: { type: 'integer', description: 'Max of your own messages to list reactions for (default 10, max 25)' },
       },
     },
     rollup: {
@@ -463,7 +463,7 @@ export const discordReactionCapability: RegisteredCapability = {
     'responding to right now — just pass an emoji. When a message is genuinely poignant, ' +
     'profound, or absurdly moving, hit it with one unhinged, obscure emoji (🪳 🦴 🕳️ 🧌 🛗 🪗 ' +
     '🫀 🧷 🪬 🚽 🦟 🧫) instead of explaining the joke. Optional message_id to react to a specific message. ' +
-    'action="read" looks reactions up: with message_id it reads that message live (emoji, counts, who); ' +
+    'action="read" looks up reactions, never what people said: with message_id it reads that message live (emoji, counts, who); ' +
     'without it, it lists who reacted to your recent messages in this conversation (last 24h by default, ' +
     'kept 14 days). It reads this channel (or this DM) unless you pass channelId for another channel ' +
     'of this server that everyone in this conversation can read. ' +

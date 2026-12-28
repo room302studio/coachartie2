@@ -40,7 +40,7 @@ tool loop, legacy XML loop, HTTP execute-tool route), right after `resolveToolCa
 (`shell` → `sandbox`) are canonical first. Fixed refusal string (`OWNER_ONLY_REFUSAL`) before
 the handler or the approval gate see the call.
 
-Owner-only today: `sandbox`, `hermes`, `http`, `osint`, `system_memory`, `mention_proxy` (all
+Owner-only today: `sandbox`, `http`, `osint`, `system_memory`, `mention_proxy` (all
 actions), `self-stats:user_costs`, `deep_research:submit`. The per-tool reasons are comments on
 the declarations. Caller identity comes from `context.userId`, which callers set from the
 *real*, Discord-verified id (or the HTTP API's `userId`, which is why `isOwner`/

@@ -5,6 +5,7 @@ import { openRouterService } from './openrouter.js';
 import { promptStore } from '../3-context/prompt-store.js';
 import { contextAssembler } from '../3-context/assemble.js';
 import { getBrownoutMode, applyBrevityNote, brownoutRoute } from '../budget/brownout.js';
+import { creditMonitor } from '../budget/openrouter-balance.js';
 import { isAutoRouted, resolveModelSpec } from '../../shared/model-spec.js';
 import { experimentManager } from '../3-context/experiments.js';
 import { errorTracker, ERROR_TYPES } from '../health/error-tracker.js';
@@ -471,9 +472,7 @@ class ReplyGenerator {
           severity: 'critical',
           context: { traceId, userId: message.userId },
         });
-        throw new Error(
-          `💳 OUT OF CREDITS: OpenRouter account needs more credits. Visit https://openrouter.ai/settings/credits to add funds.`
-        );
+        throw new Error(creditMonitor.outOfCreditsMessage());
       }
 
       // Check for rate limiting (429)

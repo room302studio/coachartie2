@@ -1235,7 +1235,7 @@ export const tasksCapability: RegisteredCapability = {
   ),
   description: `Track work through steps. Pick a tracker with tracker= (default "todo"):
 
-tracker="todo": named todo lists (list= name, items as "- item" lines in the tag content)
+tracker="todo": named todo lists (list= name, items as "- item" lines in content)
 - create, add, next, complete (item= position), status, list
 
 tracker="quest": guide someone through a multi-step real-world process; persists across sessions

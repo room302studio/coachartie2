@@ -237,21 +237,21 @@ describe('owner-only stays owner-only', () => {
   it('EJ-only tools are not sent or listed to anyone else, and cannot be loaded', () => {
     // Even a prompt and a channel history that name them.
     const selection = selectTools(
-      signals(HOST_ASK, { prompt: 'sandbox(action="exec")', recentChannelTools: ['hermes'] }),
+      signals(HOST_ASK, { prompt: 'sandbox(action="exec")', recentChannelTools: ['osint'] }),
       capabilities
     );
     expect(selection.names).not.toContain('sandbox');
-    expect(selection.names).not.toContain('hermes');
+    expect(selection.names).not.toContain('osint');
     expect(selection.toolUseLikely).toBe(false);
 
     const set = new LoadableTools(capabilities, false, selection.names);
     const catalog = set.tools().at(-1)!.function.description;
-    for (const hidden of ['hermes', 'sandbox', 'osint', 'approvals', 'system_memory', 'mention_proxy']) {
+    for (const hidden of ['sandbox', 'osint', 'approvals', 'system_memory', 'mention_proxy']) {
       expect(catalog, hidden).not.toContain(`${hidden} (`);
     }
-    expect(set.load('hermes, shell', true)).toBe('Not available: hermes, shell. Use a name from the load_tools list.');
-    set.noteCalled('hermes');
-    expect(names(set.tools())).not.toContain('hermes');
+    expect(set.load('osint, shell', true)).toBe('Not available: osint, shell. Use a name from the load_tools list.');
+    set.noteCalled('osint');
+    expect(names(set.tools())).not.toContain('osint');
 
     // A tool with only SOME owner-only actions stays reachable; the registry gates the action.
     expect(catalog).toContain('self-stats (');
@@ -261,14 +261,14 @@ describe('owner-only stays owner-only', () => {
   it('EJ sees them listed and can load them', () => {
     const set = new LoadableTools(capabilities, true, [...CORE_TOOLS]);
     const catalog = set.tools().at(-1)!.function.description;
-    expect(catalog).toContain('hermes (');
+    expect(catalog).toContain('osint (');
     expect(catalog).toContain('sandbox (');
-    expect(set.load('hermes, sandbox', true)).toContain('Loaded: hermes, sandbox.');
+    expect(set.load('osint, sandbox', true)).toContain('Loaded: osint, sandbox.');
   });
 
   it('a non-owner who names a never-offered EJ-only tool is refused at execution', async () => {
-    const hermes = capabilityRegistry.get('hermes', 'execute');
-    const handler = vi.spyOn(hermes, 'handler').mockResolvedValue('ran on the host');
+    const sandbox = capabilityRegistry.get('sandbox', 'exec');
+    const handler = vi.spyOn(sandbox, 'handler').mockResolvedValue('ran on the host');
     const context: OrchestrationContext = {
       messageId: 'm-not-owner',
       userId: 'some-random-discord-user',
@@ -281,7 +281,7 @@ describe('owner-only stays owner-only', () => {
       capabilityFailureCount: new Map(),
     };
 
-    const out = await executeNativeToolCall(context, { name: 'hermes', action: 'execute', params: { task: 'df -h' } });
+    const out = await executeNativeToolCall(context, { name: 'sandbox', action: 'exec', params: { command: 'df -h' } });
 
     expect(out).toContain(OWNER_ONLY_REFUSAL);
     expect(handler).not.toHaveBeenCalled();
