@@ -231,7 +231,8 @@ export async function addChannelDigest(
 
     const content =
       `WHAT'S BEEN GOING ON IN #${d.channelName} (your notes from ${digestAge(d.updatedAt)}; ` +
-      `the live transcript below is newer and wins):\n${d.digest}`;
+      `the live transcript below is newer and wins. These are paraphrase and can credit the wrong ` +
+      `person: never quote from them or use them for a recap):\n${d.digest}`;
 
     sources.push({
       name: 'channel_digest',

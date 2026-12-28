@@ -76,7 +76,7 @@ ${lines.join('\n')}
 
 Return JSON only: {"digest": "...", "remember": "..." or null}
 
-"digest": the updated notes, max 120 words, plain sentences. What's live right now: running bits and in-jokes (name them exactly), open questions nobody answered, who's around and what they're on about, the mood. Fold in the previous notes but let stale stuff go. Use people's usernames. No preamble, no "the users discussed".
+"digest": the updated notes, max 120 words, plain sentences. What's live right now: running bits and in-jokes (name them exactly), open questions nobody answered, who's around and what they're on about, the mood. Fold in the previous notes but let stale stuff go. Use people's usernames. No preamble, no "the users discussed". No quotation marks and no quotes: say what someone meant in your own words. Credit an idea only to the person who raised it, never to someone replying to it, and if you aren't sure whose it was, name nobody. Drop any quote you find in the previous notes.
 
 "remember": usually null. Only set it for something Artie should still know in a month: a decision or announcement, a durable fact about a specific person (their project, their role, a real preference they stated), a new piece of community canon, or a promise someone made. One sentence, name the person. Gossip, moods, jokes that won't outlive the week, and anything about bots: null.`;
 }
