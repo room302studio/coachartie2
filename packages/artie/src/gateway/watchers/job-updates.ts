@@ -14,6 +14,9 @@
  *
  * Quiet hours (23:00 to 10:00 Eastern): channel posts still go out, silently, because going
  * quiet is the failure this fixes. The owner's DMs wait until 10:00.
+ *
+ * A client channel (shared/config/client-channels.ts) hears less: an update only when there is
+ * a status newer than the last one posted, and never when the next one comes. A client read "nothing new" and "this one is finished" as noise, or as wrong.
  */
 
 import {
@@ -25,6 +28,7 @@ import {
 } from 'discord.js';
 import { reportToAnomalywatch } from '../../shared/anomalywatch.js';
 import { jobApprovalRow } from '../../shared/approval-buttons.js';
+import { isClientChannel } from '../../shared/config/client-channels.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { isQuietHours } from '../../shared/eastern-day.js';
 import { logger } from '../../shared/logger.js';
@@ -78,12 +82,20 @@ function updateText(job: JobRow, now: number): string {
   } else if (job.status_text && job.status_at !== null) {
     body = `nothing new since our last update. where it stands, as of ${span(now - job.status_at)} ago: ${job.status_text}`;
   }
+  // A client gets the status alone (hasNews): no stall, no schedule.
+  if (isClientChannel(job.channel_id)) return `${head} ${job.status_text}`;
   const next = UPDATE_MINUTES[updatesDue(job.created_at, now)];
   let last = "\nthis is our last scheduled update. it's still open, and the result will post here.";
   if (next !== undefined) {
     last = `\nnext update in about ${span(job.created_at + next * 60 * 1000 - now)}, or sooner if it's ready.`;
   }
   return `${head} ${body}${last}`;
+}
+
+/** A status the channel has not been shown. A change asked for since has cleared it (addJobNote). */
+function hasNews(job: JobRow): boolean {
+  if (jobState(job) !== 'working' || !job.status_text || job.status_at === null) return false;
+  return job.status_at > (job.last_update_at ?? 0);
 }
 
 /** The one post when a job closes. It names the job, so two alike are never taken for one. Pure. */
@@ -212,6 +224,8 @@ export async function sendJobUpdates(client: Client, now: number = Date.now()): 
   let sent = 0;
   for (const job of jobsNeedingUpdate(now)) {
     if (!claimUpdate(job, now)) continue;
+    // Still counted, so the owner hears when a quiet job outlives its schedule.
+    if (isClientChannel(job.channel_id) && !hasNews(job)) continue;
     try {
       await post(client, job, updateText(job, now), now);
       sent++;

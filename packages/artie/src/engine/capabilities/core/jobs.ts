@@ -1,4 +1,6 @@
 import { RegisteredCapability } from '../registry.js';
+import { turnFiles } from '../../../shared/turn-files.js';
+import { isClientChannel } from '../../../shared/config/client-channels.js';
 import { isSmsChannelKey } from '../../../shared/sms-history.js';
 import {
   MAX_BRIEF_CHARS,
@@ -6,6 +8,7 @@ import {
   MAX_TITLE_CHARS,
   UPDATE_MINUTES,
   addJobNote,
+  notesOf,
   startJob,
 } from '../../../shared/db/jobs-store.js';
 import { destinationFor } from '../../privacy.js';
@@ -82,9 +85,10 @@ export const jobsCapability: RegisteredCapability = {
   },
   supportedActions: ['start', 'note', 'list'],
   description:
-    'Work that takes longer than a reply (an edit, a batch of clips, a render): start records it and puts it in the queue, where it waits until someone takes it on; note adds a change or detail to an open job in this channel (edit notes go here, not to relay, and are not counted against relay). ' +
-    'Changes to something already finished are a new job: put its title, its links and every change they asked for in the brief. ' +
-    `Call start in the same turn you say we will take it on. It is queued, not started: say work has begun only when the job's own record says so. Updates then post in this channel on their own at ${UPDATE_MINUTES.join(', ')} minutes and when it finishes, so do not promise a finish time. ` +
+    'Work that takes longer than a reply (an edit, a batch of clips, a render): start records it and puts it in the queue, where it waits until someone takes it on; note adds a change or detail to a job in this channel, by its id (edit notes go here, not to relay, and are not counted against relay). ' +
+    'Use note for a change to finished work too: it is filed as new work that follows the finished job and carries its links. Only work that is not in your context needs a new start, with its title, links and every change in the brief. ' +
+    'Files they attached to the message, or uploaded just before it, go with the job on their own: never say you cannot pass a file along. ' +
+    `Call start in the same turn you say we will take it on. It is queued, not started: say work has begun only when the job's own record says so. The finished work posts in this channel on its own, so do not promise a finish time. ` +
     'This channel\'s open and recently finished jobs are already in your context; list repeats them.',
   examples: [
     '<capability name="jobs" action="start" title="Recut of the intro" brief="Trim the first 20 seconds, keep the title card, export 16:9 and 9:16." length="under 60 seconds" swears="not said" />',
@@ -112,6 +116,16 @@ export const jobsCapability: RegisteredCapability = {
       return "❌ Not started: I can only take on tracked work for people EJ has set up with me. Tell them that plainly; relay can pass a request to EJ.";
     }
 
+    // Their files go with the work, from the turn and never from params (shared/turn-files.ts).
+    const sources = turnFiles(context?.messageId);
+    // What he says next about the work. A client never hears of queues, limits or schedules.
+    let next = `Then say it is queued and that updates post here at ${UPDATE_MINUTES.join(', ')} minutes and when it is ready. Nobody has started on it yet: don't say it has started or is being worked on, and don't promise a finish time.`;
+    let failed = '';
+    if (isClientChannel(channelId)) {
+      next = "Then say we have it and that the finished version will post here with its link. Don't say it has started, don't promise a time, and never mention a queue, a list, a limit or scheduled updates.";
+      failed = ' If you cannot fix that and call again, tell them only that their request is not filed yet and that you are raising it with EJ, and pass it to him with relay. Never mention a limit or a full list.';
+    }
+
     if (action === 'start') {
       const length = clean(params.length);
       const swears = clean(params.swears);
@@ -121,20 +135,26 @@ export const jobsCapability: RegisteredCapability = {
         channelId,
         title: String(params.title ?? ''),
         brief: `${String(params.brief ?? '').trim()}\nLength: ${length}\nSwearing: ${swears}`,
+        sources,
       });
-      if (!result.ok) return `❌ ${result.error}`;
+      if (!result.ok) return `❌ ${result.error}${failed}`;
       const missing = [];
       if (length === NOT_SAID) missing.push('how long it may run');
       if (swears === NOT_SAID) missing.push('whether swearing stays in the sound and the captions');
       let ask = '';
       if (missing.length > 0) ask = ` They have not said ${missing.join(' or ')}: ask that, in one line, and add the answer with note.`;
-      return `◆ Queued J${result.row.id} "${result.row.title}". Now confirm it with them, as "we". Say back what we'll make, in short lines they can check at a glance: where it opens and closes, what is cut or kept, shape and length, captions and swearing, and how we read anything unclear or misspelled. Name every piece of work if they asked for more than one. If something would change the work and they didn't say it, ask that one question.${ask} Close by asking them to tell us here if any of it is wrong. Then say it is queued and that updates post here at ${UPDATE_MINUTES.join(', ')} minutes and when it is ready. Nobody has started on it yet: don't say it has started or is being worked on, and don't promise a finish time. Only confirm what the brief says.`;
+      return `◆ Filed J${result.row.id} "${result.row.title}". Now confirm it with them, as "we". Say back what we'll make, in short lines they can check at a glance: where it opens and closes, what is cut or kept, shape and length, captions and swearing, and how we read anything unclear or misspelled. Name every piece of work if they asked for more than one. If something would change the work and they didn't say it, ask that one question.${ask} Close by asking them to tell us here if any of it is wrong. ${next} Only confirm what the brief says.`;
     }
 
     const id = parseId(params.id);
     if (id === null) throw new Error('id is required, e.g. J3');
-    const result = addJobNote({ id, channelId, by: callerId, text: String(params.text ?? '') });
-    if (!result.ok) return `❌ ${result.error}`;
-    return `✅ Note added to J${id} "${result.row.title}". Confirm it, as "we": say back exactly what will change and what stays as it was, so they can correct us.`;
+    const result = addJobNote({ id, channelId, by: callerId, text: String(params.text ?? ''), sources });
+    if (!result.ok) return `❌ ${result.error}${failed}`;
+    const confirm = 'Confirm it, as "we": say back exactly what will change and what stays as it was, so they can correct us.';
+    // No notes: the work had closed, so the change was started as a job of its own (addJobNote).
+    if (notesOf(result.row).length === 0) {
+      return `◆ Filed as J${result.row.id}, a change to J${result.row.follows} "${result.row.title}", which was already delivered. ${confirm} ${next}`;
+    }
+    return `✅ Note added to J${result.row.id} "${result.row.title}". ${confirm} The version with this change will post here when it is made.`;
   },
 };

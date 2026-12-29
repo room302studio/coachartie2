@@ -13,6 +13,7 @@
 
 import { isClientChannel } from '../../../shared/config/client-channels.js';
 import { isOwner } from '../../../shared/config/owner.js';
+import { isQuietHours } from '../../../shared/eastern-day.js';
 import {
   isStalled,
   jobState,
@@ -23,7 +24,9 @@ import {
   workerCan,
   type JobRow,
 } from '../../../shared/db/jobs-store.js';
+import { getSyncDb } from '../../../shared/db/client.js';
 import { findByUserId } from '../../../shared/identity.js';
+import { collapseWhitespace } from '../../../shared/text.js';
 import type { Destination } from '../../privacy.js';
 
 /** The owner and the people linked by hand (shared/identity.ts), not every member of a server. */
@@ -35,17 +38,33 @@ export function mayStartJobs(userId: string): boolean {
 export function workLine(userId: string, now: number = Date.now()): string | null {
   if (!mayStartJobs(userId)) return null;
   const can = workerCan(now);
-  let line = 'Nothing is set up to take on a new job right now. It would be saved in the queue until someone picks it up, so say queued, never started.';
+  let line = 'Nothing is set up to take on a new job right now. It would be saved and wait until someone picks it up, so say it is saved, never that it has started.';
+  // The owner is told of each new job, and at night that waits for 10:00 (gateway/watchers/job-updates.ts).
+  if (isQuietHours(new Date(now))) {
+    line += ' It is night for us: EJ is told about it at 10:00 Eastern, and it will not start before then. Say that when you confirm it, and give no other time.';
+  }
   if (can.length > 0) {
-    line = `Kinds of work we can take on right now: ${can.join(', ')}. A job of any other kind waits in the queue until someone picks it up.`;
+    line = `Kinds of work we can take on right now: ${can.join(', ')}. A job of any other kind waits until someone picks it up.`;
   }
   return `◆ New tracked work, as of this moment: ${line} Go by this over any older note about what we can make.`;
 }
 
-function jobLine(job: JobRow, now: number, everywhere: boolean): string {
+const NOTE_CHARS = 200;
+const NOTES_SHOWN = 3;
+
+function linksLine(job: JobRow): string {
+  const urls = linksOf(job);
+  if (urls.length === 0) return '';
+  return ` Links: ${urls.join(' ')}`;
+}
+
+function jobLine(job: JobRow, now: number, everywhere: boolean, jobs: JobRow[]): string {
   let where = '';
   if (everywhere) where = ` in <#${job.channel_id}>`;
-  const head = `J${job.id} "${job.title}"${where}, asked by <@${job.requester_id}>`;
+  let head = `J${job.id} "${job.title}"${where}, asked by <@${job.requester_id}>`;
+  // One piece of work is a chain of jobs: its newest version is the last one delivered.
+  const earlier = jobs.find((other) => other.id === job.follows);
+  if (job.follows !== null) head += `, a change to J${job.follows}`;
   if (job.status === 'open') {
     const state = jobState(job);
     let status = 'no status reported yet';
@@ -60,22 +79,26 @@ function jobLine(job: JobRow, now: number, everywhere: boolean): string {
       status = `latest status (${span(now - job.status_at)} ago): ${job.status_text}`;
     }
     let notes = '';
-    const count = notesOf(job).length;
-    if (count > 0) notes = `; ${count} note(s) added`;
-    return `- ${head}: open, asked for ${span(now - job.created_at)} ago; ${status}${notes}`;
+    const all = notesOf(job);
+    const shown = all.slice(-NOTES_SHOWN).map((note) => `"${collapseWhitespace(note.text).slice(0, NOTE_CHARS)}"`);
+    if (all.length > 0) notes = `; ${all.length} change(s) asked for since, the latest: ${shown.join(' / ')}`;
+    let before = '';
+    if (earlier) before = `; not delivered yet, so the newest version they have is J${earlier.id}'s.${linksLine(earlier)}`;
+    return `- ${head}: open, asked for ${span(now - job.created_at)} ago; ${status}${notes}${before}`;
   }
   let outcome = 'done';
   if (job.status === 'failed') outcome = 'FAILED';
-  let links = '';
-  const urls = linksOf(job);
-  if (urls.length > 0) links = ` Links: ${urls.join(' ')}`;
-  return `- ${head}: ${outcome} ${span(now - (job.finished_at ?? now))} ago: ${job.result ?? ''}${links}`;
+  const when = `${outcome} ${span(now - (job.finished_at ?? now))} ago`;
+  // An old version's links stay out, so there is one link to give for each piece of work.
+  const later = jobs.find((other) => other.follows === job.id && other.status === 'done');
+  if (later) return `- ${head}: ${when}, an older version: J${later.id} replaced it`;
+  return `- ${head}: ${when}: ${job.result ?? ''}${linksLine(job)}`;
 }
 
 /** The block for a list of jobs, or null when there are none. Pure. */
 export function jobsBlock(jobs: JobRow[], now: number, everywhere = false): string | null {
   if (jobs.length === 0) return null;
-  const lines = jobs.map((job) => jobLine(job, now, everywhere));
+  const lines = jobs.map((job) => jobLine(job, now, everywhere, jobs));
   if (everywhere) {
     return `◆ Tracked work in every channel, from the record (shown only in this DM):\n${lines.join('\n')}`;
   }
@@ -85,7 +108,8 @@ export function jobsBlock(jobs: JobRow[], now: number, everywhere = false): stri
     'Say a queued job is queued, never that it has started or is being worked on. ' +
     'Say a result being checked is being checked, without a time for it or a guess at what it says. ' +
     'Report an open job\'s status as it is written here, without adding progress it does not state. ' +
-    'Updates post here on their own while a job is open. ' +
+    'A finished job posts here on its own, once, with its links. ' +
+    'Asked for a link, give the newest delivered one for that work from this record, exactly as written. ' +
     'Work that is not listed may be older than this list or never tracked: say we\'ll check, never that it does not exist.'
   );
 }
@@ -99,6 +123,10 @@ export function clientCare(dest: Destination): string | null {
     'Answer every request and every note, each by name. Say back what they asked for in short lines they can check, including how you read anything unclear or misspelled, and ask them to correct it. ' +
     'If something they need decided is missing, ask one clear question. ' +
     'Say what happens next and when they will next hear from us, only as the record says it. ' +
+    'File every request and every change with jobs in the same turn, then confirm it. Say "we have it": never mention a queue, a list, slots, limits or scheduled updates. ' +
+    'Never say you made a note to do it later: it is filed now, or you say it is not filed. ' +
+    'Never say where anyone is, what they are doing, or when a message will reach them, and never give a time this context does not state. ' +
+    'If a link or a fact is not in the record or the messages you can see, say we will check and post it here, and nothing more. ' +
     'Get names, timings, numbers and titles exactly right, and own a mistake plainly in one line with the fix. ' +
     'Polished means brief and careful: no flattery, no filler, no gushing.'
   );
@@ -114,4 +142,30 @@ export function jobsVisibleAt(dest: Destination, now: number = Date.now()): { jo
 export function trackedJobsBlock(dest: Destination, now: number = Date.now()): string | null {
   const seen = jobsVisibleAt(dest, now);
   return jobsBlock(seen.jobs, now, seen.everywhere);
+}
+
+const POSTS_SHOWN = 8;
+const LEAD_CHARS = 120;
+
+/**
+ * Links we posted in a client channel in the last three days, newest first: his own replies and
+ * what was posted for him through the channel route. The transcript holds two dozen messages,
+ * and a delivery is past that within the hour, when the client asks for its link again.
+ */
+export function postedLinksBlock(dest: Destination): string | null {
+  if (dest.kind === 'owner-dm' || !dest.channelId || !isClientChannel(dest.channelId)) return null;
+  const rows = getSyncDb().all<{ value: string; created_at: string }>(
+    `SELECT value, created_at FROM messages
+     WHERE channel_id = ? AND user_id = 'artie' AND value LIKE '%http%' AND created_at >= datetime('now', '-3 days')
+     ORDER BY id DESC LIMIT ?`,
+    [dest.channelId, POSTS_SHOWN]
+  );
+  const lines: string[] = [];
+  for (const row of rows) {
+    const urls = row.value.match(/https?:\/\/[^\s<>()\]]+/g) ?? [];
+    if (urls.length === 0) continue;
+    lines.push(`- ${row.created_at} UTC, "${collapseWhitespace(row.value).slice(0, LEAD_CHARS)}…": ${[...new Set(urls)].join(' ')}`);
+  }
+  if (lines.length === 0) return null;
+  return `◆ Links we have posted in this channel, newest first, each after how its message began:\n${lines.join('\n')}`;
 }
