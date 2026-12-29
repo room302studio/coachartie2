@@ -13,6 +13,9 @@ import { violatesOutputSafety } from '../4-reply/output-safety.js';
 import { readFileSync, writeFileSync, existsSync, appendFileSync } from 'fs';
 import { type ApiResult, sendResult } from '../../shared/api-result.js';
 import { getErrorMessage } from '../../shared/errors.js';
+import { originColumns, privateOrigin } from '../../shared/channel-privacy.js';
+import { getSyncDb } from '../../shared/db/client.js';
+import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
 
 // Wave 9: each /api route's handler body is an exported function below, returning the
 // status + JSON it used to send. createApiRouter's routes send that result; gateway/api.ts
@@ -510,6 +513,25 @@ export async function sendDm(discordClient: Client, body: any): Promise<ApiResul
   }
 }
 
+/**
+ * What was posted for Artie through the route is something he said: kept beside his own replies
+ * (engine/1-intake/queue-worker.ts), or he can't find a link he posted an hour ago. Readable
+ * only where it was posted. Never throws: the post has already gone out.
+ */
+function keepPostedMessage(channelId: string, guildId: string | null, content: string): void {
+  try {
+    ensureOriginColumns('messages');
+    getSyncDb().run(
+      `INSERT INTO messages (value, user_id, message_type, channel_id, guild_id, role, created_at,
+                             origin_privacy, origin_guild_id, origin_channel_id, origin_group)
+       VALUES (?, 'artie', 'discord', ?, ?, 'assistant', datetime('now'), ?, ?, ?, ?)`,
+      [content, channelId, guildId, ...originColumns(privateOrigin(guildId, channelId))]
+    );
+  } catch (error) {
+    logger.warn('A message posted through the channel route was not kept:', error);
+  }
+}
+
 export async function sendChannelMessage(discordClient: Client, params: Record<string, string>, body: any): Promise<ApiResult> {
   try {
     const { channelId } = params;
@@ -560,6 +582,7 @@ export async function sendChannelMessage(discordClient: Client, params: Record<s
     const sentMessage = await (channel as any).send(channelMessageOptions);
 
     logger.info(`✅ Message sent to channel ${channelId} (message ID: ${sentMessage.id})`);
+    if (content) keepPostedMessage(channelId, (channel as { guildId?: string | null }).guildId ?? null, content);
 
     let contentPreview: string | null;
     if (content) {
