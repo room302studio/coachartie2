@@ -80,7 +80,6 @@ import { trendWatcherCapability } from '../proactive/trend-watcher.js';
 // Cross-agent capabilities
 import { kanbanCapability } from './agents/kanban.js';
 import { vpsClaudeCapability } from './agents/vps-claude.js';
-import { hermesCapability } from './agents/hermes.js';
 import { systemMemoryCapability } from './agents/system-memory.js';
 import { osintLookupCapability } from './agents/osint-lookup.js';
 // Services
@@ -137,7 +136,7 @@ class CapabilityBootstrap {
         diagnoseCapability, autonomousCapability, n8nBrowserCapability, flashcardCapability,
         quizGameCapability, redditCapability, deepResearchCapability,
         trendWatcherCapability, morningBriefingCapability,
-        goalsCapability, kanbanCapability, vpsClaudeCapability, hermesCapability,
+        goalsCapability, kanbanCapability, vpsClaudeCapability,
         systemMemoryCapability, osintLookupCapability, discordPollCapability,
         discordReactionCapability, stripePaymentsCapability, discordNicknameCapability,
         discordThreadsCapability, discordSendMessageCapability, discordChannelsCapability,

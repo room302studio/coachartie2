@@ -67,10 +67,16 @@ const MEMORY_TOKENS = 600;
 // The model ends its reply with this when the call is over. One character, so stripping it
 // per token keeps it off the line without holding any words back.
 const HANG_UP_MARK = '§';
+// A reply starting with this is for a voicemail: held back until the greeting is over, then spoken.
+const VOICEMAIL_MARK = '¶';
+// Greetings come in pieces up to 5 s apart (measured 2026-12-27), so this much quiet means the tone has gone.
+const GREETING_OVER_MS = Number(process.env.VOICE_GREETING_OVER_MS) || 6_000;
 // Rounds of tools for one thing they said, before he has to answer with what he has.
 const TOOL_ROUNDS = 3;
 const RECORD_CHARS = 500;
 const DONE_SOUND_MS = 2_000;
+// Room for the voice to start, so a voicemail never loses its last word.
+const VOICE_START_MS = 1_500;
 // Long enough to finish what they started saying over the goodbye.
 const AFTER_NOISE_MS = 30_000;
 
@@ -80,7 +86,10 @@ const RULES = `You are on a live phone call. Everything you write is spoken alou
 - You can use your tools while you talk. Say a few words first so the line isn't dead ("one sec, sending it"), then use the tool, then say how it went. Never say something is done until the tool says so.
 - For anything these tools can't do, say you'll do it right after the call, and mean it: when you hang up you get this whole call back, with the rest of your tools.
 - The words you hear came from speech-to-text and can be wrong; if something sounds garbled, ask.
-- If they're ending the call now, say a short warm goodbye and end your reply with ${HANG_UP_MARK}, which hangs up and is never spoken. Only then: not when they just mention goodbyes or aren't done yet.`;
+- If they're ending the call now, say a short warm goodbye and end your reply with ${HANG_UP_MARK}, which hangs up and is never spoken. Only then: not when they just mention goodbyes or aren't done yet.
+- If a machine answered (a voicemail greeting, "at the tone", a full mailbox), start your reply with ${VOICEMAIL_MARK} and then the message to leave: one or two sentences, who you are, why you called and what happens next. It is held and spoken after the tone. Do the same each time you hear more of the greeting. If you were told not to leave a message, or the mailbox can't take one, reply with only ${VOICEMAIL_MARK}.
+- If a phone assistant asks your name and why you're calling, that isn't voicemail: tell it in one sentence and wait for them.
+- Never write [SILENT] here: it would be read out loud.`;
 
 interface ExpectedCall {
   person: Person;
@@ -162,7 +171,7 @@ function socketKey(req: IncomingMessage): string {
 
 /** Strip what a voice can't say. Applied per token, so only single characters. */
 function speakable(token: string): string {
-  return token.replace(/[*_`#~|]/g, '').replaceAll(HANG_UP_MARK, '');
+  return token.replace(/[*_`#~|]/g, '').replaceAll(HANG_UP_MARK, '').replaceAll(VOICEMAIL_MARK, '');
 }
 
 function send(ws: WebSocket, message: Record<string, unknown>): void {
@@ -178,6 +187,11 @@ function playSound(ws: WebSocket, name: 'hello' | 'landed' | 'done'): boolean {
   if (!base) return false;
   send(ws, { type: 'play', source: `${base}/${name}.mp3`, interruptible: true });
   return true;
+}
+
+/** About how long the voice takes to say this. */
+function speakingMs(text: string): number {
+  return 800 + text.length * 70;
 }
 
 function nowInNewYork(): string {
@@ -214,6 +228,13 @@ async function remember(query: string, userId: string): Promise<string> {
 const RECORDED =
   'This call is being recorded. Say so in your first sentence. If they mind, say sorry, pass EJ a note that they said no, and end the call.';
 
+/** What a voicemail can truthfully promise. */
+function ifMissed(job: CallJob): string {
+  if (job.leftVoicemail) return "If you get voicemail: you already left one earlier, so don't leave another.";
+  if (job.nextTryMinutes) return `If you get voicemail: you'll call again in about ${job.nextTryMinutes} minutes.`;
+  return "If you get voicemail: you won't call again on your own. They can text you back at this number.";
+}
+
 async function systemPrompt(person: Person, userId: string, job: CallJob, postsTo: string): Promise<string> {
   const [persona, memory] = await Promise.all([
     promptStore.getPrompt('PROMPT_SYSTEM').catch(() => null),
@@ -225,6 +246,7 @@ async function systemPrompt(person: Person, userId: string, job: CallJob, postsT
   parts.push(
     `You called ${person.name}; they just picked up. It is ${nowInNewYork()} in New York. If you haven't said hello yet, open with a quick hello that says it's you, Artie, then why you're calling or a question. Never greet twice.`
   );
+  parts.push(ifMissed(job));
   if (job.recorded) parts.push(RECORDED);
   if (job.brief) parts.push(`Why you're calling:\n${job.brief}`);
   if (postsTo) parts.push(postsTo);
@@ -296,6 +318,11 @@ class Call {
   private cap: NodeJS.Timeout | null = null;
   private goodbye: NodeJS.Timeout | null = null;
   private hello: NodeJS.Timeout | null = null;
+  /** Set while a voicemail greeting plays: speaks the message once it has been quiet long enough. */
+  private tone: NodeJS.Timeout | null = null;
+  private voicemail = false;
+  /** The message to leave: his first version, since later ones assume the first was heard. */
+  private message = '';
   private noSetup: NodeJS.Timeout;
   private callSid = '';
   private person: Person | null = null;
@@ -365,8 +392,12 @@ class Call {
   async prompt(said: string): Promise<void> {
     if (!this.person) return;
     const text = said.trim();
-    if (!text) return;
+    if (!text || this.voicemail) return;
     this.touch();
+    if (this.tone) {
+      clearTimeout(this.tone); // more of the greeting, or a person after all: his next reply says which
+      this.tone = null;
+    }
     if (this.hello) {
       clearTimeout(this.hello); // they spoke first; the model answers their hello
       this.hello = null;
@@ -405,6 +436,7 @@ class Call {
       const onToken = (delta: string) => {
         if (controller.signal.aborted) return;
         spoken += delta;
+        if (spoken.trimStart().startsWith(VOICEMAIL_MARK)) return;
         const token = speakable(delta);
         if (!token) return;
         if (!firstTokenMs) firstTokenMs = Date.now() - started;
@@ -459,6 +491,11 @@ class Call {
     if (controller.signal.aborted) return; // interrupt() or the next prompt kept what was heard
     this.speaking = null;
     this.partial = '';
+    if (spoken.trimStart().startsWith(VOICEMAIL_MARK)) {
+      this.turns.push({ role: 'assistant', content: spoken.trim() });
+      this.holdForTone(speakable(spoken).trim());
+      return;
+    }
     send(this.ws, { type: 'text', token: '', last: true });
     const reply = spoken.replaceAll(HANG_UP_MARK, '').trim();
     if (reply) this.turns.push({ role: 'assistant', content: reply });
@@ -468,9 +505,27 @@ class Call {
     this.log('replied', { firstWordMs: firstTokenMs, memoryMs: recallMs, totalMs: Date.now() - started, chars: reply.length });
     if (spoken.includes(HANG_UP_MARK)) {
       // Let the goodbye finish playing first: ending the session cuts the audio.
-      const speakMs = 800 + spoken.length * 70;
-      this.goodbye = setTimeout(() => this.sayGoodbye(), speakMs);
+      this.goodbye = setTimeout(() => this.sayGoodbye(), speakingMs(spoken));
     }
+  }
+
+  /** Voicemail: leave the message after the tone. With nothing to leave, just hang up. */
+  private holdForTone(draft: string): void {
+    this.message = this.message || draft;
+    const message = this.message;
+    let wait = GREETING_OVER_MS;
+    if (!message) wait = 0;
+    this.tone = setTimeout(() => {
+      this.voicemail = true;
+      this.log('voicemail', { left: message !== '' });
+      if (!message) {
+        this.hangUp('voicemail');
+        return;
+      }
+      storeText(this.userId, 'artie', `[Voicemail you left them] ${message}`);
+      send(this.ws, { type: 'text', token: message, last: true, interruptible: false });
+      this.goodbye = setTimeout(() => this.hangUp('voicemail'), speakingMs(message) + VOICE_START_MS);
+    }, wait);
   }
 
   /**
@@ -503,6 +558,7 @@ class Call {
   interrupt(heard: string): void {
     const wasWriting = this.speaking !== null;
     this.log('interrupted');
+    if (this.voicemail) return; // the tone, or room noise: the message plays on
     this.stopSpeaking();
     if (this.goodbye) {
       // They talked over the goodbye, so they aren't done. If it was only a noise, still hang up.
@@ -523,7 +579,7 @@ class Call {
   close(): void {
     this.stopSpeaking();
     clearTimeout(this.noSetup);
-    for (const timer of [this.idle, this.cap, this.goodbye, this.hello]) {
+    for (const timer of [this.idle, this.cap, this.goodbye, this.hello, this.tone]) {
       if (timer) clearTimeout(timer);
     }
     if (!this.person) return;
@@ -531,6 +587,8 @@ class Call {
     this.log('ended', { turns: this.turns.length, heardThem: this.heardThem });
     // They picked up and never said a word: nothing happened worth a turn.
     if (!this.heardThem) return;
+    // A machine isn't a conversation: nothing to follow up, and no text about a missed call.
+    if (this.voicemail || this.tone) return;
     const { person, userId, turns, job } = this;
     void Promise.all(this.running)
       .then(() => followUp(person, userId, turns, job.brief))

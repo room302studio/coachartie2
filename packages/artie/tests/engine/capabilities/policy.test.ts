@@ -14,7 +14,7 @@
  *  loosened   T removed from pure reads: sandbox list_panes/read_pane/git_show/git_blame,
  *             mention_proxy list/get/list_for_*, filesystem read_file/list_directory (the old
  *             exemptions named 'read'/'list', which aren't actions), email status, scheduler list.
- *  new        hermes: owner only + T (it was ungated until 2026-11-17).
+ *  removed    hermes (2026-12-28): the tool is gone.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { capabilityBootstrap } from '../../../src/engine/capabilities/register-all.js';
@@ -35,7 +35,6 @@ const GATE_FLOOR: Record<string, Record<string, string>> = {
     read_file: 'O', find_files: 'O', grep: 'O', search: 'O', list_panes: 'O', read_pane: 'O',
     git_status: 'O', git_log: 'O', git_diff: 'O', git_branch: 'O', git_show: 'O', git_blame: 'O',
   },
-  hermes: { execute: 'OT', ask: 'OT', status: 'O' },
   http: { get: 'O', post: 'OTA', put: 'OTA', delete: 'OTA' },
   osint: {
     'recent-signals': 'O', 'lookup-signal': 'O', 'search-signals': 'O', investigations: 'O',

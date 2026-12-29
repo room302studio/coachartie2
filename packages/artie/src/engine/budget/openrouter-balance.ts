@@ -134,6 +134,53 @@ export class CreditMonitor {
 
   private constructor() {}
 
+  /** True when the key's own spending limit, not the account balance, is what runs out first. */
+  private keyLimitBinds = false;
+
+  /**
+   * What Artie can really spend: the account balance or what's left of this key's own limit,
+   * whichever is lower. 2026-12-28: the key ran into its monthly limit with $16 in the account,
+   * nothing had warned, and the error said to add money.
+   *
+   * For warnings and stopping only. getRemainingBalance stays the account figure, because the
+   * brownout ladder reads it and a small monthly limit would step him down to cheaper models.
+   */
+  private async getSpendable(): Promise<number | null> {
+    const [account, keyLeft] = await Promise.all([this.getRemainingBalance(), this.keyLimitRemaining()]);
+    return this.lowerOf(account, keyLeft);
+  }
+
+  private lowerOf(account: number | null, keyLeft: number | null): number | null {
+    this.keyLimitBinds = keyLeft !== null && (account === null || keyLeft < account);
+    if (this.keyLimitBinds) return keyLeft;
+    return account;
+  }
+
+  /** Dollars left under this key's limit. Null when it has none, or the read fails. */
+  async keyLimitRemaining(): Promise<number | null> {
+    const baseURL = trimTrailingSlash(process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1');
+    try {
+      const response = await fetch(`${baseURL}/key`, {
+        headers: { Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}` },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) return null;
+      const body = (await response.json()) as { data?: { limit_remaining?: unknown } };
+      return numberOrNull(body.data?.limit_remaining);
+    } catch (error) {
+      logger.debug(`keyLimitRemaining failed: ${error}`);
+      return null;
+    }
+  }
+
+  /** The operator-facing reason. Callers match on "OUT OF CREDITS", so both start with it. */
+  outOfCreditsMessage(): string {
+    if (this.keyLimitBinds) {
+      return "💳 OUT OF CREDITS: Artie's OpenRouter key hit its own spending limit (the account can still have credits). Raise that key's limit at https://openrouter.ai/settings/keys, or wait for it to reset.";
+    }
+    return '💳 OUT OF CREDITS: OpenRouter account needs more credits. Visit https://openrouter.ai/settings/credits to add funds.';
+  }
+
   /**
    * Mark credits as exhausted (call this when we get a 402 error)
    */
@@ -155,7 +202,7 @@ export class CreditMonitor {
       // A real outage — Artie cannot generate at all — so this is the one credit alert that
       // is level 'error'.
       void this.sendOperatorAlert(
-        `Out of OpenRouter credits — Artie is silent everywhere`,
+        `${this.outOfCreditsMessage()} Artie is silent everywhere.`,
         'credit-monitor-exhausted',
         'error'
       );
@@ -207,6 +254,10 @@ export class CreditMonitor {
     } else {
       criticalPrefix = '';
     }
+    let what = 'OpenRouter balance';
+    if (critical && this.keyLimitBinds) {
+      what = "Artie's OpenRouter key limit (not the account balance)";
+    }
     let source: string;
     if (critical) {
       source = 'credit-monitor-low-balance-critical';
@@ -214,7 +265,7 @@ export class CreditMonitor {
       source = 'credit-monitor-low-balance';
     }
     void this.sendOperatorAlert(
-      `OpenRouter balance ${criticalPrefix}low: $${balance.toFixed(2)}`,
+      `${what} ${criticalPrefix}low: $${balance.toFixed(2)}`,
       source,
       'warning'
     );
@@ -268,7 +319,7 @@ export class CreditMonitor {
     // (each mark is a new Date, a clear is null), so a stale result can't undo newer state.
     const seen = this.creditsExhaustedAt;
     const stillCurrent = (): boolean => this.creditsExhaustedAt === seen;
-    this.balanceRecheck = this.getRemainingBalance()
+    this.balanceRecheck = this.getSpendable()
       .then((balance) => {
         if (!stillCurrent()) {
           return;
@@ -307,7 +358,7 @@ export class CreditMonitor {
   async canAffordBackgroundWork(): Promise<boolean> {
     // Always read fresh, even when flagged exhausted: with Artie quiet nothing else clears the
     // flag, so a top-up would still skip that night's dream (Codex crew 2026-11-18).
-    const balance = await this.getRemainingBalance().catch(() => null);
+    const balance = await this.getSpendable().catch(() => null);
     if (balance === null) return this.creditsExhaustedAt === null;
     const affordable = balance > CreditMonitor.TRUE_EXHAUSTION_THRESHOLD;
     if (affordable && this.creditsExhaustedAt) this.clearExhaustedFlag();
@@ -403,7 +454,7 @@ export class CreditMonitor {
    * Returns true if credits were actually marked exhausted.
    */
   async markCreditsExhaustedIfConfirmed(): Promise<boolean> {
-    const balance = await this.getRemainingBalance();
+    const balance = await this.getSpendable();
 
     // If we can't read the balance, fall back to the old conservative behavior
     // (assume the 402 is real) rather than risk hammering a truly-empty account.
@@ -470,10 +521,11 @@ export class CreditMonitor {
       const totalUsage = data.data?.total_usage;
 
       if (typeof totalCredits === 'number' && typeof totalUsage === 'number') {
-        const balance = totalCredits - totalUsage;
+        const accountBalance = totalCredits - totalUsage;
+        const balance = this.lowerOf(accountBalance, await this.keyLimitRemaining()) ?? accountBalance;
 
         // Feed the cost monitor's runway ("floating ballast") warning.
-        costMonitor.updateBalance(balance);
+        costMonitor.updateBalance(accountBalance);
 
         // Log and alert based on balance
         if (balance > CreditMonitor.TRUE_EXHAUSTION_THRESHOLD && this.creditsExhaustedAt !== null) {
@@ -484,7 +536,7 @@ export class CreditMonitor {
         if (balance <= 0) {
           if (this.creditsExhaustedAt === null) {
             logger.error(
-              `🚨 CREDITS EXHAUSTED! Balance: $${balance.toFixed(2)} — add credits at https://openrouter.ai/settings/credits`
+              `🚨 CREDITS EXHAUSTED! $${balance.toFixed(2)} left. ${this.outOfCreditsMessage()}`
             );
           } else {
             logger.warn(`💳 Still out of credits: $${balance.toFixed(2)}`);
@@ -492,8 +544,9 @@ export class CreditMonitor {
           this.markCreditsExhausted();
         } else if (balance <= this.alertThresholds.low_balance_critical) {
           this.maybeAlertLowBalance(balance, true);
-        } else if (balance <= this.alertThresholds.low_balance_warning) {
-          this.maybeAlertLowBalance(balance, false);
+        } else if (accountBalance <= this.alertThresholds.low_balance_warning) {
+          // The account, not the key: a monthly key limit is under $25 all month by design.
+          this.maybeAlertLowBalance(accountBalance, false);
         } else {
           logger.info(`💳 Credit balance: $${balance.toFixed(2)}`);
         }

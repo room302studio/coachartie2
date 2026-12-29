@@ -31,13 +31,11 @@ export const LOAD_TOOLS = 'load_tools';
 
 /**
  * Always sent. Kept to tools Artie reaches for unprompted: remembering, looking something up,
- * a quick sum, an emoji reaction, buttons, and following through (a promise, a reminder, a
+ * buttons, and following through (a promise, a reminder, a
  * note to someone who isn't here), so "I'll tell him" always has something behind it.
  * tests/engine/2-turn/select-tools.test.ts pins the size of this set on the wire.
  */
 export const CORE_TOOLS: readonly string[] = [
-  'calculator',
-  'discord-reaction',
   'discord-ui',
   'memory',
   'promises',

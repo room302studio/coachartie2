@@ -9,7 +9,7 @@ import { creditMonitor } from '../../../src/engine/budget/openrouter-balance.js'
 const COOLDOWN_MS = 5 * 60 * 1000;
 
 async function settle(): Promise<void> {
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 10; i++) {
     await Promise.resolve();
   }
 }
@@ -25,9 +25,18 @@ describe('credit exhaustion recheck', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-17T12:00:00Z'));
     process.env.CREDIT_ALERTS_DISABLED = 'true';
+    vi.spyOn(creditMonitor, 'keyLimitRemaining').mockResolvedValue(null);
     creditMonitor.markCreditsExhausted();
     vi.setSystemTime(new Date(Date.now() + COOLDOWN_MS + 1000));
   }
+
+  it("a used-up key limit stops calls and is named, even with money in the account (2026-12-28)", async () => {
+    exhaustAndExpire();
+    vi.spyOn(creditMonitor, 'getRemainingBalance').mockResolvedValue(16.67);
+    vi.spyOn(creditMonitor, 'keyLimitRemaining').mockResolvedValue(0);
+    expect(await creditMonitor.markCreditsExhaustedIfConfirmed()).toBe(true);
+    expect(creditMonitor.outOfCreditsMessage()).toMatch(/^💳 OUT OF CREDITS: .*key hit its own spending limit/);
+  });
 
   it('stays exhausted after the cooldown while the balance is still dry', async () => {
     exhaustAndExpire();

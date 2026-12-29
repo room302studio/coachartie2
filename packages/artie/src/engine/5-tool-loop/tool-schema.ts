@@ -51,7 +51,6 @@ const NOT_A_PARAM = new Set(['name', 'action', 'content', 'userId', 'messageId',
  */
 const DECLARED_NOT_A_PARAM = new Set(['name', 'action', 'content', 'guildId']);
 
-const DESCRIPTION_FIRST_LINE_MAX = 200;
 // One example per tool: optional param names are already declared in the schema, so the
 // example only has to show a call's shape.
 const EXAMPLE_MAX = 200;
@@ -185,7 +184,10 @@ export function capabilityToTool(cap: RegisteredCapability): ToolDefinition {
     properties.content = { type: 'string', description: CONTENT_DESCRIPTION };
   }
 
-  const firstLine = toCallNotation((cap.description || '').split('\n')[0].trim());
+  // Whole, not clipped (2026-12-28): cut at 200 characters, discord-reaction lost the part saying
+  // `read` means reactions, and Artie called it to read a channel. Only loaded tools carry this;
+  // the rest are a short line each in load_tools.
+  const about = toCallNotation((cap.description || '').trim());
   const examples = (cap.examples ?? [])
     .slice(0, EXAMPLES_SHOWN)
     .map((e) => clip(toCallNotation(e.trim()).replace(/\s+/g, ' '), EXAMPLE_MAX));
@@ -196,7 +198,7 @@ export function capabilityToTool(cap: RegisteredCapability): ToolDefinition {
     exampleLine = '';
   }
   const description = [
-    clip(firstLine || `The ${cap.name} capability.`, DESCRIPTION_FIRST_LINE_MAX),
+    about || `The ${cap.name} capability.`,
     exampleLine,
   ]
     .filter(Boolean)

@@ -1,13 +1,11 @@
 /**
- * Pure transcript / formatting helpers extracted verbatim from ContextAssembler (assemble.ts).
- *
- * These functions depend only on their arguments (no `this`, no module state),
- * so they live here as plain functions for testability and to shrink the
- * assembler. Behavior is byte-for-byte identical to the original
- * private methods — do not change wording, regexes, or output shape.
+ * Transcript and formatting helpers for ContextAssembler (assemble.ts). Plain functions of their
+ * arguments, except transcriptCoverage, which counts the channel's messages in the database.
  */
 
 import { estimateTokens } from '../../../shared/async.js';
+import { getSyncDb } from '../../../shared/db/client.js';
+import { logger } from '../../../shared/logger.js';
 import {
   isSilent,
   stripChatPrefixes,
@@ -131,6 +129,15 @@ export function renderDiscordTranscript(
   limit: number,
   maxTokens: number = DEFAULT_TRANSCRIPT_MAX_TOKENS
 ): string {
+  return transcriptLines(discordHistory, limit, maxTokens).join('\n');
+}
+
+/** The same transcript as one entry per message, so a caller can say how many are in it. */
+export function transcriptLines(
+  discordHistory: DiscordHistoryEntry[],
+  limit: number,
+  maxTokens: number = DEFAULT_TRANSCRIPT_MAX_TOKENS
+): string[] {
   const recent = discordHistory.slice(-(limit * 2));
   const lines = recent
     // A line with no content is only noise when it ALSO has nothing to say about who it
@@ -166,7 +173,7 @@ export function renderDiscordTranscript(
     .filter((l) => l.split(': ').slice(1).join(': ').trim().length > 0);
 
   if (maxTokens <= 0) {
-    return lines.join('\n');
+    return lines;
   }
 
   // Walk backwards from the most recent line, keeping what fits. A single line longer than
@@ -185,7 +192,28 @@ export function renderDiscordTranscript(
     kept.unshift(lines[i]);
     used += cost;
   }
-  return kept.join('\n');
+  return kept;
+}
+
+/**
+ * How much of the conversation the transcript is. Without it Artie took 24 messages for the
+ * whole discussion and recapped a day of it from them (2026-12-28).
+ */
+export function transcriptCoverage(shown: number, channelId: string | undefined): string {
+  let hidden = 0;
+  try {
+    const row = getSyncDb().get<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? AND created_at >= datetime('now', '-1 day')`,
+      [channelId ?? '']
+    );
+    hidden = (row?.n ?? 0) - shown;
+  } catch (error) {
+    logger.warn('Transcript coverage count failed:', error);
+  }
+  if (hidden > 0) {
+    return `This is only the last ${shown} messages; about ${hidden} more from the past 24 hours are not shown.`;
+  }
+  return `This is the last ${shown} messages.`;
 }
 
 /**

@@ -29,6 +29,20 @@ function ensureTable(): void {
   readyFor = raw;
 }
 
+/** Whether a call dialed since `since` reached voicemail, and if a message was left. */
+export function reachedVoicemail(run: string, since: number): { left: boolean } | null {
+  try {
+    ensureTable();
+    const row = getRawDb()
+      .prepare(`SELECT detail FROM call_events WHERE run = ? AND event = 'voicemail' AND ts >= ? ORDER BY id DESC`)
+      .get(run, since) as { detail: string } | undefined;
+    if (row) return JSON.parse(row.detail) as { left: boolean };
+  } catch (error) {
+    logger.warn('Call log: could not read', error);
+  }
+  return null;
+}
+
 /** One step of a call. `run` ties together every try of one call-person.ts run. Never throws. */
 export function logCall(
   run: string,

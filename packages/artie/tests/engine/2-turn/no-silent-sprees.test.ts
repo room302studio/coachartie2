@@ -68,7 +68,7 @@ const TRACE: string[][] = [
   ['load_tools', 'diagnose', 'autonomous'],
   ['load_tools', 'osint', 'filesystem'],
   ['sandbox', 'sandbox', 'system_memory'],
-  ['hermes'],
+  ['kanban'], // hermes that day; the tool has since been removed
   ['vps_claude', 'filesystem', 'filesystem', 'scheduler'],
   ['memory', 'memory', 'memory', 'load_tools'],
   ['waiting', 'waiting', 'filesystem', 'filesystem'],
