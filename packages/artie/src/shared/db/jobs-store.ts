@@ -203,18 +203,28 @@ export function resetJobsStoreState(at: number = Date.now()): void {
 }
 
 /** When the worker was last heard from (at first, when this process started) and what it can do. */
-let heard: { at: number; can: string[] } = { at: Date.now(), can: [] };
+let heard: { at: number; can: string[]; opensAt?: number } = { at: Date.now(), can: [] };
 
 /** A short name, for a kind of work or a worker. Kinds go into Artie's context: never sentences. */
 export function isShortName(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z0-9][a-z0-9 _-]{0,39}$/i.test(value);
 }
 
-/** The worker says it is there and what kinds of work it can do. False when `can` isn't short names. */
-export function noteWorker(can: unknown, now: number = Date.now()): boolean {
+/**
+ * The worker says it is there, what kinds of work it can do and, when closed for the night, when it opens (epoch ms).
+ * False when `can` isn't short names.
+ */
+export function noteWorker(can: unknown, now: number = Date.now(), opensAt?: unknown): boolean {
   if (!Array.isArray(can) || can.length > MAX_CAN || !can.every(isShortName)) return false;
   heard = { at: now, can };
+  if (typeof opensAt === 'number' && opensAt > now && opensAt < now + DAY_MS) heard.opensAt = opensAt;
   return true;
+}
+
+/** When new work can start again, or null when it can now or nobody knows. */
+export function workerOpensAt(now: number = Date.now()): number | null {
+  if (now - heard.at >= WORKER_PRESENT_MS || !heard.opensAt || heard.opensAt <= now) return null;
+  return heard.opensAt;
 }
 
 /** What the worker can take on right now. Nothing, once it has gone silent. */
@@ -449,7 +459,7 @@ export function claimJob(id: number, worker: string, now: number = Date.now()): 
   return { ok: true, row: getJob(id) as JobRow };
 }
 
-/** The latest word on an open job. Reporting on a job also takes it on. Posted to the person who asked, as written. */
+/** The latest word on an open job; the same words again are not news. Reporting on a job also takes it on. Posted to the person who asked, as written. */
 export function setJobStatus(id: number, text: string, now: number = Date.now()): JobResult {
   const line = collapseWhitespace(String(text ?? '')).trim();
   if (!line) return { ok: false, error: 'text is required' };
@@ -457,10 +467,11 @@ export function setJobStatus(id: number, text: string, now: number = Date.now())
   if (hidesText(line)) return { ok: false, error: 'text has || or ]( in it' };
   const info = db()
     .prepare(
-      `UPDATE jobs SET status_text = ?, status_at = ?, claimed_at = coalesce(claimed_at, ?)
+      `UPDATE jobs SET status_at = CASE WHEN status_text = ? THEN status_at ELSE ? END, status_text = ?,
+         claimed_at = coalesce(claimed_at, ?)
        WHERE id = ? AND status = 'open'`
     )
-    .run(line, now, now, id);
+    .run(line, now, line, now, id);
   if (info.changes === 0) return { ok: false, error: `no open job ${id}` };
   return { ok: true, row: getJob(id) as JobRow };
 }

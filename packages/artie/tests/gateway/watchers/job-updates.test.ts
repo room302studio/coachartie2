@@ -379,6 +379,8 @@ describe('a client channel', () => {
     setJobStatus(id, 'the cut is made.', T0 + 20 * MIN);
     expect(await sendJobUpdates(client, T0 + 30 * MIN)).toBe(1);
     expect(posts[0].content).toBe(`◆ <@${REQUESTER}> "Recut of the intro", 30 min in: the cut is made.`);
+    setJobStatus(id, 'the cut is made.', T0 + 35 * MIN); // the same words again are not news
+    expect(getJob(id)?.status_at).toBe(T0 + 20 * MIN);
     setJobStatus(id, 'this one is finished.', T0 + 40 * MIN);
     addJobNote({ id, channelId: 'edit-room', by: REQUESTER, text: 'also cut the ending' }, T0 + 45 * MIN);
     expect(await sendJobUpdates(client, T0 + 60 * MIN)).toBe(0);

@@ -6,8 +6,8 @@
  *                                  job this one changes, or null. `now` is this box's clock
  *   GET  /api/jobs/:id/files       {files: [{name, url, type, size}]}: what was attached to the
  *                                  messages that made or changed the job, with fresh links
- *   POST /api/jobs/worker/heartbeat {can}                    the worker is there, and what it can
- *                                  take on right now. Silent for 5 minutes, its job is stalled
+ *   POST /api/jobs/worker/heartbeat {can, opens_at?}         the worker is there, what it can take on
+ *                                  right now and, closed for the night, when it opens. Silent for 5 minutes, its job is stalled
  *   POST /api/jobs/:id/claim       {worker}                  take it on; 409 if someone has, unless
  *                                  it was this same worker
  *   POST /api/jobs/:id/status      {text}                     the latest word on how it is going
@@ -93,8 +93,8 @@ export async function sendProposal(
   return { ok: true, posted: typeof getJob(id)?.finish_posted_at === 'number' };
 }
 
-export function heartbeatRoute(body: { can?: unknown } | undefined, now: number = Date.now()): ApiResult {
-  if (!noteWorker(body?.can, now)) return refuse('can: a list of up to 20 short names');
+export function heartbeatRoute(body: { can?: unknown; opens_at?: unknown } | undefined, now: number = Date.now()): ApiResult {
+  if (!noteWorker(body?.can, now, body?.opens_at)) return refuse('can: a list of up to 20 short names');
   return { status: 200, body: { success: true } };
 }
 
