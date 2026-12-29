@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 const KILL = vi.hoisted(() => (process.env.KILL_SWITCH_PATH = `${process.env.TMPDIR ?? '/tmp'}/held-kill-${process.pid}`));
 
-import { HELD_REPLY, answerWhileMuted, holdRequest, releaseHeldRequests } from '../../../src/gateway/1-receive/held-requests.js';
+import { HELD_REPLY, answerOverShare, answerWhileMuted, holdRequest, releaseHeldRequests as release } from '../../../src/gateway/1-receive/held-requests.js';
 import { KEPT_REPLY, STUCK_REPLY, resetStuck, sayStuck } from '../../../src/gateway/4-reply/stuck.js';
 import { getSyncDb, initializeDb } from '../../../src/shared/db/client.js';
 import { linkPerson } from '../../../src/shared/identity.js';
@@ -13,6 +13,8 @@ import { clearKillSwitch, writeBudgetMute, writeManualMute } from '../../../src/
 
 const BOT = '333333333333333333';
 const CLIENT = '111111111111111111';
+/** The pass a little later: a message that has only just failed waits a minute. */
+const releaseHeldRequests = (who: never, handle: (m: unknown) => Promise<void>) => release(who, handle as never, Date.now() + 2 * 60_000);
 const mute = () => writeBudgetMute({ day: '2026-12-28', spentUsd: 3, budgetUsd: 3, at: '' }, KILL);
 
 function message(over: Record<string, unknown> = {}) {
@@ -29,6 +31,8 @@ beforeEach(async () => {
   vi.stubEnv('CLIENT_CHANNEL_IDS', 'edit-room');
   await releaseHeldRequests(client, async () => undefined);
   getSyncDb().run('DELETE FROM held_requests');
+  getSyncDb().run('CREATE TABLE IF NOT EXISTS held_told (message_id TEXT PRIMARY KEY, told_at INTEGER NOT NULL)');
+  getSyncDb().run('DELETE FROM held_told');
 });
 afterEach(() => {
   rmSync(KILL, { force: true });
@@ -86,4 +90,27 @@ it('tells anyone else who addresses him, once an hour a channel, and only when i
   await answerWhileMuted(manual as never, client);
   expect(first.reply).toHaveBeenCalledWith(expect.objectContaining({ content: STUCK_REPLY }));
   for (const m of [second, chatter, manual]) expect(m.reply).not.toHaveBeenCalled();
+});
+
+it('waits a minute with one that has only just failed, and does not apologize again after a restart', async () => {
+  resetStuck();
+  const reply = vi.fn(async (_text: string) => undefined);
+  await sayStuck('edit-room', reply, { messageId: 'm1', userId: CLIENT });
+  const handle = vi.fn(async () => undefined);
+  expect(await release(client, handle)).toBe(0); // the handler would take it for a duplicate and drop it
+  expect(getSyncDb().all('SELECT message_id FROM held_requests')).toHaveLength(1);
+  resetStuck(); // a restart
+  await sayStuck('edit-room', reply, { messageId: 'm1', userId: CLIENT });
+  expect(reply).toHaveBeenCalledTimes(1);
+});
+
+it("tells a client, and only a client who asked, when the server's share of the day is spent", async () => {
+  resetStuck();
+  const asked = message();
+  await answerOverShare(asked as never, client);
+  expect(asked.reply).toHaveBeenCalledWith(expect.objectContaining({ content: KEPT_REPLY }));
+  for (const m of [message({ channelId: 'other-room' }), message({ content: 'hm' })]) {
+    await answerOverShare(m as never, client);
+    expect(m.reply).not.toHaveBeenCalled();
+  }
 });

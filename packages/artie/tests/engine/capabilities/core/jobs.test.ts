@@ -139,6 +139,52 @@ describe('jobs capability', () => {
     expect(said).not.toContain('how long it may run');
   });
 
+  it('knows what a client always wants: written in the brief, said back, not asked for', async () => {
+    vi.stubEnv('CLIENT_CHANNEL_IDS', 'edit-room');
+    vi.stubEnv('CLIENT_USUAL_edit-room', 'under a minute, swears out of the captions.');
+    const said = await start(here);
+    expect(said).not.toContain('They have not said');
+    expect(listOpenJobs()[0].brief).toContain('did not say otherwise: under a minute, swears out of the captions.');
+    expect(clientCare(destinationFor(here))).toContain('always wants, unless they say otherwise for one piece of work: under a minute');
+    vi.unstubAllEnvs();
+  });
+
+  it("takes a client's whole transcript as one note, and a long chain keeps what was settled", async () => {
+    await start(here, { brief: 'x'.repeat(5800), length: 'under 60 seconds', swears: 'keep in the sound' });
+    let id = listOpenJobs()[0].id;
+    for (const text of ['y'.repeat(1147), 'z'.repeat(3900)]) {
+      proposeJob(id, { result: 'One clip.', links: ['https://example.com/v1'] }, () => 'The text.');
+      approveProposal(id, 1);
+      expect(await call({ action: 'note', id: `J${id}`, text }, here)).toContain('Filed as');
+      const [follow] = listOpenJobs();
+      expect(follow.brief).toContain(text);
+      expect(follow.brief).toContain('Length: under 60 seconds\nSwearing: keep in the sound');
+      id = follow.id;
+    }
+  });
+
+  it('keeps every clip\'s newest link in view through a night of changes to another', async () => {
+    vi.stubEnv('CLIENT_CHANNEL_IDS', 'edit-room');
+    const deliver = (id: number, link: string) => {
+      proposeJob(id, { result: 'One clip.', links: [link] }, () => 'The text.');
+      approveProposal(id, 1);
+    };
+    await start(here, { title: 'The other clip' });
+    deliver(listOpenJobs()[0].id, 'https://example.com/other');
+    await start(here, { title: 'Clip 1' });
+    let id = listOpenJobs()[0].id;
+    for (let i = 0; i < 24; i++) {
+      deliver(id, `https://example.com/v${i}`);
+      await call({ action: 'note', id: `J${id}`, text: 'again' }, here);
+      id = listOpenJobs()[0].id;
+    }
+    const seen = trackedJobsBlock(destinationFor(here)) ?? '';
+    vi.unstubAllEnvs();
+    expect(seen).toContain('https://example.com/other');
+    expect(seen).toContain('https://example.com/v23');
+    expect(seen).not.toContain('https://example.com/v22');
+  });
+
   it('caps open jobs per channel', async () => {
     for (let i = 0; i < MAX_OPEN_PER_CHANNEL; i++) await start(here);
     expect(await start(here)).toContain('already');
@@ -182,17 +228,18 @@ describe('jobs capability', () => {
       attachments: [{ name: 'tweet.png' }],
       recentAttachments: [
         { authorId: CLIENT, messageId: '899', timestamp: new Date(Date.now() - 18 * 60_000).toISOString() },
+        { authorId: CLIENT, messageId: '896', timestamp: new Date(Date.now() - 20 * 60_000).toISOString() },
         { authorId: CLIENT, messageId: '897', timestamp: new Date(Date.now() - 90 * 60_000).toISOString() },
         { authorId: STRANGER, messageId: '898', timestamp: new Date().toISOString() },
       ],
     });
     await start({ ...here, messageId: 'turn-1' }, { sources: ['1'], files: ['1'] });
     const job = listOpenJobs()[0];
-    expect(sourcesOf(job)).toEqual(['899', '900']);
+    expect(sourcesOf(job)).toEqual(['896', '899', '900']); // oldest first: the last picture is the one they mean
 
     keepTurnFiles('turn-2', CLIENT, { messageId: '901', attachments: [{ name: 'clearer.png' }] });
     await call({ action: 'note', id: job.id, text: 'use this one' }, { ...here, messageId: 'turn-2' });
-    expect(sourcesOf(getJob(job.id)!)).toEqual(['899', '900', '901']);
+    expect(sourcesOf(getJob(job.id)!)).toEqual(['896', '899', '900', '901']);
 
     await start({ ...here, messageId: 'turn-1' }, { title: 'Unrelated', uses_earlier_upload: 'no' });
     expect(sourcesOf(listOpenJobs().find((j) => j.title === 'Unrelated')!)).toEqual(['900']);
@@ -297,7 +344,8 @@ describe('jobs in context', () => {
     approveProposal(follow, 1);
     // One link to give for the work: the old version's is gone from view.
     const block = at(here) ?? '';
-    expect(block).toContain(`an older version: J${follow} replaced it`);
+    expect(block).not.toContain(`- J${first} `);
+    expect(block).toContain(`- J${follow} `);
     expect(block).toContain('https://example.com/v2');
     expect(block).not.toContain('https://example.com/v1');
   });

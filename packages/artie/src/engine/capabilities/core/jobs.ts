@@ -1,6 +1,6 @@
 import { RegisteredCapability } from '../registry.js';
 import { turnFiles } from '../../../shared/turn-files.js';
-import { isClientChannel } from '../../../shared/config/client-channels.js';
+import { clientUsual, isClientChannel } from '../../../shared/config/client-channels.js';
 import { isSmsChannelKey } from '../../../shared/sms-history.js';
 import {
   MAX_BRIEF_CHARS,
@@ -138,18 +138,21 @@ export const jobsCapability: RegisteredCapability = {
     if (action === 'start') {
       const length = clean(params.length);
       const swears = clean(params.swears);
+      const usual = clientUsual(channelId);
+      let asUsual = '';
+      if (usual) asUsual = `\nAs always for this client, where they did not say otherwise: ${usual}`;
       const result = startJob({
         requesterId: callerId,
         guildId: context?.guildId ?? null,
         channelId,
         title: String(params.title ?? ''),
-        brief: `${String(params.brief ?? '').trim()}\nLength: ${length}\nSwearing: ${swears}`,
+        brief: `${String(params.brief ?? '').trim()}\nLength: ${length}\nSwearing: ${swears}${asUsual}`,
         sources,
       });
       if (!result.ok) return `❌ ${result.error}${failed}`;
       const missing = [];
-      if (length === NOT_SAID) missing.push('how long it may run');
-      if (swears === NOT_SAID) missing.push('whether swearing stays in the sound and the captions');
+      if (length === NOT_SAID && !usual) missing.push('how long it may run');
+      if (swears === NOT_SAID && !usual) missing.push('whether swearing stays in the sound and the captions');
       let ask = '';
       if (missing.length > 0) ask = ` They have not said ${missing.join(' or ')}: ask that, in one line, and add the answer with note.`;
       return `◆ Filed J${result.row.id} "${result.row.title}". Now confirm it with them, as "we". Say back what we'll make, in short lines they can check at a glance: where it opens and closes, what is cut or kept, shape and length, captions and swearing, and how we read anything unclear or misspelled. Name every piece of work if they asked for more than one. If something would change the work and they didn't say it, ask that one question.${ask} Close by asking them to tell us here if any of it is wrong. ${next} Only confirm what the brief says.`;

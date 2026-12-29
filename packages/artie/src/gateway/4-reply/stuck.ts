@@ -10,7 +10,7 @@
 import { reportToAnomalywatch } from '../../shared/anomalywatch.js';
 import { isClientChannel } from '../../shared/config/client-channels.js';
 import { isOwner } from '../../shared/config/owner.js';
-import { keepHeld } from '../../shared/db/held-store.js';
+import { keepHeld, markHeldTold, wasTold } from '../../shared/db/held-store.js';
 import { findByUserId } from '../../shared/identity.js';
 import { logger } from '../../shared/logger.js';
 
@@ -19,7 +19,6 @@ export const KEPT_REPLY =
   "got this, thank you. something on our side isn't working right now, so it's saved, and we'll go through it and confirm it with you here as soon as we're back. there's no need to send it again.";
 const ONCE_PER_MS = 60 * 60 * 1000;
 const lastSaid = new Map<string, number>();
-const toldFor = new Set<string>();
 
 interface Asked {
   messageId?: unknown;
@@ -32,10 +31,10 @@ async function keepForClient(channelId: string, asked: Asked, reply: (text: stri
   if (!isClientChannel(channelId) || typeof messageId !== 'string' || typeof userId !== 'string') return false;
   if (!isOwner(userId) && findByUserId(userId) === null) return false;
   keepHeld(messageId, channelId, now);
-  if (toldFor.has(messageId)) return true;
+  if (wasTold(messageId)) return true;
   await reportToAnomalywatch('warning', 'Artie could not answer a client. Their request is kept and retried every five minutes.', { kind: 'stuck-client' });
   await reply(KEPT_REPLY);
-  toldFor.add(messageId);
+  markHeldTold(messageId, now);
   return true;
 }
 
@@ -64,5 +63,4 @@ export async function sayStuck(
 
 export function resetStuck(): void {
   lastSaid.clear();
-  toldFor.clear();
 }

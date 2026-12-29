@@ -117,6 +117,12 @@ function startedText(job: JobRow, now: number): OwnerDm {
   };
 }
 
+/** Out of scheduled updates, or a client's work that nobody has taken on in half a day (a night is not that long). */
+function isOverdue(job: JobRow, now: number): boolean {
+  if (job.updates_sent >= UPDATE_MINUTES.length) return true;
+  return isClientChannel(job.channel_id) && job.claimed_at === null && now - job.created_at >= UNCLAIMED_MS;
+}
+
 function stillOpenText(job: JobRow, now: number): OwnerDm {
   let status = 'No status was ever reported.';
   if (jobState(job) === 'awaiting_approval') {
@@ -139,6 +145,7 @@ function proposalCard(job: JobRow): OwnerDm {
   };
 }
 
+const UNCLAIMED_MS = 12 * 60 * 60 * 1000;
 const sending = new Set<string>();
 
 /** Send, then mark. One at a time per key, so a route and the loop can't both send it. */
@@ -284,7 +291,7 @@ export async function runJobUpdates(client: Client, now: number = Date.now()): P
     // Client work starts without the owner. They hear of it only if it fails or is still open after the last update.
     await tellOwner(client, (job) => job.requester_id !== OWNER_USER_ID && !isClientChannel(job.channel_id), 'start_told_at', startedText, now);
     await sendProposalCards(client, now);
-    await tellOwner(client, (job) => job.updates_sent >= UPDATE_MINUTES.length, 'owner_told_at', stillOpenText, now);
+    await tellOwner(client, (job) => isOverdue(job, now), 'owner_told_at', stillOpenText, now);
   } catch (error) {
     logger.warn('jobs: update pass failed', error);
   }

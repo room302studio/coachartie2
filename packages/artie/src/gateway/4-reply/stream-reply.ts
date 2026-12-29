@@ -12,9 +12,10 @@
  */
 
 import { logger } from '../../shared/logger.js';
-import { stripToolCalls, stripInternalMarkup } from '../../shared/clean-llm-output.js';
+import { isSilent, stripToolCalls, stripInternalMarkup } from '../../shared/clean-llm-output.js';
 import { isBlockedUser, scrubBlockedUserMentions } from '../../shared/blocklist.js';
-import { isOperatorOnlyError } from '../../shared/anomalywatch.js';
+import { isOperatorOnlyError, reportToAnomalywatch } from '../../shared/anomalywatch.js';
+import { isClientChannel } from '../../shared/config/client-channels.js';
 import { sayStuck } from './stuck.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { engineClient } from '../3-ask-engine/engine-client.js';
@@ -59,6 +60,19 @@ export interface UserIntent {
   // Attach Discord components (buttons/select action rows, raw JSON) to the last message
   // this turn sent. discord-ui queues these per-turn; see pending-components.ts.
   attachComponents?: (rows: Array<Record<string, unknown>>) => Promise<void>;
+}
+
+/**
+ * A reply to a client was not fit to post, or came out empty. They hear that we're on it, and EJ why.
+ * Not kept to try again: the same words would be stopped again, and every try is paid for.
+ */
+async function tellSuppressed(intent: UserIntent, why: string): Promise<void> {
+  const channelId = String(intent.context?.channelId ?? '');
+  if (intent.context?.isProactiveAnswer || !isClientChannel(channelId)) return;
+  await reportToAnomalywatch('warning', `Artie's reply to a client was held back: ${why}. They were told we will look at it. Someone should answer them.`, {
+    kind: 'client-reply-held',
+  });
+  await sayStuck(channelId, (text) => intent.respond(text));
 }
 
 async function tellStuck(intent: UserIntent): Promise<void> {
@@ -433,6 +447,7 @@ export async function processUserIntent(
           // Clean the response of capability tags.
           // GUARDRAIL: no "No response received" fallback — empty stays empty so we can stay silent.
           let cleanResult = cleanCapabilityTags(result || '');
+          const choseSilence = isSilent(cleanResult);
           cleanResult = await applyControlTokens(cleanResult, intent);
           // Banned users can be named but never @-pinged: pings become plain names.
           cleanResult = scrubBlockedUserMentions(cleanResult);
@@ -476,6 +491,10 @@ export async function processUserIntent(
                 // best effort — the partial staying up is not worth crashing delivery
               }
             }
+            let why = 'it came out empty';
+            if (containsSlur) why = 'a word on the blocklist was in it';
+            if (leaksInternals) why = 'it had internal details in it';
+            if (!choseSilence) await tellSuppressed(intent, why);
           }
           // ENHANCED: Handle final response with edit-based streaming
           else if (enableEditing && streamingMessage && lastSentContent) {
