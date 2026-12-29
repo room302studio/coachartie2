@@ -166,7 +166,7 @@ describe('a proposed result', () => {
 
     expect(d.posts).toHaveLength(1);
     expect(d.cards[0].content.endsWith(`\n\n${d.posts[0]}\n\n-# jobs · card`)).toBe(true);
-    expect(d.posts[0]).toContain('is done: Two versions are ready.\nhttps://example.com/v1.mp4');
+    expect(d.posts[0]).toContain('is ready.\n\nTwo versions are ready.\nhttps://example.com/v1.mp4');
     expect(vi.mocked(rememberFinishedJob).mock.calls).toMatchObject([[{ id: Number(id), status: 'done' }]]);
   });
 
@@ -228,7 +228,7 @@ describe('a proposed result', () => {
     expect((await tap(d.client, d.cards[0], 'Not yet', OWNER_USER_ID, 'again')).said[0]).toContain('already answered');
     heartbeatRoute({ can: ['clip'] }, asked + 14 * 60 * 1000);
     await runJobUpdates(d.client, asked + 15 * 60 * 1000);
-    expect(d.posts[0]).toContain('15 min in: we have no progress to report yet.');
+    expect(d.posts[0]).toContain('15 min in: it\'s with us, and there\'s no milestone to report yet.');
 
     // The second version: a second Not yet, note or not, leaves it for a person.
     await proposeJobRoute(d.client, id, { result: 'Now it opens on the rocket line.' }, DAY);
@@ -252,7 +252,7 @@ describe('a proposed result', () => {
     expect((await tap(d.client, d.cards[0], 'Not yet')).said[0]).toContain('replaced');
     expect(d.posts).toEqual([]);
     await tap(d.client, d.cards[1], 'Send');
-    expect(d.posts[0]).toContain(`We could not finish J${id} "Recut of the intro": Newer.`);
+    expect(d.posts[0]).toContain(`we couldn't finish "Recut of the intro" (J${id}): Newer.`);
     expect(getJob(Number(id))?.status).toBe('failed');
   });
 
@@ -310,10 +310,10 @@ describe('a proposed result', () => {
     setJobStatusRoute(id, { text: 'we are making your clip' });
     await proposeJobRoute(d.client, id, READY, DAY);
     await runJobUpdates(d.client, asked + 15 * 60 * 1000);
-    expect(d.posts[0]).toContain('we have a result and are checking it before we send it.');
+    expect(d.posts[0]).toContain("it's made, and we're checking it before it comes to you.");
     await tap(d.client, d.cards[0], 'Not yet');
     await runJobUpdates(d.client, asked + 30 * 60 * 1000);
-    expect(d.posts[1]).toContain('30 min in: we have no progress to report yet.');
+    expect(d.posts[1]).toContain('30 min in: it\'s with us, and there\'s no milestone to report yet.');
     expect(d.posts.join()).not.toMatch(/Two versions|making your clip|stalled/);
   });
 
@@ -361,8 +361,8 @@ describe('a database from before proposals', () => {
     expect(listOpenJobs()).toHaveLength(2);
     const d = discord();
     await runJobUpdates(d.client, DAY);
-    expect(d.posts.filter((post) => post.includes('is done'))).toHaveLength(1);
-    expect(d.posts.join()).toContain('"fresh" is done');
+    expect(d.posts.filter((post) => post.includes('is ready.'))).toHaveLength(1);
+    expect(d.posts.join()).toContain('"fresh" (J');
     expect(d.told.join()).not.toContain('New job');
   });
 });

@@ -9,6 +9,9 @@
  * A result is a proposal first: it waits on the row until the owner taps Send on its card
  * (gateway/1-receive/on-approval-click.ts). Nothing else closes a job.
  *
+ * A change to a job that has closed is a new job that `follows` it, so one piece of work is a
+ * chain and its newest links are the last delivered job in it (addJobNote).
+ *
  * A job belongs to the channel it was started in. Nothing here shows it anywhere else; the one
  * exception (the owner's own DM) is decided by the caller, from the turn's destination.
  *
@@ -17,6 +20,7 @@
  */
 
 import { getRawDb } from './client.js';
+import { isClientChannel } from '../config/client-channels.js';
 import { collapseWhitespace } from '../text.js';
 
 /** Minutes after the start at which an open job gets an update in its channel. */
@@ -24,17 +28,23 @@ export const UPDATE_MINUTES = [15, 30, 60, 120, 240] as const;
 
 export const MAX_OPEN_PER_CHANNEL = 5;
 const MAX_STARTS_PER_DAY = 10;
+/** A client is never told the list is full. This only stops a runaway loop. */
+const CLIENT_MAX_PER_DAY = 100;
 export const MAX_NOTES_PER_DAY = 40;
 export const MAX_TITLE_CHARS = 100;
 export const MAX_BRIEF_CHARS = 2000;
 export const MAX_NOTE_CHARS = 1000;
 /** Status and result lines are posted as written, in one Discord message. */
 export const MAX_LINE_CHARS = 600;
+/** One Discord message. */
+const MAX_MESSAGE_CHARS = 2000;
 const MAX_LINKS = 5;
 const MAX_LINK_CHARS = 200;
 /** A worker that has not been heard from in this long is not there. */
 const WORKER_PRESENT_MS = 5 * 60 * 1000;
 const MAX_CAN = 20;
+/** Messages whose attachments a job keeps hold of. */
+const MAX_SOURCES = 20;
 /** Finished jobs keep showing in their channel's context this long. */
 const RECENT_DAYS = 14;
 
@@ -99,6 +109,13 @@ export interface JobRow {
    * worker (the job list): never in a post, the channel's context or memory.
    */
   redo_note: string | null;
+  /** The earlier, closed job this one changes. Null for work asked for fresh. */
+  follows: number | null;
+  /**
+   * JSON list of ids of the Discord messages, in this job's channel, whose attachments belong to
+   * it. Ids and not links: a Discord file link expires, the message gives a fresh one.
+   */
+  sources: string;
 }
 
 export interface Proposal {
@@ -111,7 +128,7 @@ export interface Proposal {
 
 export type JobState = 'queued' | 'working' | 'awaiting_approval';
 
-type JobResult = { ok: true; row: JobRow } | { ok: false; error: string };
+type JobResult = { ok: true; row: JobRow } | { ok: false; error: string; newerNotes?: true };
 
 let ensuredFor: unknown = null;
 
@@ -132,6 +149,16 @@ function addProposalColumns(raw: ReturnType<typeof getRawDb>): void {
     raw
       .prepare(`UPDATE jobs SET finish_posted_at = finished_at WHERE status != 'open' AND finish_posted_at IS NULL AND finished_at < ?`)
       .run(Date.now() - DAY_MS);
+  })();
+}
+
+/** Added after the proposal columns, so they have their own check. */
+function addFollowColumns(raw: ReturnType<typeof getRawDb>): void {
+  const columns = raw.prepare(`PRAGMA table_info(jobs)`).all() as Array<{ name: string }>;
+  if (columns.some((column) => column.name === 'follows')) return;
+  raw.transaction(() => {
+    raw.exec(`ALTER TABLE jobs ADD COLUMN follows INTEGER`);
+    raw.exec(`ALTER TABLE jobs ADD COLUMN sources TEXT NOT NULL DEFAULT '[]'`);
   })();
 }
 
@@ -163,6 +190,7 @@ function db() {
     `);
     raw.exec(`CREATE INDEX IF NOT EXISTS idx_jobs_channel ON jobs(channel_id, status)`);
     addProposalColumns(raw);
+    addFollowColumns(raw);
     ensuredFor = raw;
   }
   return raw;
@@ -175,18 +203,28 @@ export function resetJobsStoreState(at: number = Date.now()): void {
 }
 
 /** When the worker was last heard from (at first, when this process started) and what it can do. */
-let heard: { at: number; can: string[] } = { at: Date.now(), can: [] };
+let heard: { at: number; can: string[]; opensAt?: number } = { at: Date.now(), can: [] };
 
 /** A short name, for a kind of work or a worker. Kinds go into Artie's context: never sentences. */
 export function isShortName(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z0-9][a-z0-9 _-]{0,39}$/i.test(value);
 }
 
-/** The worker says it is there and what kinds of work it can do. False when `can` isn't short names. */
-export function noteWorker(can: unknown, now: number = Date.now()): boolean {
+/**
+ * The worker says it is there, what kinds of work it can do and, when closed for the night, when it opens (epoch ms).
+ * False when `can` isn't short names.
+ */
+export function noteWorker(can: unknown, now: number = Date.now(), opensAt?: unknown): boolean {
   if (!Array.isArray(can) || can.length > MAX_CAN || !can.every(isShortName)) return false;
   heard = { at: now, can };
+  if (typeof opensAt === 'number' && opensAt > now && opensAt < now + DAY_MS) heard.opensAt = opensAt;
   return true;
+}
+
+/** When new work can start again, or null when it can now or nobody knows. */
+export function workerOpensAt(now: number = Date.now()): number | null {
+  if (now - heard.at >= WORKER_PRESENT_MS || !heard.opensAt || heard.opensAt <= now) return null;
+  return heard.opensAt;
 }
 
 /** What the worker can take on right now. Nothing, once it has gone silent. */
@@ -228,6 +266,10 @@ export function linksOf(row: JobRow): string[] {
   return parseList<string>(row.links);
 }
 
+export function sourcesOf(row: JobRow): string[] {
+  return parseList<string>(row.sources);
+}
+
 export function proposalOf(row: JobRow): Proposal | null {
   if (!row.proposal) return null;
   return JSON.parse(row.proposal) as Proposal;
@@ -253,7 +295,15 @@ export function getJob(id: number): JobRow | null {
 }
 
 export function startJob(
-  input: { requesterId: string; guildId: string | null; channelId: string; title: string; brief: string },
+  input: {
+    requesterId: string;
+    guildId: string | null;
+    channelId: string;
+    title: string;
+    brief: string;
+    follows?: number;
+    sources?: string[];
+  },
   now: number = Date.now()
 ): JobResult {
   const title = collapseWhitespace(String(input.title ?? '')).trim();
@@ -266,10 +316,11 @@ export function startJob(
   if (title.length > MAX_TITLE_CHARS) return { ok: false, error: `Keep the title under ${MAX_TITLE_CHARS} characters.` };
   if (hidesText(title)) return { ok: false, error: 'Keep || and ]( out of the title: it is posted as written.' };
   if (brief.length > MAX_BRIEF_CHARS) return { ok: false, error: `Keep the brief under ${MAX_BRIEF_CHARS} characters.` };
+  const client = isClientChannel(input.channelId);
   const open = db()
     .prepare(`SELECT COUNT(*) AS n FROM jobs WHERE channel_id = ? AND status = 'open'`)
     .get(input.channelId) as { n: number };
-  if (open.n >= MAX_OPEN_PER_CHANNEL) {
+  if (!client && open.n >= MAX_OPEN_PER_CHANNEL) {
     return {
       ok: false,
       error: `There are already ${MAX_OPEN_PER_CHANNEL} open jobs in this channel. Add a note to one of them, or wait for one to finish.`,
@@ -278,40 +329,105 @@ export function startJob(
   const today = db()
     .prepare(`SELECT COUNT(*) AS n FROM jobs WHERE requester_id = ? AND created_at >= ?`)
     .get(input.requesterId, now - DAY_MS) as { n: number };
-  if (today.n >= MAX_STARTS_PER_DAY) {
-    return { ok: false, error: `This person has started ${MAX_STARTS_PER_DAY} jobs in the last day, which is the limit.` };
+  let most = MAX_STARTS_PER_DAY;
+  if (client) most = CLIENT_MAX_PER_DAY;
+  if (today.n >= most) {
+    return { ok: false, error: `This person has started ${most} jobs in the last day, which is the limit.` };
   }
   const info = db()
     .prepare(
-      `INSERT INTO jobs (title, brief, requester_id, guild_id, channel_id, status, created_at)
-       VALUES (?, ?, ?, ?, ?, 'open', ?)`
+      `INSERT INTO jobs (title, brief, requester_id, guild_id, channel_id, status, created_at, follows, sources)
+       VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?)`
     )
-    .run(title, brief, input.requesterId, input.guildId ?? null, input.channelId, now);
+    .run(
+      title,
+      brief,
+      input.requesterId,
+      input.guildId ?? null,
+      input.channelId,
+      now,
+      input.follows ?? null,
+      JSON.stringify(mergeSources([], input.sources))
+    );
   return { ok: true, row: getJob(Number(info.lastInsertRowid)) as JobRow };
 }
 
+function mergeSources(had: string[], more: string[] = []): string[] {
+  return [...new Set([...had, ...more])].slice(-MAX_SOURCES);
+}
+
+/** The newest job of the piece of work `job` belongs to: the last of its follow-ups. */
+function newestOf(job: JobRow): JobRow {
+  let newest = job;
+  for (;;) {
+    // A follow-up is always made after the job it follows, so this ends.
+    const next = db()
+      .prepare(`SELECT * FROM jobs WHERE follows = ? AND channel_id = ? ORDER BY id DESC LIMIT 1`)
+      .get(newest.id, newest.channel_id) as JobRow | undefined;
+    if (!next) return newest;
+    newest = next;
+  }
+}
+
+/** A change to work that has closed: a new job that carries what whoever makes it needs from the old one. */
+function followJob(
+  earlier: JobRow,
+  by: string,
+  text: string,
+  sources: string[] | undefined,
+  title: string | undefined,
+  now: number
+): JobResult {
+  let about = `Changes J${earlier.id} "${earlier.title}", which was already delivered.`;
+  const links = linksOf(earlier);
+  if (links.length > 0) about += ` Its latest version: ${links.join(' ')}`;
+  const brief = `${text}
+
+${about}
+Its brief was: ${earlier.brief}`.slice(0, MAX_BRIEF_CHARS);
+  return startJob(
+    {
+      requesterId: by,
+      guildId: earlier.guild_id,
+      channelId: earlier.channel_id,
+      title: title || earlier.title,
+      brief,
+      follows: earlier.id,
+      sources: mergeSources(sourcesOf(earlier), sources),
+    },
+    now
+  );
+}
+
 /**
- * Add a note to an open job in THIS channel. The same answer for "no such job", "closed" and
- * "another channel's": an id from elsewhere confirms nothing.
+ * A change to a job in THIS channel. While its work is open it is a note on it. Once that has
+ * closed it is a new job that follows it, and a row with no notes says so to the caller. Either
+ * way it lands on the newest job of that work, whichever of them `id` names.
+ * The same answer for "no such job" and "another channel's": an id from elsewhere confirms nothing.
  */
 export function addJobNote(
-  input: { id: number; channelId: string; by: string; text: string },
+  input: { id: number; channelId: string; by: string; text: string; sources?: string[]; title?: string },
   now: number = Date.now()
 ): JobResult {
   const text = String(input.text ?? '').trim();
   if (!text) return { ok: false, error: 'What is the note? text is required.' };
   if (text.length > MAX_NOTE_CHARS) return { ok: false, error: `Keep a note under ${MAX_NOTE_CHARS} characters.` };
-  const row = getJob(input.id);
-  if (!row || row.status !== 'open' || !input.channelId || row.channel_id !== input.channelId) {
-    return { ok: false, error: `I don't see an open job J${input.id} in this channel.` };
+  const asked = getJob(input.id);
+  if (!asked || !input.channelId || asked.channel_id !== input.channelId) {
+    return { ok: false, error: `I don't see a job J${input.id} in this channel.` };
   }
+  const row = newestOf(asked);
+  if (row.status !== 'open') return followJob(row, input.by, text, input.sources, input.title, now);
   const notes = notesOf(row);
   if (notes.filter((n) => n.at >= now - DAY_MS).length >= MAX_NOTES_PER_DAY) {
-    return { ok: false, error: `J${input.id} already has ${MAX_NOTES_PER_DAY} notes from the last day, which is the limit.` };
+    return { ok: false, error: `J${row.id} already has ${MAX_NOTES_PER_DAY} notes from the last day, which is the limit.` };
   }
   notes.push({ at: now, by: input.by, text });
-  db().prepare(`UPDATE jobs SET notes = ? WHERE id = ? AND status = 'open'`).run(JSON.stringify(notes), input.id);
-  return { ok: true, row: getJob(input.id) as JobRow };
+  // The status was about the work before this change, so it goes: nobody is told "finished" over it.
+  db()
+    .prepare(`UPDATE jobs SET notes = ?, sources = ?, status_text = NULL, status_at = NULL WHERE id = ? AND status = 'open'`)
+    .run(JSON.stringify(notes), JSON.stringify(mergeSources(sourcesOf(row), input.sources)), row.id);
+  return { ok: true, row: getJob(row.id) as JobRow };
 }
 
 /** Open jobs oldest first, then the recently finished, newest first. One channel, or all of them. */
@@ -350,7 +466,7 @@ export function claimJob(id: number, worker: string, now: number = Date.now()): 
   return { ok: true, row: getJob(id) as JobRow };
 }
 
-/** The latest word on an open job. Reporting on a job also takes it on. Posted to the person who asked, as written. */
+/** The latest word on an open job; the same words again are not news. Reporting on a job also takes it on. Posted to the person who asked, as written. */
 export function setJobStatus(id: number, text: string, now: number = Date.now()): JobResult {
   const line = collapseWhitespace(String(text ?? '')).trim();
   if (!line) return { ok: false, error: 'text is required' };
@@ -358,10 +474,11 @@ export function setJobStatus(id: number, text: string, now: number = Date.now())
   if (hidesText(line)) return { ok: false, error: 'text has || or ]( in it' };
   const info = db()
     .prepare(
-      `UPDATE jobs SET status_text = ?, status_at = ?, claimed_at = coalesce(claimed_at, ?)
+      `UPDATE jobs SET status_at = CASE WHEN status_text = ? THEN status_at ELSE ? END, status_text = ?,
+         claimed_at = coalesce(claimed_at, ?)
        WHERE id = ? AND status = 'open'`
     )
-    .run(line, now, now, id);
+    .run(line, now, line, now, id);
   if (info.changes === 0) return { ok: false, error: `no open job ${id}` };
   return { ok: true, row: getJob(id) as JobRow };
 }
@@ -379,11 +496,12 @@ function isWebLink(link: string): boolean {
 /**
  * Put a result up for the owner's yes, in place of any earlier one. Nothing is posted.
  * `render` writes the message the job gets when it closes; that text is stored, so what the
- * owner reads is what goes out.
+ * owner reads is what goes out. `text` is that message written out whole instead, for a delivery
+ * made by hand; `result` and `links` are still what the record and Artie's context keep.
  */
 export function proposeJob(
   id: number,
-  input: { result: string; links?: unknown; failed?: boolean },
+  input: { result: string; links?: unknown; failed?: boolean; seenAt?: number; text?: unknown },
   render: (job: JobRow) => string,
   now: number = Date.now()
 ): JobResult {
@@ -398,10 +516,27 @@ export function proposeJob(
   }
   const job = getJob(id);
   if (!job || job.status !== 'open') return { ok: false, error: `no open job ${id}` };
+  // Made before a change came in: it would go out as the answer to a note it never saw.
+  const seenAt = input.seenAt;
+  if (seenAt !== undefined && notesOf(job).some((note) => note.at > seenAt)) {
+    return { ok: false, error: `job ${id} has a note newer than seen_at: read it and make the result again`, newerNotes: true };
+  }
   let status: JobRow['status'] = 'done';
   if (input.failed === true) status = 'failed';
-  const text = render({ ...job, status, result, links: JSON.stringify(links) });
-  if (hidesText(text)) return { ok: false, error: 'the message has || or ]( in it, which Discord would hide on the card' };
+  // Straight to a client, with no card in between (gateway/routes/jobs.ts).
+  const direct = isClientChannel(job.channel_id) && status === 'done';
+  const written = String(input.text ?? '').trim();
+  // Words alone (a transcript) can be the delivery. A link in them has to be listed, so it is kept.
+  const wordsAlone = written !== '' && !/https?:\/\//.test(written);
+  if (direct && links.length === 0 && !wordsAlone) {
+    return { ok: false, error: 'a delivery to a client needs its link in links, so the job keeps it' };
+  }
+  let text = render({ ...job, status, result, links: JSON.stringify(links) });
+  if (written.length > MAX_MESSAGE_CHARS) return { ok: false, error: `text is over ${MAX_MESSAGE_CHARS} characters` };
+  if (written) text = written;
+  if (!direct && hidesText(text)) {
+    return { ok: false, error: 'the message has || or ]( in it, which Discord would hide on the card' };
+  }
   const proposal: Proposal = { result, links, failed: status === 'failed', text };
   db()
     .prepare(

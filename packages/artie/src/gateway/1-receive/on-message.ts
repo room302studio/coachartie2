@@ -23,6 +23,9 @@ import { hasArtieEnemyRole } from '../../shared/artie-enemy.js';
 import { isOperatorOnlyError } from '../../shared/anomalywatch.js';
 import { getErrorMessage, getErrorStackOrUndefined } from '../../shared/errors.js';
 import { getKillSwitchPath, isGenerationMuted } from '../../shared/kill-switch.js';
+import { answerWhileMuted } from './held-requests.js';
+import { sayStuck } from '../4-reply/stuck.js';
+import { isClientChannel } from '../../shared/config/client-channels.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { noteEjAsk } from './ej-asks.js';
 import { decideSpeakRoute, runSpeakGate, resolveAmbientMode, isReplyToBot } from '../2-gate/speak-gate.js';
@@ -355,8 +358,9 @@ function ambientReaction({ message }: Turn): StepResult {
   maybeAmbientReact(message);
 }
 
-function killSwitch({ shortId }: Turn): StepResult {
+function killSwitch({ message, client, shortId }: Turn): StepResult {
   if (isGenerationMuted(KILL_SWITCH_PATH)) {
+    void answerWhileMuted(message, client); // never silent to someone who addressed him (held-requests.ts)
     logger.warn(`🛑 KILL SWITCH active — ignoring message [${shortId}]`);
     return 'stop';
   }
@@ -683,7 +687,8 @@ function burstGuard({ message, shortId, shouldRespond, responseConditions, bareM
   // CONCURRENCY GUARD: throttle a single user's rapid-fire mentions so one spammer can't
   // trigger duplicate/parallel replies — but keyed PER USER so distinct people are still
   // answered (a per-channel key muted everyone when one person spammed). DMs exempt (1:1).
-  if (shouldRespond && !responseConditions.isDM) {
+  // Not in client channels: a second note seconds after the first is a second request.
+  if (shouldRespond && !responseConditions.isDM && !isClientChannel(message.channelId)) {
     if (isBurstRepeat(message, shortId, bareMention)) return 'stop';
   }
 }
@@ -1067,8 +1072,9 @@ async function reportMessageHandlerError(
     false
   );
 
-  // Billing / credits / budget / kill-switch failures are operator-only — never reply.
+  // Billing / credits / budget / kill-switch failures: say that he's stuck, never why.
   if (isOperatorOnlyError(error)) {
+    await sayStuck(message.channelId, (text) => message.reply(text), { messageId: message.id, userId: message.author.id });
     logger.warn(`🔇 Operator-only failure not echoed to channel [${shortId}]`);
     return 'stop';
   }
@@ -1252,19 +1258,22 @@ const STEPS: ReadonlyArray<readonly [name: string, step: Step]> = [
  * @param client - Discord.js client instance
  */
 export function setupMessageHandler(client: Client) {
-  client.on(Events.MessageCreate, async (message: Message) => {
-    const turn = startTurn(message, client);
-    for (const [, step] of STEPS) {
-      // A synchronous step's result is used as-is (no await), so the sync prefix of a turn
-      // stays one uninterrupted run, exactly like the old single-function listener.
-      const result = step(turn);
-      let stepResult: StepResult;
-      if (result instanceof Promise) {
-        stepResult = await result;
-      } else {
-        stepResult = result;
-      }
-      if (stepResult === 'stop') return;
+  client.on(Events.MessageCreate, (message: Message) => handleMessage(message, client));
+}
+
+/** One message through every step: a new one, or a client's request kept through a budget mute. */
+export async function handleMessage(message: Message, client: Client): Promise<void> {
+  const turn = startTurn(message, client);
+  for (const [, step] of STEPS) {
+    // A synchronous step's result is used as-is (no await), so the sync prefix of a turn
+    // stays one uninterrupted run, exactly like the old single-function listener.
+    const result = step(turn);
+    let stepResult: StepResult;
+    if (result instanceof Promise) {
+      stepResult = await result;
+    } else {
+      stepResult = result;
     }
-  });
+    if (stepResult === 'stop') return;
+  }
 }

@@ -2,11 +2,12 @@
  * Job updates: on schedule, never twice, at most one after a gap, and honest when there is
  * nothing new. Nothing here keeps state in memory, so "a restart" is simply the next call.
  */
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageFlags } from 'discord.js';
 import { OWNER_USER_ID } from '../../../src/shared/config/owner.js';
 import { getSyncDb, initializeDb } from '../../../src/shared/db/client.js';
 import {
+  addJobNote,
   claimJob,
   getJob,
   listOpenJobs,
@@ -22,7 +23,13 @@ import {
   runJobUpdates,
   sendJobUpdates,
 } from '../../../src/gateway/watchers/job-updates.js';
-import { listOpenJobsRoute, sendProposal, setJobStatusRoute } from '../../../src/gateway/routes/jobs.js';
+import {
+  jobFilesRoute,
+  listOpenJobsRoute,
+  proposeJobRoute,
+  sendProposal,
+  setJobStatusRoute,
+} from '../../../src/gateway/routes/jobs.js';
 
 // Saving to memory is tests/engine/memory/remember-job.test.ts; here, only that it is asked for.
 vi.mock('../../../src/engine/api.js', () => ({ rememberFinishedJob: vi.fn(async () => 1) }));
@@ -161,16 +168,16 @@ describe('update schedule', () => {
 
     getSyncDb().run(`UPDATE jobs SET claimed_at = ${T0}`);
     await sendJobUpdates(client, T0 + 15 * MIN);
-    expect(posts[0].content).toContain('we have no progress to report yet');
+    expect(posts[0].content).toContain('no milestone to report yet');
 
     setJobStatus(id, 'first pass is cut, we are checking the audio', T0 + 20 * MIN);
     await sendJobUpdates(client, T0 + 30 * MIN);
     expect(posts[1].content).toContain('first pass is cut');
-    expect(posts[1].content).not.toContain('no new progress');
+    expect(posts[1].content).not.toContain('nothing new');
 
     // Nothing reported between the 30 and 60 minute updates.
     await sendJobUpdates(client, T0 + 60 * MIN);
-    expect(posts[2].content).toContain('we have no new progress to report since the last update');
+    expect(posts[2].content).toContain('nothing new since our last update');
     expect(posts[2].content).toContain('40 min ago');
   });
 
@@ -180,9 +187,18 @@ describe('update schedule', () => {
     await sendJobUpdates(client, T0 + 15 * MIN);
     await sendJobUpdates(client, T0 + 240 * MIN);
     for (const post of posts) {
-      expect(post.content).toContain('it is queued. Work on it has not started yet.');
+      expect(post.content).toContain("in our queue. work on it hasn't started yet");
       expect(post.content).not.toMatch(/ in:|progress/);
     }
+  });
+
+  it('says when the next update comes, and that the last one is the last', async () => {
+    begin();
+    const { client, posts } = fakeClient();
+    await sendJobUpdates(client, T0 + 16 * MIN);
+    expect(posts[0].content).toContain("next update in about 14 min, or sooner if it's ready.");
+    await sendJobUpdates(client, T0 + 240 * MIN);
+    expect(posts[1].content).toContain('our last scheduled update');
   });
 
   it('tells the owner once after the last update, and stops', async () => {
@@ -227,7 +243,7 @@ describe('update schedule', () => {
 
 describe('a worker that goes silent', () => {
   const at = (minute: number) => T0 + minute * MIN;
-  const STALLED = 'it has stalled. Nobody is working on it right now.';
+  const STALLED = 'it has stalled, and nobody is working on it right now.';
 
   function claimed(start = T0): number {
     resetJobsStoreState(start - 60 * MIN);
@@ -242,7 +258,7 @@ describe('a worker that goes silent', () => {
     const d = fakeClient();
     noteWorker(['clip'], at(12));
     await runJobUpdates(d.client, at(15));
-    expect(d.posts[0].content).toContain('we have no progress to report yet.');
+    expect(d.posts[0].content).toContain('no milestone to report yet.');
     await runJobUpdates(d.client, at(30));
     expect(d.posts[1].content).toContain(STALLED);
     noteWorker(['clip'], at(58));
@@ -303,7 +319,7 @@ describe('finishing', () => {
     await postFinished(client);
     await runJobUpdates(client, Date.now() + 15 * MIN);
     expect(posts).toHaveLength(1);
-    expect(posts[0].content).toContain(`J${id} "Recut of the intro" is done: Two versions are ready.`);
+    expect(posts[0].content).toContain(`"Recut of the intro" (J${id}) is ready.\n\nTwo versions are ready.`);
     expect(posts[0].content).toContain('https://example.com/v1.mp4');
     expect(proposeJob(id, { result: 'again' }, finishText).ok).toBe(false);
   });
@@ -322,7 +338,7 @@ describe('finishing', () => {
     const id = begin();
     const { client, posts } = fakeClient();
     await finish(client, id, { result: 'The source file is missing.', failed: true });
-    expect(posts[0].content).toContain(`We could not finish J${id} "Recut of the intro": The source file is missing.`);
+    expect(posts[0].content).toContain(`we couldn't finish "Recut of the intro" (J${id}): The source file is missing.`);
     expect(getJob(id)?.status).toBe('failed');
   });
 
@@ -331,6 +347,91 @@ describe('finishing', () => {
     vi.mocked(rememberFinishedJob).mockRejectedValueOnce(new Error('memory down'));
     expect((await finish(fakeClient().client, id, { result: 'Ready.' })).ok).toBe(true);
     expect(vi.mocked(rememberFinishedJob).mock.calls.at(-1)).toMatchObject([{ id, status: 'done' }]);
+  });
+});
+
+describe('a client channel', () => {
+  beforeEach(() => void vi.stubEnv('CLIENT_CHANNEL_IDS', 'x, edit-room'));
+  afterEach(() => void vi.unstubAllEnvs());
+
+  it('takes a delivery in words alone, and still wants a link for anything else', async () => {
+    const id = begin();
+    const { client, posts } = fakeClient();
+    expect((await proposeJobRoute(client, String(id), { result: 'The transcript.' }, T0)).status).toBe(400);
+    expect((await proposeJobRoute(client, String(id), { result: 'The transcript.', text: 'here is the transcript: hello.' }, T0)).status).toBe(200);
+    expect(posts.map((p) => p.content)).toEqual(['here is the transcript: hello.']);
+    expect(getJob(id)?.status).toBe('done');
+  });
+
+  it('gets a finished result at once, with no card for the owner', async () => {
+    const id = begin();
+    const { client, posts, dms } = fakeClient();
+    const answer = await proposeJobRoute(client, String(id), { result: 'One clip.', links: ['https://example.com/v1.mp4'] }, T0);
+    expect(answer).toMatchObject({ status: 200, body: { job: { status: 'done' } } });
+    expect(posts).toHaveLength(1);
+    expect(posts[0].content).toContain('One clip.\nhttps://example.com/v1.mp4');
+    expect(dms).toHaveLength(0);
+  });
+
+  it('hears once that failed work is delayed, never why, and other channels still wait for Send', async () => {
+    const { client, posts, dms } = fakeClient();
+    await proposeJobRoute(client, String(begin()), { result: 'The encoder crashed.', failed: true }, T0);
+    await proposeJobRoute(client, String(begin(T0, 'other-room')), { result: 'Ready.' }, T0);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].content).toContain('we hit a problem making this one');
+    expect(posts[0].content).not.toContain('encoder');
+    expect(dms).toHaveLength(2);
+  });
+
+  it('hears a new status once, and nothing when there is none or they have asked for a change since', async () => {
+    const id = begin();
+    const { client, posts } = fakeClient();
+    expect(await sendJobUpdates(client, T0 + 15 * MIN)).toBe(0);
+    setJobStatus(id, 'the cut is made.', T0 + 20 * MIN);
+    expect(await sendJobUpdates(client, T0 + 30 * MIN)).toBe(1);
+    expect(posts[0].content).toBe(`◆ <@${REQUESTER}> "Recut of the intro", 30 min in: the cut is made.`);
+    setJobStatus(id, 'the cut is made.', T0 + 35 * MIN); // the same words again are not news
+    expect(getJob(id)?.status_at).toBe(T0 + 20 * MIN);
+    setJobStatus(id, 'this one is finished.', T0 + 40 * MIN);
+    addJobNote({ id, channelId: 'edit-room', by: REQUESTER, text: 'also cut the ending' }, T0 + 45 * MIN);
+    expect(await sendJobUpdates(client, T0 + 60 * MIN)).toBe(0);
+    expect(getJob(id)?.status_text).toBeNull();
+    expect(await sendJobUpdates(client, T0 + 120 * MIN)).toBe(0);
+    // Counted all the same, so the owner still hears of a job that outlives its schedule.
+    expect(getJob(id)?.updates_sent).toBe(4);
+  });
+
+  it('a result made before their latest change is refused, and nothing is posted', async () => {
+    const id = begin();
+    const { client, posts } = fakeClient();
+    addJobNote({ id, channelId: 'edit-room', by: REQUESTER, text: 'also cut the ending' }, T0 + 10 * MIN);
+    const made = { result: 'One clip.', links: ['https://example.com/v1'] };
+    const stale = await proposeJobRoute(client, String(id), { ...made, seen_at: T0 + 5 * MIN }, T0 + 12 * MIN);
+    expect(stale).toMatchObject({ status: 409, body: { newer_notes: true } });
+    expect(posts).toHaveLength(0);
+    expect(getJob(id)).toMatchObject({ status: 'open', proposal: null });
+    const fresh = await proposeJobRoute(client, String(id), { ...made, seen_at: T0 + 10 * MIN }, T0 + 12 * MIN);
+    expect(fresh.status).toBe(200);
+    expect(posts).toHaveLength(1);
+  });
+
+  it('a delivery written by hand goes out as written, once, with its link kept, and closes the job', async () => {
+    const id = begin();
+    const { client, posts } = fakeClient();
+    const text = `**clip 3** is ready in two versions.\n\n[watch or download them here](https://example.com/clip-3)\n${'more. '.repeat(120)}`;
+    const delivery = { result: 'Clip 3, 58 and 67 seconds.', links: ['https://example.com/clip-3'], text };
+    // "Finished" with no link is not a delivery.
+    expect((await proposeJobRoute(client, String(id), { result: 'Clip 3 is finished.', text }, T0)).status).toBe(400);
+    expect(posts).toHaveLength(0);
+
+    expect((await proposeJobRoute(client, String(id), delivery, T0)).status).toBe(200);
+    expect(posts.map((p) => p.content)).toEqual([text.trim()]);
+    expect(getJob(id)).toMatchObject({ status: 'done', links: '["https://example.com/clip-3"]' });
+    expect(listOpenJobs()).toEqual([]);
+    // Delivered is closed: a second try posts nothing, and neither does the loop.
+    expect((await proposeJobRoute(client, String(id), delivery, T0 + MIN)).status).toBe(400);
+    await runJobUpdates(client, T0 + 15 * MIN);
+    expect(posts).toHaveLength(1);
   });
 });
 
@@ -344,5 +445,38 @@ describe('worker routes', () => {
     expect(setJobStatusRoute('9999', { text: 'x' }).status).toBe(400);
     expect(setJobStatusRoute(String(id), { text: 'see ||this||' }).status).toBe(400);
     expect(setJobStatusRoute(String(id), { text: 'see [this](https://example.com)' }).status).toBe(400);
+  });
+
+  it("gives a job's files with the links Discord has for them now, and says what it follows", async () => {
+    const started = startJob(
+      { requesterId: REQUESTER, guildId: 'g1', channelId: 'edit-room', title: 'New clip', brief: 'From the video.', sources: ['900', 'gone'] },
+      T0
+    );
+    if (!started.ok) throw new Error(started.error);
+    expect(listOpenJobsRoute(T0).body).toMatchObject({ now: T0, jobs: [{ follows: null, sources: ['900', 'gone'] }] });
+
+    const asked: unknown[] = [];
+    const client = {
+      channels: {
+        fetch: async () => ({
+          isTextBased: () => true,
+          messages: {
+            fetch: async (options: { message: string }) => {
+              asked.push(options);
+              if (options.message === 'gone') throw new Error('Unknown Message');
+              const file = { name: 'talk.mp4', url: 'https://cdn.example.com/talk.mp4?ex=fresh', contentType: 'video/mp4', size: 12 };
+              return { attachments: new Map([['1', file]]) };
+            },
+          },
+        }),
+      },
+    };
+    const answer = await jobFilesRoute(client as never, String(started.row.id));
+    expect(answer.body.files).toEqual([
+      { name: 'talk.mp4', url: 'https://cdn.example.com/talk.mp4?ex=fresh', type: 'video/mp4', size: 12 },
+    ]);
+    // Never from discord.js's cache, which holds the link the message first came with.
+    expect(asked[0]).toEqual({ message: '900', force: true });
+    expect((await jobFilesRoute(client as never, '9999')).status).toBe(404);
   });
 });

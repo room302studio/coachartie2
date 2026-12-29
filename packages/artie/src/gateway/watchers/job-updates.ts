@@ -14,6 +14,9 @@
  *
  * Quiet hours (23:00 to 10:00 Eastern): channel posts still go out, silently, because going
  * quiet is the failure this fixes. The owner's DMs wait until 10:00.
+ *
+ * A client channel (shared/config/client-channels.ts) hears less: an update only when there is
+ * a status newer than the last one posted, and never when the next one comes. A client read "nothing new" and "this one is finished" as noise, or as wrong.
  */
 
 import {
@@ -25,6 +28,7 @@ import {
 } from 'discord.js';
 import { reportToAnomalywatch } from '../../shared/anomalywatch.js';
 import { jobApprovalRow } from '../../shared/approval-buttons.js';
+import { isClientChannel } from '../../shared/config/client-channels.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { isQuietHours } from '../../shared/eastern-day.js';
 import { logger } from '../../shared/logger.js';
@@ -64,33 +68,43 @@ function tagOf(job: JobRow): string {
 function updateText(job: JobRow, now: number): string {
   const state = jobState(job);
   let head = `◆ ${tagOf(job)}"${job.title}", ${span(now - job.created_at)} in:`;
-  let body = 'we have no progress to report yet.';
+  let body = "it's with us, and there's no milestone to report yet.";
   if (state === 'queued') {
     head = `◆ ${tagOf(job)}"${job.title}", asked for ${span(now - job.created_at)} ago:`;
-    body = 'it is queued. Work on it has not started yet.';
+    body = "it's saved and in our queue. work on it hasn't started yet, and there's nothing you need to do.";
   } else if (state === 'awaiting_approval') {
     // True of a failure too, which is also checked before it is said.
-    body = 'we have a result and are checking it before we send it.';
+    body = "it's made, and we're checking it before it comes to you.";
   } else if (isStalled(job, now)) {
-    body = 'it has stalled. Nobody is working on it right now.';
+    body = "it has stalled, and nobody is working on it right now. we're sorry about the wait.";
   } else if (job.status_text && job.status_at !== null && job.status_at > (job.last_update_at ?? 0)) {
     body = job.status_text;
   } else if (job.status_text && job.status_at !== null) {
-    body = `we have no new progress to report since the last update. The last word, ${span(now - job.status_at)} ago: ${job.status_text}`;
+    body = `nothing new since our last update. where it stands, as of ${span(now - job.status_at)} ago: ${job.status_text}`;
   }
-  let last = '';
-  if (updatesDue(job.created_at, now) >= UPDATE_MINUTES.length) {
-    last = '\nThis is the last scheduled update. It is still open.';
+  // A client gets the status alone (hasNews): no stall, no schedule.
+  if (isClientChannel(job.channel_id)) return `${head} ${job.status_text}`;
+  const next = UPDATE_MINUTES[updatesDue(job.created_at, now)];
+  let last = "\nthis is our last scheduled update. it's still open, and the result will post here.";
+  if (next !== undefined) {
+    last = `\nnext update in about ${span(job.created_at + next * 60 * 1000 - now)}, or sooner if it's ready.`;
   }
   return `${head} ${body}${last}`;
 }
 
+/** A status the channel has not been shown. A change asked for since has cleared it (addJobNote). */
+function hasNews(job: JobRow): boolean {
+  if (jobState(job) !== 'working' || !job.status_text || job.status_at === null) return false;
+  return job.status_at > (job.last_update_at ?? 0);
+}
+
 /** The one post when a job closes. It names the job, so two alike are never taken for one. Pure. */
 export function finishText(job: JobRow): string {
-  let text = `◆ ${tagOf(job)}J${job.id} "${job.title}" is done: ${job.result ?? ''}`;
-  if (job.status === 'failed') text = `◆ ${tagOf(job)}We could not finish J${job.id} "${job.title}": ${job.result ?? ''}`;
+  let text = `◆ ${tagOf(job)}"${job.title}" (J${job.id}) is ready.\n\n${job.result ?? ''}`;
+  if (job.status === 'failed') text = `◆ ${tagOf(job)}we're sorry, we couldn't finish "${job.title}" (J${job.id}): ${job.result ?? ''}`;
   const links = linksOf(job);
   if (links.length > 0) text += `\n${links.join('\n')}`;
+  if (job.status !== 'failed') text += "\n\nwant anything changed? tell us here and we'll confirm it back to you.";
   return text;
 }
 
@@ -210,6 +224,8 @@ export async function sendJobUpdates(client: Client, now: number = Date.now()): 
   let sent = 0;
   for (const job of jobsNeedingUpdate(now)) {
     if (!claimUpdate(job, now)) continue;
+    // Still counted, so the owner hears when a quiet job outlives its schedule.
+    if (isClientChannel(job.channel_id) && !hasNews(job)) continue;
     try {
       await post(client, job, updateText(job, now), now);
       sent++;
@@ -245,6 +261,16 @@ async function tellOwner(
   }
 }
 
+/** A client hears at once that their work hit a problem; what went wrong goes to the owner. Never throws. */
+export async function sayDelayed(client: Client, job: JobRow, now: number = Date.now()): Promise<void> {
+  const text = `◆ ${tagOf(job)}"${job.title}": we hit a problem making this one, and one of us needs to look at it. it's still with us, and the finished version will post here.`;
+  try {
+    await post(client, job, text, now);
+  } catch (error) {
+    logger.warn(`jobs: the client was not told that J${job.id} is delayed`, error);
+  }
+}
+
 /** Send the owner the card for each result waiting on their yes. Never throws. */
 export async function sendProposalCards(client: Client, now: number = Date.now()): Promise<void> {
   await tellOwner(client, (job) => jobState(job) === 'awaiting_approval', 'card_told_at', proposalCard, now);
@@ -255,7 +281,8 @@ export async function runJobUpdates(client: Client, now: number = Date.now()): P
   try {
     await postFinished(client, now);
     await sendJobUpdates(client, now);
-    await tellOwner(client, (job) => job.requester_id !== OWNER_USER_ID, 'start_told_at', startedText, now);
+    // Client work starts without the owner. They hear of it only if it fails or is still open after the last update.
+    await tellOwner(client, (job) => job.requester_id !== OWNER_USER_ID && !isClientChannel(job.channel_id), 'start_told_at', startedText, now);
     await sendProposalCards(client, now);
     await tellOwner(client, (job) => job.updates_sent >= UPDATE_MINUTES.length, 'owner_told_at', stillOpenText, now);
   } catch (error) {

@@ -15,6 +15,7 @@ import { logger } from '../../shared/logger.js';
 import { stripToolCalls, stripInternalMarkup } from '../../shared/clean-llm-output.js';
 import { isBlockedUser, scrubBlockedUserMentions } from '../../shared/blocklist.js';
 import { isOperatorOnlyError } from '../../shared/anomalywatch.js';
+import { sayStuck } from './stuck.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { engineClient } from '../3-ask-engine/engine-client.js';
 import { jobWatcher } from '../3-ask-engine/job-watcher.js';
@@ -58,6 +59,15 @@ export interface UserIntent {
   // Attach Discord components (buttons/select action rows, raw JSON) to the last message
   // this turn sent. discord-ui queues these per-turn; see pending-components.ts.
   attachComponents?: (rows: Array<Record<string, unknown>>) => Promise<void>;
+}
+
+async function tellStuck(intent: UserIntent): Promise<void> {
+  const channelId = intent.context?.channelId;
+  if (intent.context?.isProactiveAnswer || !channelId) return; // nobody asked him anything
+  await sayStuck(String(channelId), (text) => intent.respond(text), {
+    messageId: intent.context?.messageId,
+    userId: intent.userId,
+  });
 }
 
 interface ProcessorOptions {
@@ -663,8 +673,10 @@ export async function processUserIntent(
         }
 
         // Billing / credits / budget / kill-switch failures are operator-only (they reach EJ
-        // via anomalywatch). Echoing them here is how credit trouble ended up in channels.
+        // via anomalywatch). Echoing them here is how credit trouble ended up in channels, so
+        // whoever addressed him hears that he's stuck, and not why.
         if (isOperatorOnlyError(error)) {
+          await tellStuck(intent);
           logger.warn(`🔇 Operator-only failure not echoed to ${intent.source} [${shortId}]`);
           return;
         }
@@ -717,6 +729,7 @@ export async function processUserIntent(
 
     try {
       if (isOperatorOnlyError(error)) {
+        await tellStuck(intent);
         logger.warn(`🔇 Operator-only setup failure not echoed to ${intent.source} [${shortId}]`);
         return;
       }

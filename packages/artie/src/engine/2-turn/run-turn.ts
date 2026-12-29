@@ -21,6 +21,7 @@ import { JOB_TIMEOUT_MS, SOFT_DEADLINE_RESERVE_MS } from '../5-tool-loop/timeout
 import { traceManager } from './trace.js';
 import { sessionManager } from './session-log.js';
 import { OrchestrationContext } from './types.js';
+import { keepTurnFiles } from '../../shared/turn-files.js';
 
 /**
  * Format a tool execution result status.
@@ -288,6 +289,7 @@ class TurnRunner {
       // SOFT_DEADLINE_RESERVE_MS leaves room to actually send the answer we salvage.
       deadlineAt: Date.now() + JOB_TIMEOUT_MS - SOFT_DEADLINE_RESERVE_MS,
     };
+    keepTurnFiles(message.id, message.userId, message.context);
     // Security audit 2026-10-26 (sec-abuse.md, batch 2): resolveDiscordMessageLinks
     // (gateway/1-receive/expand-links.ts) pulls another user's past message text straight
     // into this turn's context BEFORE the tool loop starts — attacker-controlled content
