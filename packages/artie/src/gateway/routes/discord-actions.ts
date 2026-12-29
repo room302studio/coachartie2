@@ -14,6 +14,7 @@ import { readFileSync, writeFileSync, existsSync, appendFileSync } from 'fs';
 import { type ApiResult, sendResult } from '../../shared/api-result.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { originColumns, privateOrigin } from '../../shared/channel-privacy.js';
+import { isClientChannel } from '../../shared/config/client-channels.js';
 import { getSyncDb } from '../../shared/db/client.js';
 import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
 
@@ -514,11 +515,13 @@ export async function sendDm(discordClient: Client, body: any): Promise<ApiResul
 }
 
 /**
- * What was posted for Artie through the route is something he said: kept beside his own replies
+ * What was posted for Artie in a client channel through the route is something he said: kept beside his own replies
  * (engine/1-intake/queue-worker.ts), or he can't find a link he posted an hour ago. Readable
  * only where it was posted. Never throws: the post has already gone out.
  */
 function keepPostedMessage(channelId: string, guildId: string | null, content: string): void {
+  // Only where a person delivers work for him. Everything else that posts here is his own doing.
+  if (!isClientChannel(channelId)) return;
   try {
     ensureOriginColumns('messages');
     getSyncDb().run(

@@ -41,7 +41,7 @@ export function workLine(userId: string, now: number = Date.now()): string | nul
   let line = 'Nothing is set up to take on a new job right now. It would be saved and wait until someone picks it up, so say it is saved, never that it has started.';
   // The owner is told of each new job, and at night that waits for 10:00 (gateway/watchers/job-updates.ts).
   if (isQuietHours(new Date(now))) {
-    line += ' It is night for us: EJ is told about it at 10:00 Eastern, and it will not start before then. Say that when you confirm it, and give no other time.';
+    line += ' It is night for us, and EJ is told about new work at 10:00 Eastern. Say that when you confirm it: give no other time, and do not say when it will start.';
   }
   if (can.length > 0) {
     line = `Kinds of work we can take on right now: ${can.join(', ')}. A job of any other kind waits until someone picks it up.`;
@@ -69,7 +69,7 @@ function jobLine(job: JobRow, now: number, everywhere: boolean, jobs: JobRow[]):
     const state = jobState(job);
     let status = 'no status reported yet';
     if (state === 'queued') {
-      status = 'queued, nobody has started on it';
+      status = 'saved, nobody has started on it';
     } else if (state === 'awaiting_approval') {
       status = 'a result is in and is being checked before it is sent';
       if (everywhere) status = 'a result is waiting for Send or Not yet on its card in this DM';
@@ -104,8 +104,8 @@ export function jobsBlock(jobs: JobRow[], now: number, everywhere = false): stri
   }
   return (
     `◆ Tracked work in this channel, from the record:\n${lines.join('\n')}\n` +
-    'Speak of this work as "we" ("it\'s in our queue", "we finished"); never mention workers, agents or machines. ' +
-    'Say a queued job is queued, never that it has started or is being worked on. ' +
+    'Speak of this work as "we" ("we have it", "we finished"); never mention workers, agents or machines. ' +
+    'Say a job that is only saved is not started yet, never that it is being worked on. ' +
     'Say a result being checked is being checked, without a time for it or a guess at what it says. ' +
     'Report an open job\'s status as it is written here, without adding progress it does not state. ' +
     'A finished job posts here on its own, once, with its links. ' +

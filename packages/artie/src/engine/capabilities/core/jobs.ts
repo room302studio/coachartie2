@@ -85,10 +85,10 @@ export const jobsCapability: RegisteredCapability = {
   },
   supportedActions: ['start', 'note', 'list'],
   description:
-    'Work that takes longer than a reply (an edit, a batch of clips, a render): start records it and puts it in the queue, where it waits until someone takes it on; note adds a change or detail to a job in this channel, by its id (edit notes go here, not to relay, and are not counted against relay). ' +
+    'Work that takes longer than a reply (an edit, a batch of clips, a render): start records it, and it waits until someone takes it on; note adds a change or detail to a job in this channel, by its id (edit notes go here, not to relay, and are not counted against relay). ' +
     'Use note for a change to finished work too: it is filed as new work that follows the finished job and carries its links. Only work that is not in your context needs a new start, with its title, links and every change in the brief. ' +
     'Files they attached to the message, or uploaded just before it, go with the job on their own: never say you cannot pass a file along. ' +
-    `Call start in the same turn you say we will take it on. It is queued, not started: say work has begun only when the job's own record says so. The finished work posts in this channel on its own, so do not promise a finish time. ` +
+    `Call start in the same turn you say we will take it on. It is saved, not started: say work has begun only when the job's own record says so. The finished work posts in this channel on its own, so do not promise a finish time. ` +
     'This channel\'s open and recently finished jobs are already in your context; list repeats them.',
   examples: [
     '<capability name="jobs" action="start" title="Recut of the intro" brief="Trim the first 20 seconds, keep the title card, export 16:9 and 9:16." length="under 60 seconds" swears="not said" />',
