@@ -30,7 +30,7 @@ import {
   setJobStatus,
 } from '../../../../src/shared/db/jobs-store.js';
 import { jobsCapability } from '../../../../src/engine/capabilities/core/jobs.js';
-import { trackedJobsBlock, workLine } from '../../../../src/engine/3-context/sources/jobs.js';
+import { clientCare, trackedJobsBlock, workLine } from '../../../../src/engine/3-context/sources/jobs.js';
 import { destinationFor } from '../../../../src/engine/privacy.js';
 import { relayCapability } from '../../../../src/engine/proactive/relay.js';
 import { OWNER_USER_ID } from '../../../../src/shared/config/owner.js';
@@ -57,6 +57,14 @@ beforeEach(() => {
   resetJobsStoreState();
   listOpenJobs(); // creates the table
   getSyncDb().run('DELETE FROM jobs');
+});
+
+it('is courteous in a client channel and himself everywhere else', () => {
+  vi.stubEnv('CLIENT_CHANNEL_IDS', 'edit-room');
+  expect(clientCare(destinationFor(here))).toContain('No teasing');
+  expect(clientCare(destinationFor(elsewhere))).toBeNull();
+  vi.unstubAllEnvs();
+  expect(clientCare(destinationFor(here))).toBeNull();
 });
 
 describe('jobs capability', () => {

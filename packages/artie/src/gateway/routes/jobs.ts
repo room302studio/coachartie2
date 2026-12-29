@@ -9,10 +9,12 @@
  *                                  it was this same worker
  *   POST /api/jobs/:id/status      {text}                     the latest word on how it is going
  *   POST /api/jobs/:id/propose     {result, links?, failed?}  put a result up for the owner's yes.
- *                                  Posts nothing: the owner gets the exact message in a DM
+ *                                  The owner gets the exact message in a DM. In a client channel
+ *                                  (shared/config/client-channels.ts) it is posted at once instead,
+ *                                  unless it failed
  *
- * Every result goes through propose, a person's too: only the owner's Send closes a job and
- * posts in its channel. `text` is the one thing posted without that tap (in the next update, as
+ * Every result goes through propose, a person's too. Outside client channels only the owner's
+ * Send closes a job and posts in its channel. `text` is the one thing posted without that tap (in the next update, as
  * written): the worker sends fixed sentences from its own code there, never model text.
  *
  * On the gateway port because it holds the Discord client that posts the result. That port
@@ -40,6 +42,7 @@ import {
   setJobStatus,
   type JobRow,
 } from '../../shared/db/jobs-store.js';
+import { isClientChannel } from '../../shared/config/client-channels.js';
 import { logger } from '../../shared/logger.js';
 import { finishText, postFinished, sendProposalCards } from '../watchers/job-updates.js';
 
@@ -100,6 +103,13 @@ export async function proposeJobRoute(
   const input = { result: String(body?.result ?? ''), links: body?.links, failed: body?.failed === true };
   const result = proposeJob(id, input, finishText, now);
   if (!result.ok) return refuse(result.error);
+  // Client work goes straight out. A failure still waits for the owner: a client should not get
+  // "something went wrong" before a person has had the chance to fix it.
+  if (isClientChannel(result.row.channel_id) && !input.failed) {
+    const sent = await sendProposal(client, id, result.row.proposal_no, now);
+    if (!sent.ok) return refuse(sent.error);
+    return { status: 200, body: { success: true, job: wireJob(getJob(id) ?? result.row) } };
+  }
   // In quiet hours, or if Discord refuses, the loop sends the card later.
   await sendProposalCards(client, now);
   return { status: 200, body: { success: true, job: wireJob(getJob(id) ?? result.row) } };

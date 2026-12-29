@@ -13,6 +13,7 @@ import * as engine from '../../engine/api.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { isGenerationMuted } from '../../shared/kill-switch.js';
 import { logger } from '../../shared/logger.js';
+import { releaseHeldRequests } from '../1-receive/held-requests.js';
 import { runJobUpdates } from './job-updates.js';
 import {
   channelsAlertedSince,
@@ -176,6 +177,12 @@ class EjAsksLoop {
     if (n > 0) logger.info(`👀 ej-watch: pruned ${n} rows past 30 days`);
   }
 
+  /** Imported when used: on-message.ts pulls in most of the gateway. */
+  private async pickUpHeld(client: Client): Promise<void> {
+    const { handleMessage } = await import('../1-receive/on-message.js');
+    await releaseHeldRequests(client, (message) => handleMessage(message, client));
+  }
+
   async tick(): Promise<void> {
     if (this.running) return;
     this.running = true;
@@ -184,6 +191,7 @@ class EjAsksLoop {
       if (this.client) await sendRelays(this.client);
       // Above the switches below, like relay: no model call, and someone is waiting on it.
       if (this.client) await runJobUpdates(this.client);
+      if (this.client) await this.pickUpHeld(this.client);
       if (process.env.EJ_ASKS_ENABLED === 'false' || isGenerationMuted()) return;
       await engine.classifyEjAsks();
       await engine.classifyEjWatch();

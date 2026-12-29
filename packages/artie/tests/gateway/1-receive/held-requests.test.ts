@@ -1,0 +1,61 @@
+/** A client's request during a budget mute: answered at once with a fixed line, picked up when the mute lifts. */
+import { rmSync } from 'fs';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+
+const KILL = vi.hoisted(() => (process.env.KILL_SWITCH_PATH = `${process.env.TMPDIR ?? '/tmp'}/held-kill-${process.pid}`));
+
+import { HELD_REPLY, holdRequest, releaseHeldRequests } from '../../../src/gateway/1-receive/held-requests.js';
+import { getSyncDb, initializeDb } from '../../../src/shared/db/client.js';
+import { linkPerson } from '../../../src/shared/identity.js';
+import { clearKillSwitch, writeBudgetMute, writeManualMute } from '../../../src/shared/kill-switch.js';
+
+const BOT = '333333333333333333';
+const CLIENT = '111111111111111111';
+const mute = () => writeBudgetMute({ day: '2026-12-28', spentUsd: 3, budgetUsd: 3, at: '' }, KILL);
+
+function message(over: Record<string, unknown> = {}) {
+  return { id: 'm1', channelId: 'edit-room', content: `<@${BOT}> trim clip 1`, author: { id: CLIENT, bot: false }, reply: vi.fn(async () => undefined), ...over };
+}
+const kept = message();
+const client = { user: { id: BOT }, channels: { fetch: async () => ({ isTextBased: () => true, messages: { fetch: async () => kept } }) } } as never;
+
+beforeAll(() => {
+  initializeDb();
+  linkPerson({ name: 'A Client', discordUserId: CLIENT });
+});
+beforeEach(async () => {
+  vi.stubEnv('CLIENT_CHANNEL_IDS', 'edit-room');
+  await releaseHeldRequests(client, async () => undefined);
+  getSyncDb().run('DELETE FROM held_requests');
+});
+afterEach(() => {
+  rmSync(KILL, { force: true });
+  vi.unstubAllEnvs();
+});
+
+it('answers and keeps it, then hands it over once when the mute lifts', async () => {
+  mute();
+  const m = message();
+  expect(await holdRequest(m as never, client)).toBe(true);
+  expect(m.reply).toHaveBeenCalledWith(expect.objectContaining({ content: HELD_REPLY }));
+  const handle = vi.fn(async (_message: unknown) => undefined);
+  expect(await releaseHeldRequests(client, handle)).toBe(0); // still muted
+  clearKillSwitch(KILL);
+  expect(await releaseHeldRequests(client, handle)).toBe(1);
+  expect(await releaseHeldRequests(client, handle)).toBe(0);
+  expect(handle.mock.calls).toEqual([[kept]]);
+});
+
+it('stays silent for strangers, other channels, chatter, and a mute set by hand', async () => {
+  mute();
+  for (const m of [
+    message({ author: { id: '222222222222222222', bot: false } }),
+    message({ channelId: 'other-room' }),
+    message({ content: 'hm' }),
+  ]) {
+    expect(await holdRequest(m as never, client)).toBe(false);
+    expect(m.reply).not.toHaveBeenCalled();
+  }
+  writeManualMute(KILL);
+  expect(await holdRequest(message() as never, client)).toBe(false);
+});

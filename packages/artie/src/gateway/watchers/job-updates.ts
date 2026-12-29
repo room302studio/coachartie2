@@ -64,33 +64,35 @@ function tagOf(job: JobRow): string {
 function updateText(job: JobRow, now: number): string {
   const state = jobState(job);
   let head = `◆ ${tagOf(job)}"${job.title}", ${span(now - job.created_at)} in:`;
-  let body = 'we have no progress to report yet.';
+  let body = "it's with us, and there's no milestone to report yet.";
   if (state === 'queued') {
     head = `◆ ${tagOf(job)}"${job.title}", asked for ${span(now - job.created_at)} ago:`;
-    body = 'it is queued. Work on it has not started yet.';
+    body = "it's saved and in our queue. work on it hasn't started yet, and there's nothing you need to do.";
   } else if (state === 'awaiting_approval') {
     // True of a failure too, which is also checked before it is said.
-    body = 'we have a result and are checking it before we send it.';
+    body = "it's made, and we're checking it before it comes to you.";
   } else if (isStalled(job, now)) {
-    body = 'it has stalled. Nobody is working on it right now.';
+    body = "it has stalled, and nobody is working on it right now. we're sorry about the wait.";
   } else if (job.status_text && job.status_at !== null && job.status_at > (job.last_update_at ?? 0)) {
     body = job.status_text;
   } else if (job.status_text && job.status_at !== null) {
-    body = `we have no new progress to report since the last update. The last word, ${span(now - job.status_at)} ago: ${job.status_text}`;
+    body = `nothing new since our last update. where it stands, as of ${span(now - job.status_at)} ago: ${job.status_text}`;
   }
-  let last = '';
-  if (updatesDue(job.created_at, now) >= UPDATE_MINUTES.length) {
-    last = '\nThis is the last scheduled update. It is still open.';
+  const next = UPDATE_MINUTES[updatesDue(job.created_at, now)];
+  let last = "\nthis is our last scheduled update. it's still open, and the result will post here.";
+  if (next !== undefined) {
+    last = `\nnext update in about ${span(job.created_at + next * 60 * 1000 - now)}, or sooner if it's ready.`;
   }
   return `${head} ${body}${last}`;
 }
 
 /** The one post when a job closes. It names the job, so two alike are never taken for one. Pure. */
 export function finishText(job: JobRow): string {
-  let text = `◆ ${tagOf(job)}J${job.id} "${job.title}" is done: ${job.result ?? ''}`;
-  if (job.status === 'failed') text = `◆ ${tagOf(job)}We could not finish J${job.id} "${job.title}": ${job.result ?? ''}`;
+  let text = `◆ ${tagOf(job)}"${job.title}" (J${job.id}) is ready.\n\n${job.result ?? ''}`;
+  if (job.status === 'failed') text = `◆ ${tagOf(job)}we're sorry, we couldn't finish "${job.title}" (J${job.id}): ${job.result ?? ''}`;
   const links = linksOf(job);
   if (links.length > 0) text += `\n${links.join('\n')}`;
+  if (job.status !== 'failed') text += "\n\nwant anything changed? tell us here and we'll confirm it back to you.";
   return text;
 }
 

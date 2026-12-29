@@ -23,6 +23,7 @@ import { hasArtieEnemyRole } from '../../shared/artie-enemy.js';
 import { isOperatorOnlyError } from '../../shared/anomalywatch.js';
 import { getErrorMessage, getErrorStackOrUndefined } from '../../shared/errors.js';
 import { getKillSwitchPath, isGenerationMuted } from '../../shared/kill-switch.js';
+import { holdRequest } from './held-requests.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { noteEjAsk } from './ej-asks.js';
 import { decideSpeakRoute, runSpeakGate, resolveAmbientMode, isReplyToBot } from '../2-gate/speak-gate.js';
@@ -355,8 +356,9 @@ function ambientReaction({ message }: Turn): StepResult {
   maybeAmbientReact(message);
 }
 
-function killSwitch({ shortId }: Turn): StepResult {
+function killSwitch({ message, client, shortId }: Turn): StepResult {
   if (isGenerationMuted(KILL_SWITCH_PATH)) {
+    void holdRequest(message, client); // a client's request is answered and kept (held-requests.ts)
     logger.warn(`🛑 KILL SWITCH active — ignoring message [${shortId}]`);
     return 'stop';
   }
@@ -1252,19 +1254,22 @@ const STEPS: ReadonlyArray<readonly [name: string, step: Step]> = [
  * @param client - Discord.js client instance
  */
 export function setupMessageHandler(client: Client) {
-  client.on(Events.MessageCreate, async (message: Message) => {
-    const turn = startTurn(message, client);
-    for (const [, step] of STEPS) {
-      // A synchronous step's result is used as-is (no await), so the sync prefix of a turn
-      // stays one uninterrupted run, exactly like the old single-function listener.
-      const result = step(turn);
-      let stepResult: StepResult;
-      if (result instanceof Promise) {
-        stepResult = await result;
-      } else {
-        stepResult = result;
-      }
-      if (stepResult === 'stop') return;
+  client.on(Events.MessageCreate, (message: Message) => handleMessage(message, client));
+}
+
+/** One message through every step: a new one, or a client's request kept through a budget mute. */
+export async function handleMessage(message: Message, client: Client): Promise<void> {
+  const turn = startTurn(message, client);
+  for (const [, step] of STEPS) {
+    // A synchronous step's result is used as-is (no await), so the sync prefix of a turn
+    // stays one uninterrupted run, exactly like the old single-function listener.
+    const result = step(turn);
+    let stepResult: StepResult;
+    if (result instanceof Promise) {
+      stepResult = await result;
+    } else {
+      stepResult = result;
     }
-  });
+    if (stepResult === 'stop') return;
+  }
 }

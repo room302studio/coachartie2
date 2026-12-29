@@ -64,6 +64,7 @@ export const jobsCapability: RegisteredCapability = {
   supportedActions: ['start', 'note', 'list'],
   description:
     'Work that takes longer than a reply (an edit, a batch of clips, a render): start records it and puts it in the queue, where it waits until someone takes it on; note adds a change or detail to an open job in this channel (edit notes go here, not to relay, and are not counted against relay). ' +
+    'Changes to something already finished are a new job: put its title, its links and every change they asked for in the brief. ' +
     `Call start in the same turn you say we will take it on. It is queued, not started: say work has begun only when the job's own record says so. Updates then post in this channel on their own at ${UPDATE_MINUTES.join(', ')} minutes and when it finishes, so do not promise a finish time. ` +
     'This channel\'s open and recently finished jobs are already in your context; list repeats them.',
   examples: [
@@ -101,13 +102,13 @@ export const jobsCapability: RegisteredCapability = {
         brief: String(params.brief ?? ''),
       });
       if (!result.ok) return `❌ ${result.error}`;
-      return `◆ Queued J${result.row.id} "${result.row.title}". Tell them, as "we", that it is queued and that updates will post here at ${UPDATE_MINUTES.join(', ')} minutes and when it is done. Nobody has started on it yet: don't say it has started or is being worked on, and don't promise a finish time.`;
+      return `◆ Queued J${result.row.id} "${result.row.title}". Now confirm it with them, as "we". Say back what we'll make, in short lines they can check at a glance: where it opens and closes, what is cut or kept, shape and length, captions and swearing, and how we read anything unclear or misspelled. Name every piece of work if they asked for more than one. If something would change the work and they didn't say it, ask that one question. Close by asking them to tell us here if any of it is wrong. Then say it is queued and that updates post here at ${UPDATE_MINUTES.join(', ')} minutes and when it is ready. Nobody has started on it yet: don't say it has started or is being worked on, and don't promise a finish time. Only confirm what the brief says.`;
     }
 
     const id = parseId(params.id);
     if (id === null) throw new Error('id is required, e.g. J3');
     const result = addJobNote({ id, channelId, by: callerId, text: String(params.text ?? '') });
     if (!result.ok) return `❌ ${result.error}`;
-    return `✅ Note added to J${id} "${result.row.title}". It is on the job's record; tell them it's noted, as "we".`;
+    return `✅ Note added to J${id} "${result.row.title}". Confirm it, as "we": say back exactly what will change and what stays as it was, so they can correct us.`;
   },
 };

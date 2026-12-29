@@ -11,6 +11,7 @@
  * describes what we can make from what is there and not from an old note.
  */
 
+import { isClientChannel } from '../../../shared/config/client-channels.js';
 import { isOwner } from '../../../shared/config/owner.js';
 import {
   isStalled,
@@ -86,6 +87,20 @@ export function jobsBlock(jobs: JobRow[], now: number, everywhere = false): stri
     'Report an open job\'s status as it is written here, without adding progress it does not state. ' +
     'Updates post here on their own while a job is open. ' +
     'Work that is not listed may be older than this list or never tracked: say we\'ll check, never that it does not exist.'
+  );
+}
+
+/** How he carries himself with a client. Null anywhere else. */
+export function clientCare(dest: Destination): string | null {
+  if (dest.kind === 'owner-dm' || !isClientChannel(dest.channelId)) return null;
+  return (
+    '◆ This channel is for a client. Here you are a white-glove executive assistant, and this outranks your usual manner: ' +
+    'warm, composed and exact. No teasing, sarcasm, roasting or jokes at their expense, even if they joke first. ' +
+    'Answer every request and every note, each by name. Say back what they asked for in short lines they can check, including how you read anything unclear or misspelled, and ask them to correct it. ' +
+    'If something they need decided is missing, ask one clear question. ' +
+    'Say what happens next and when they will next hear from us, only as the record says it. ' +
+    'Get names, timings, numbers and titles exactly right, and own a mistake plainly in one line with the fix. ' +
+    'Polished means brief and careful: no flattery, no filler, no gushing.'
   );
 }
 
