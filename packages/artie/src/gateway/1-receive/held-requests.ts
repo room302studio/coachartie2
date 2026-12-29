@@ -22,6 +22,9 @@ export const HELD_REPLY =
 /** Older than this, answering out of the blue is worse than not. */
 const KEEP_MS = 36 * 60 * 60 * 1000;
 
+/** The message handler drops a message it saw in the last ten seconds, so one that has only just failed waits. */
+const SETTLE_MS = 60 * 1000;
+
 function isAddressed(message: Message, client: Client): boolean {
   if (message.author.bot) return false;
   if (!message.guildId || message.mentions?.repliedUser?.id === client.user?.id) return true;
@@ -39,6 +42,15 @@ export async function answerWhileMuted(message: Message, client: Client): Promis
   if (!state.muted || state.kind !== 'budget' || !isAddressed(message, client)) return;
   if (await holdRequest(message, client)) return;
   await sayStuck(message.channelId, (text) => message.reply({ content: text, allowedMentions: { parse: [] } }));
+}
+
+/** This server's share of the day's budget is spent. He is silent there, but never to a client who asked for something. */
+export async function answerOverShare(message: Message, client: Client): Promise<void> {
+  if (!isForUs(message) || !isAddressed(message, client)) return;
+  await sayStuck(message.channelId, (text) => message.reply({ content: text, allowedMentions: { parse: [] } }), {
+    messageId: message.id,
+    userId: message.author.id,
+  });
 }
 
 /** Keep the message and say so. True if it was one to keep. Never throws. */
@@ -66,6 +78,7 @@ export async function releaseHeldRequests(
   const rows = heldDb().prepare(`SELECT * FROM held_requests ORDER BY held_at ASC`).all() as Array<{ message_id: string; channel_id: string; held_at: number }>;
   for (const row of rows) {
     const done = () => heldDb().prepare(`DELETE FROM held_requests WHERE message_id = ?`).run(row.message_id);
+    if (now - row.held_at < SETTLE_MS) continue;
     if (now - row.held_at > KEEP_MS) {
       done();
       continue;

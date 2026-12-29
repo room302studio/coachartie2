@@ -385,6 +385,7 @@ describe('a client channel', () => {
 
   it('hears a new status once, and nothing when there is none or they have asked for a change since', async () => {
     const id = begin();
+    claimJob(id, 'imac', T0); // a client's updates count from here
     const { client, posts } = fakeClient();
     expect(await sendJobUpdates(client, T0 + 15 * MIN)).toBe(0);
     setJobStatus(id, 'the cut is made.', T0 + 20 * MIN);
@@ -479,4 +480,24 @@ describe('worker routes', () => {
     expect(asked[0]).toEqual({ message: '900', force: true });
     expect((await jobFilesRoute(client as never, '9999')).status).toBe(404);
   });
+});
+
+it("a client's updates count from when work began, and the owner hears of work nobody took on", async () => {
+  resetJobsStoreState(NIGHT);
+  getSyncDb().run('DELETE FROM jobs');
+  vi.stubEnv('CLIENT_CHANNEL_IDS', 'edit-room');
+  const made = startJob({ requesterId: REQUESTER, guildId: 'g1', channelId: 'edit-room', title: 'Clip 9', brief: 'Trim it.' }, NIGHT);
+  if (!made.ok) throw new Error(made.error);
+  const { client, posts, dms } = fakeClient();
+  await runJobUpdates(client, NIGHT + 9 * 60 * MIN); // 10:00, all five times long gone
+  expect([posts.length, dms.length]).toEqual([0, 0]);
+  expect(getJob(made.row.id)?.updates_sent).toBe(0);
+  await runJobUpdates(client, NIGHT + 13 * 60 * MIN);
+  expect(dms).toHaveLength(1);
+  const began = NIGHT + 13 * 60 * MIN;
+  claimJob(made.row.id, 'imac', began);
+  setJobStatus(made.row.id, 'we are rendering it now.', began + 10 * MIN);
+  expect(await sendJobUpdates(client, began + 16 * MIN)).toBe(1);
+  expect(posts[0].content).toContain('we are rendering it now.');
+  vi.unstubAllEnvs();
 });

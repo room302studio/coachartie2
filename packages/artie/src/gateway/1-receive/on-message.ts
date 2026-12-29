@@ -23,7 +23,7 @@ import { hasArtieEnemyRole } from '../../shared/artie-enemy.js';
 import { isOperatorOnlyError } from '../../shared/anomalywatch.js';
 import { getErrorMessage, getErrorStackOrUndefined } from '../../shared/errors.js';
 import { getKillSwitchPath, isGenerationMuted } from '../../shared/kill-switch.js';
-import { answerWhileMuted } from './held-requests.js';
+import { answerOverShare, answerWhileMuted } from './held-requests.js';
 import { sayStuck } from '../4-reply/stuck.js';
 import { isClientChannel } from '../../shared/config/client-channels.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
@@ -366,12 +366,13 @@ function killSwitch({ message, client, shortId }: Turn): StepResult {
   }
 }
 
-function guildBudgetShare({ message, shortId }: Turn): StepResult {
+function guildBudgetShare({ message, client, shortId }: Turn): StepResult {
   // Per-guild share of the daily budget (shared guild-budget.ts): once a guild's share is
   // spent, stay silent there for the rest of the ET day. Other guilds and DMs unaffected.
   const guildBudget = checkGuildBudget(message.guildId);
   if (guildBudget?.over) {
     reportGuildBudgetSpent(guildBudget);
+    void answerOverShare(message, client); // a client is told, and their request kept (held-requests.ts)
     logger.warn(
       `💸 Guild budget share spent ($${guildBudget.spentUsd.toFixed(2)}/$${guildBudget.capUsd.toFixed(2)}) — silent in ${message.guildId} [${shortId}]`
     );
@@ -843,7 +844,8 @@ async function respondOrObserve(turn: Turn): Promise<StepResult> {
 
       // ANTIBODY: throttle monopolizers before spending an LLM call on them. Two tiers —
       // a loose runaway backstop for everyone, and a tight leash for EJ-flagged trolls.
-      if (!responseConditions.isDM) {
+      // Not in a client's channel: a night of edits is the work, and a short answer drops details.
+      if (!responseConditions.isDM && !isClientChannel(message.channelId)) {
         const verdict = applyAntibody(message, guildContextToPass, shortId);
         if (verdict.silenced) return 'stop';
         guildContextToPass = verdict.guildContext;

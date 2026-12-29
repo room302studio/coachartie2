@@ -23,7 +23,9 @@ export function keepTurnFiles(turnId: string, userId: string, context: TurnConte
   const sent: string[] = [];
   let recent: Array<{ authorId?: unknown; messageId?: unknown; timestamp?: unknown }> = [];
   if (Array.isArray(context?.recentAttachments)) recent = context.recentAttachments;
-  for (const file of recent) {
+  // Oldest first: whoever makes the work takes the last picture as the one they mean (history comes newest first).
+  const inOrder = [...recent].sort((a, b) => Date.parse(String(a?.timestamp)) - Date.parse(String(b?.timestamp)));
+  for (const file of inOrder) {
     const age = now - Date.parse(String(file?.timestamp));
     if (file?.authorId === userId && typeof file.messageId === 'string' && age < RECENT_MS) earlier.push(file.messageId);
   }

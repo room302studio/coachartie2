@@ -32,8 +32,9 @@ const MAX_STARTS_PER_DAY = 10;
 const CLIENT_MAX_PER_DAY = 100;
 export const MAX_NOTES_PER_DAY = 40;
 export const MAX_TITLE_CHARS = 100;
-export const MAX_BRIEF_CHARS = 2000;
-export const MAX_NOTE_CHARS = 1000;
+/** A client's own transcript is long: one note of 1,147 characters was turned away. The worker has the same two. */
+export const MAX_BRIEF_CHARS = 6000;
+export const MAX_NOTE_CHARS = 4000;
 /** Status and result lines are posted as written, in one Discord message. */
 export const MAX_LINE_CHARS = 600;
 /** One Discord message. */
@@ -381,6 +382,9 @@ function followJob(
   let about = `Changes J${earlier.id} "${earlier.title}", which was already delivered.`;
   const links = linksOf(earlier);
   if (links.length > 0) about += ` Its latest version: ${links.join(' ')}`;
+  // Kept near the top, so however long the chain gets the cut below never takes them.
+  const settled = ['Length', 'Swearing'].flatMap((what) => earlier.brief.match(new RegExp(`^${what}: .*$`, 'm')) ?? []);
+  if (settled.length > 0) about += `\nSettled before, unless changed above:\n${settled.join('\n')}`;
   const brief = `${text}
 
 ${about}
@@ -430,7 +434,11 @@ export function addJobNote(
   return { ok: true, row: getJob(row.id) as JobRow };
 }
 
-/** Open jobs oldest first, then the recently finished, newest first. One channel, or all of them. */
+/**
+ * Open jobs oldest first, then the recently finished, newest first. One channel, or all of them.
+ * A version that a later delivered one replaced is left out: ten changes in a night pushed the only
+ * link of another clip off the end of this list.
+ */
 export function listJobs(channelId: string | null, now: number = Date.now()): JobRow[] {
   const since = now - RECENT_DAYS * DAY_MS;
   let where = '';
@@ -443,6 +451,7 @@ export function listJobs(channelId: string | null, now: number = Date.now()): Jo
     .prepare(
       `SELECT * FROM jobs
        WHERE (status = 'open' OR finished_at >= ?) ${where}
+         AND NOT EXISTS (SELECT 1 FROM jobs AS later WHERE later.follows = jobs.id AND later.status = 'done')
        ORDER BY (status = 'open') DESC, coalesce(finished_at, 0) DESC, created_at ASC
        LIMIT 20`
     )
@@ -585,13 +594,22 @@ export function sendBackProposal(id: number, no: number, note = ''): JobResult {
 }
 
 /** How many update times have passed for a job started at `createdAt`. */
+/**
+ * When the updates for a job count from. A client's from when someone took it on: asked for at 2 am,
+ * all five used to pass before work began at 10, and then nobody heard a thing while it was made.
+ */
+function countsFrom(job: JobRow): number {
+  if (isClientChannel(job.channel_id)) return job.claimed_at ?? Infinity;
+  return job.created_at;
+}
+
 export function updatesDue(createdAt: number, now: number): number {
   return UPDATE_MINUTES.filter((m) => now - createdAt >= m * MINUTE_MS).length;
 }
 
 /** Open jobs with an update time passed that no posted update has covered. */
 export function jobsNeedingUpdate(now: number = Date.now()): JobRow[] {
-  return listOpenJobs().filter((job) => updatesDue(job.created_at, now) > job.updates_sent);
+  return listOpenJobs().filter((job) => updatesDue(countsFrom(job), now) > job.updates_sent);
 }
 
 /**
@@ -604,7 +622,7 @@ export function claimUpdate(job: JobRow, now: number): boolean {
       `UPDATE jobs SET updates_sent = ?, last_update_at = ?
        WHERE id = ? AND status = 'open' AND updates_sent = ?`
     )
-    .run(updatesDue(job.created_at, now), now, job.id, job.updates_sent);
+    .run(updatesDue(countsFrom(job), now), now, job.id, job.updates_sent);
   return info.changes > 0;
 }
 

@@ -11,7 +11,7 @@
  * describes what we can make from what is there and not from an old note.
  */
 
-import { isClientChannel } from '../../../shared/config/client-channels.js';
+import { clientUsual, isClientChannel } from '../../../shared/config/client-channels.js';
 import { isOwner } from '../../../shared/config/owner.js';
 import {
   isStalled,
@@ -90,9 +90,6 @@ function jobLine(job: JobRow, now: number, everywhere: boolean, jobs: JobRow[]):
   let outcome = 'done';
   if (job.status === 'failed') outcome = 'FAILED';
   const when = `${outcome} ${span(now - (job.finished_at ?? now))} ago`;
-  // An old version's links stay out, so there is one link to give for each piece of work.
-  const later = jobs.find((other) => other.follows === job.id && other.status === 'done');
-  if (later) return `- ${head}: ${when}, an older version: J${later.id} replaced it`;
   return `- ${head}: ${when}: ${job.result ?? ''}${linksLine(job)}`;
 }
 
@@ -118,6 +115,11 @@ export function jobsBlock(jobs: JobRow[], now: number, everywhere = false): stri
 /** How he carries himself with a client. Null anywhere else. */
 export function clientCare(dest: Destination): string | null {
   if (dest.kind === 'owner-dm' || !isClientChannel(dest.channelId)) return null;
+  let usual = '';
+  const always = clientUsual(dest.channelId);
+  if (always) {
+    usual = ` What this client always wants, unless they say otherwise for one piece of work: ${always} Don't ask about any of it: say it back when you confirm, as "same as usual".`;
+  }
   return (
     '◆ This channel is for a client. Here you are a white-glove executive assistant, and this outranks your usual manner: ' +
     'warm, composed and exact. No teasing, sarcasm, roasting or jokes at their expense, even if they joke first. ' +
@@ -129,7 +131,8 @@ export function clientCare(dest: Destination): string | null {
     'Never say where anyone is, what they are doing, or when a message will reach them, and never give a time this context does not state. ' +
     'If a link or a fact is not in the record or the messages you can see, say we will check and post it here, and nothing more. ' +
     'Get names, timings, numbers and titles exactly right, and own a mistake plainly in one line with the fix. ' +
-    'Polished means brief and careful: no flattery, no filler, no gushing.'
+    'Polished means brief and careful: no flattery, no filler, no gushing.' +
+    usual
   );
 }
 

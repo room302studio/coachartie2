@@ -9,3 +9,12 @@ export function isClientChannel(channelId: string | null | undefined): boolean {
   const ids = (process.env.CLIENT_CHANNEL_IDS ?? '').split(',').map((id) => id.trim());
   return ids.includes(channelId);
 }
+
+/**
+ * What the client of this channel always wants, in one line: CLIENT_USUAL_<channel id>. Settings,
+ * because it is one person's taste. The worker has its own copy (`usual` in its config).
+ */
+export function clientUsual(channelId: string | null | undefined): string | null {
+  if (!channelId || !isClientChannel(channelId)) return null;
+  return process.env[`CLIENT_USUAL_${channelId}`]?.trim() || null;
+}
