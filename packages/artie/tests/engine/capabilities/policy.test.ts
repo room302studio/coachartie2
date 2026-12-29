@@ -75,6 +75,7 @@ const GATE_FLOOR: Record<string, Record<string, string>> = {
   'discord-channels': { get_messages: '', get_pinned_messages: '', list_channels: '' },
   'discord-threads': { create_thread: 'T', get_thread_messages: '' },
   'discord-user-history': { get_user_messages: '' },
+  'member-roles': { count: '', without_posts: 'OT' },
   'discord-send-message': {
     send_message: 'T', edit_message: 'T', delete_message: 'T', pin_message: 'T', unpin_message: 'T',
   },

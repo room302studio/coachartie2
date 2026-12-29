@@ -361,13 +361,6 @@
     "remind_every",
     "schedule"
   ],
-  "scrapbook": [
-    "entity",
-    "get",
-    "recent",
-    "search",
-    "stats"
-  ],
   "scratchpad": [
     "append",
     "clear",
@@ -515,5 +508,9 @@
   "wolfram": [
     "query",
     "search"
+  ],
+  "member-roles": [
+    "count",
+    "without_posts"
   ]
 }

@@ -62,6 +62,7 @@ import { discordSearchCapability } from './discord/search.js';
 import { discordUserHistoryCapability } from './discord/user-history.js';
 import { discordIssueParserCapability } from './discord/issue-parser.js';
 import { sendMetroFileCapability } from './discord/send-metro-file.js';
+import { memberRolesCapability } from './discord/member-roles.js';
 // Communication capabilities
 import { mentionProxyCapability } from './people/mention-proxy.js';
 import { emailCapability } from './people/email.js';
@@ -142,6 +143,7 @@ class CapabilityBootstrap {
         discordThreadsCapability, discordSendMessageCapability, discordChannelsCapability,
         discordSearchCapability,
         discordUserHistoryCapability, discordIssueParserCapability, sendMetroFileCapability,
+        memberRolesCapability,
         relayCapability, jobsCapability, ttsCapability, scribeCapability,
       ];
       for (const capability of ALL_CAPABILITIES) {
