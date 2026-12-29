@@ -3,26 +3,41 @@
  * click runs the existing approvals capability (approve replays the gated call as EJ; deny
  * resolves it), then edits the card so the buttons are gone and the outcome (issue link,
  * "skipped", or the error) sits in their place.
+ *
+ * Send / Not yet on a job's proposed result: the job's own row decides (shared/db/jobs-store.ts),
+ * so a second tap, or one on an old card, changes nothing.
  */
-import { MessageFlags, type ButtonInteraction } from 'discord.js';
+import {
+  MessageFlags,
+  type ButtonInteraction,
+  type ModalMessageModalSubmitInteraction,
+  type ModalSubmitInteraction,
+} from 'discord.js';
 import { logger } from '../../shared/logger.js';
 import { getErrorMessage } from '../../shared/errors.js';
 import { isOwner } from '../../shared/config/owner.js';
 import {
   approvalOutcomeLine,
   parseApprovalCustomId,
+  parseJobApprovalId,
   type ApprovalChoice,
 } from '../../shared/approval-buttons.js';
+import { sendBackProposal } from '../../shared/db/jobs-store.js';
 import * as engine from '../../engine/api.js';
+import { sendProposal } from '../routes/jobs.js';
 
 export async function handleApprovalButton(interaction: ButtonInteraction): Promise<boolean> {
   const parsed = parseApprovalCustomId(interaction.customId);
-  if (!parsed) return false;
+  const job = parseJobApprovalId(interaction.customId);
+  if (!parsed && !job) return false;
 
   if (!isOwner(interaction.user.id)) {
     await interaction.reply({ content: 'Only EJ can approve these.', flags: MessageFlags.Ephemeral });
     return true;
   }
+  if (job && job.choice === 'deny') await interaction.showModal(notYetBox(interaction.customId, job.jobId));
+  else if (job) await runJobClick(interaction, job.jobId, job.no, job.choice);
+  if (!parsed) return true;
 
   // A second click while the first is still running (or after it finished) must never touch
   // the card: its "already approved" result would overwrite the first click's issue link.
@@ -40,6 +55,57 @@ export async function handleApprovalButton(interaction: ButtonInteraction): Prom
 }
 
 const inFlight = new Set<number>();
+
+/**
+ * The box Not yet opens came back. Closing it without sending changes nothing. What is typed is
+ * the owner's, for the worker's next session only: it is never posted or shown to the client.
+ */
+export async function handleJobNotYet(interaction: ModalSubmitInteraction): Promise<boolean> {
+  const job = parseJobApprovalId(interaction.customId);
+  if (!job || !interaction.isFromMessage()) return false;
+  if (!isOwner(interaction.user.id)) {
+    await interaction.reply({ content: 'Only EJ can approve these.', flags: MessageFlags.Ephemeral });
+    return true;
+  }
+  await runJobClick(interaction, job.jobId, job.no, 'deny', interaction.fields.getTextInputValue('note'));
+  return true;
+}
+
+function notYetBox(customId: string, jobId: number) {
+  const note = { type: 4, custom_id: 'note', style: 2, label: 'What should change? (optional)', required: false, max_length: 500 };
+  return { custom_id: customId, title: `Not yet: J${jobId}`, components: [{ type: 1, components: [note] }] };
+}
+
+async function runJobClick(
+  interaction: ButtonInteraction | ModalMessageModalSubmitInteraction,
+  jobId: number,
+  no: number,
+  choice: ApprovalChoice,
+  note = ''
+): Promise<void> {
+  await interaction.deferUpdate();
+  let line = '◇ Not sent. The job stays open, with nobody on it until a person proposes a result. Any page linked above stays live.';
+  let refused: string | null = null;
+  if (choice === 'approve') {
+    const sent = await sendProposal(interaction.client, jobId, no);
+    line = '◇ Approved, but Discord did not take it. It is retried every five minutes until it goes.';
+    if (!sent.ok) refused = sent.error;
+    else if (sent.posted) line = '◆ Sent.';
+  } else {
+    const back = sendBackProposal(jobId, no, note);
+    if (!back.ok) refused = back.error;
+    else if (back.row.claimed_by) line = '◇ Not sent. One more version is being made from your note. Any page linked above stays live.';
+  }
+  if (refused !== null) {
+    // Answered already: the card shows how, so it is left alone.
+    await interaction.followUp({ content: refused, flags: MessageFlags.Ephemeral });
+    return;
+  }
+  logger.info(`jobs: J${jobId} proposal ${no} ${choice}: ${line}`);
+  await interaction.editReply({ content: `${interaction.message.content}\n${line}`, components: [] }).catch((error: unknown) => {
+    logger.warn(`Couldn't update the card for J${jobId}: ${getErrorMessage(error)}`);
+  });
+}
 
 async function runApprovalClick(
   interaction: ButtonInteraction,

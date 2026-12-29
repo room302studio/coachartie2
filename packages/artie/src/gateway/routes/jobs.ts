@@ -1,16 +1,19 @@
 /**
  * The side of a job that whoever does the work talks to (shared/db/jobs-store.ts):
  *
- *   GET  /api/jobs                 open jobs, each with its brief and notes
+ *   GET  /api/jobs                 open jobs, each with its brief, notes and state: queued,
+ *                                  working or awaiting_approval
+ *   POST /api/jobs/worker/heartbeat {can}                    the worker is there, and what it can
+ *                                  take on right now. Silent for 5 minutes, its job is stalled
+ *   POST /api/jobs/:id/claim       {worker}                  take it on; 409 if someone has, unless
+ *                                  it was this same worker
  *   POST /api/jobs/:id/status      {text}                     the latest word on how it is going
- *   POST /api/jobs/:id/finish      {result, links?, failed?, facts?}
- *                                  close it; posted once in its channel and kept in his memory
+ *   POST /api/jobs/:id/propose     {result, links?, failed?}  put a result up for the owner's yes.
+ *                                  Posts nothing: the owner gets the exact message in a DM
  *
- * `facts` are things learned doing the work that he should be able to recall in that channel
- * later. They go to his memory and are not posted.
- *
- * `text` and `result` are posted to the person who asked exactly as written, with no model in
- * between. Write them frankly and for that reader: say "we", and leave out how the work is done.
+ * Every result goes through propose, a person's too: only the owner's Send closes a job and
+ * posts in its channel. `text` is the one thing posted without that tap (in the next update, as
+ * written): the worker sends fixed sentences from its own code there, never model text.
  *
  * On the gateway port because it holds the Discord client that posts the result. That port
  * answers from outside the box, so a remote caller needs the token (shared/require-api-token.ts).
@@ -22,15 +25,26 @@ import { Router, type Request, type Response } from 'express';
 import type { Client } from 'discord.js';
 import * as engine from '../../engine/api.js';
 import { type ApiResult, sendResult } from '../../shared/api-result.js';
-import { finishJob, linksOf, listOpenJobs, notesOf, setJobStatus, type JobRow } from '../../shared/db/jobs-store.js';
+import {
+  approveProposal,
+  claimJob,
+  getJob,
+  isShortName,
+  jobState,
+  linksOf,
+  listOpenJobs,
+  notesOf,
+  noteWorker,
+  proposalOf,
+  proposeJob,
+  setJobStatus,
+  type JobRow,
+} from '../../shared/db/jobs-store.js';
 import { logger } from '../../shared/logger.js';
-import { postFinished } from '../watchers/job-updates.js';
-
-const MAX_FACTS = 40;
-const MAX_FACT_CHARS = 400;
+import { finishText, postFinished, sendProposalCards } from '../watchers/job-updates.js';
 
 function wireJob(job: JobRow) {
-  return { ...job, notes: notesOf(job), links: linksOf(job) };
+  return { ...job, state: jobState(job), notes: notesOf(job), links: linksOf(job), proposal: proposalOf(job) };
 }
 
 function parseId(raw: string): number | null {
@@ -38,13 +52,57 @@ function parseId(raw: string): number | null {
   return Number(raw);
 }
 
-/** The worker's facts, trimmed. Null when they aren't a list of short lines. */
-function parseFacts(raw: unknown): string[] | null {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw) || raw.length > MAX_FACTS) return null;
-  const facts = raw.map((fact) => String(fact).trim()).filter(Boolean);
-  if (facts.some((fact) => fact.length > MAX_FACT_CHARS)) return null;
-  return facts;
+function refuse(error: string, status = 400): ApiResult {
+  return { status, body: { success: false, error } };
+}
+
+/** The owner tapped Send: close the job, post it now, and keep it in his memory. */
+export async function sendProposal(
+  client: Client,
+  id: number,
+  no: number,
+  now: number = Date.now()
+): Promise<{ ok: true; posted: boolean } | { ok: false; error: string }> {
+  const closed = approveProposal(id, no, now);
+  if (!closed.ok) return closed;
+  // Now, not at the next tick; the loop retries if Discord refuses.
+  await postFinished(client, now);
+  try {
+    await engine.rememberFinishedJob(closed.row);
+  } catch (error) {
+    logger.warn(`jobs: J${id} finished but was not saved to memory`, error);
+  }
+  return { ok: true, posted: typeof getJob(id)?.finish_posted_at === 'number' };
+}
+
+export function heartbeatRoute(body: { can?: unknown } | undefined, now: number = Date.now()): ApiResult {
+  if (!noteWorker(body?.can, now)) return refuse('can: a list of up to 20 short names');
+  return { status: 200, body: { success: true } };
+}
+
+export function claimJobRoute(rawId: string, body: { worker?: unknown } | undefined, now: number = Date.now()): ApiResult {
+  const id = parseId(rawId);
+  if (id === null) return refuse('id');
+  if (!isShortName(body?.worker)) return refuse('worker: a short name');
+  const result = claimJob(id, body.worker, now);
+  if (!result.ok) return refuse(result.error, 409);
+  return { status: 200, body: { success: true, job: wireJob(result.row) } };
+}
+
+export async function proposeJobRoute(
+  client: Client,
+  rawId: string,
+  body: { result?: unknown; links?: unknown; failed?: unknown } | undefined,
+  now: number = Date.now()
+): Promise<ApiResult> {
+  const id = parseId(rawId);
+  if (id === null) return refuse('id');
+  const input = { result: String(body?.result ?? ''), links: body?.links, failed: body?.failed === true };
+  const result = proposeJob(id, input, finishText, now);
+  if (!result.ok) return refuse(result.error);
+  // In quiet hours, or if Discord refuses, the loop sends the card later.
+  await sendProposalCards(client, now);
+  return { status: 200, body: { success: true, job: wireJob(getJob(id) ?? result.row) } };
 }
 
 export function listOpenJobsRoute(): ApiResult {
@@ -57,51 +115,22 @@ export function listOpenJobsRoute(): ApiResult {
 
 export function setJobStatusRoute(rawId: string, body: { text?: unknown } | undefined): ApiResult {
   const id = parseId(rawId);
-  if (id === null) return { status: 400, body: { success: false, error: 'id' } };
+  if (id === null) return refuse('id');
   const result = setJobStatus(id, String(body?.text ?? ''));
-  if (!result.ok) return { status: 400, body: { success: false, error: result.error } };
+  if (!result.ok) return refuse(result.error);
   return { status: 200, body: { success: true, job: wireJob(result.row) } };
-}
-
-export async function finishJobRoute(
-  client: Client,
-  rawId: string,
-  body: { result?: unknown; links?: unknown; failed?: unknown; facts?: unknown } | undefined
-): Promise<ApiResult> {
-  const id = parseId(rawId);
-  if (id === null) return { status: 400, body: { success: false, error: 'id' } };
-  const facts = parseFacts(body?.facts);
-  if (!facts) {
-    return {
-      status: 400,
-      body: { success: false, error: `facts: a list of up to ${MAX_FACTS} lines, ${MAX_FACT_CHARS} characters each` },
-    };
-  }
-  const result = finishJob(id, {
-    result: String(body?.result ?? ''),
-    links: body?.links,
-    failed: body?.failed === true,
-  });
-  if (!result.ok) return { status: 400, body: { success: false, error: result.error } };
-  // Now, not at the next tick; the loop retries if Discord refuses.
-  const posted = (await postFinished(client)) > 0;
-  let remembered = 0;
-  try {
-    remembered = await engine.rememberFinishedJob(result.row, facts);
-  } catch (error) {
-    logger.warn(`jobs: J${id} finished but was not saved to memory`, error);
-  }
-  return { status: 200, body: { success: true, posted, remembered, job: wireJob(result.row) } };
 }
 
 export function createJobsRouter(client: Client): Router {
   const router = Router();
   router.get('/jobs', (_req: Request, res: Response) => sendResult(res, listOpenJobsRoute()));
+  router.post('/jobs/worker/heartbeat', (req: Request, res: Response) => sendResult(res, heartbeatRoute(req.body)));
+  router.post('/jobs/:id/claim', (req: Request, res: Response) => sendResult(res, claimJobRoute(req.params.id, req.body)));
+  router.post('/jobs/:id/propose', async (req: Request, res: Response) =>
+    sendResult(res, await proposeJobRoute(client, req.params.id, req.body))
+  );
   router.post('/jobs/:id/status', (req: Request, res: Response) =>
     sendResult(res, setJobStatusRoute(req.params.id, req.body))
-  );
-  router.post('/jobs/:id/finish', async (req: Request, res: Response) =>
-    sendResult(res, await finishJobRoute(client, req.params.id, req.body))
   );
   return router;
 }

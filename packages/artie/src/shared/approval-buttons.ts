@@ -26,6 +26,29 @@ export function parseApprovalCustomId(customId: string): { pendingId: number; ch
   return { pendingId: Number(match[1]), choice: match[2] as ApprovalChoice };
 }
 
+/** `apv:job:<jobId>:<proposal number>:approve|deny`: a job's proposed result (jobs-store.ts). */
+export function parseJobApprovalId(customId: string): { jobId: number; no: number; choice: ApprovalChoice } | null {
+  const match = /^apv:job:(\d+):(\d+):(approve|deny)$/.exec(customId);
+  if (!match) return null;
+  return { jobId: Number(match[1]), no: Number(match[2]), choice: match[3] as ApprovalChoice };
+}
+
+/** One row of two buttons: yes (green) and no. */
+function choiceRow(approveLabel: string, approveId: string, denyLabel: string, denyId: string) {
+  return {
+    type: 1,
+    components: [
+      { type: 2, style: 3, label: approveLabel, custom_id: approveId },
+      { type: 2, style: 2, label: denyLabel, custom_id: denyId },
+    ],
+  };
+}
+
+export function jobApprovalRow(jobId: number, no: number) {
+  const id = `${APPROVAL_BUTTON_PREFIX}job:${jobId}:${no}`;
+  return choiceRow('Send', `${id}:approve`, 'Not yet', `${id}:deny`);
+}
+
 function readParams(pending: PendingAction): Record<string, unknown> {
   try {
     const parsed: unknown = JSON.parse(pending.paramsJson || '{}');
@@ -218,13 +241,7 @@ export function approvalCard(pending: PendingAction): ApprovalCardMessage | null
   const card: ApprovalCardMessage = {
     content: built.text,
     components: [
-      {
-        type: 1,
-        components: [
-          { type: 2, style: 3, label: approveLabel, custom_id: approvalCustomId(pending.id, 'approve') },
-          { type: 2, style: 2, label: 'Skip', custom_id: approvalCustomId(pending.id, 'deny') },
-        ],
-      },
+      choiceRow(approveLabel, approvalCustomId(pending.id, 'approve'), 'Skip', approvalCustomId(pending.id, 'deny')),
     ],
   };
   if (pending.tainted && built.cutRecord !== null) {

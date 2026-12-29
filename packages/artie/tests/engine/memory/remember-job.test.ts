@@ -24,7 +24,7 @@ vi.mock('../../../src/engine/4-generate/openrouter.js', () => ({
 }));
 
 import { getSyncDb, initializeDb } from '../../../src/shared/db/client.js';
-import { finishJob, listOpenJobs, resetJobsStoreState, startJob, type JobRow } from '../../../src/shared/db/jobs-store.js';
+import { approveProposal, listOpenJobs, proposeJob, resetJobsStoreState, startJob, type JobRow } from '../../../src/shared/db/jobs-store.js';
 import { rememberFinishedJob } from '../../../src/engine/memory/remember-job.js';
 import { memoryStore } from '../../../src/engine/memory/store.js';
 import { destinationFor } from '../../../src/engine/privacy.js';
@@ -35,7 +35,8 @@ const COLLEAGUE = '222222222222222222';
 function finished(failed = false): JobRow {
   const job = startJob({ requesterId: CLIENT, guildId: GUILD, channelId: 'edit-room', title: 'Recut of the intro', brief: 'Trim the trampoline shot.' });
   if (!job.ok) throw new Error(job.error);
-  const done = finishJob(job.row.id, { result: 'Two versions.', links: ['https://example.com/v1.mp4'], failed });
+  proposeJob(job.row.id, { result: 'Two versions.', links: ['https://example.com/v1.mp4'], failed }, () => 'text');
+  const done = approveProposal(job.row.id, 1);
   if (!done.ok) throw new Error(done.error);
   return done.row;
 }
@@ -70,24 +71,24 @@ beforeEach(() => {
 });
 
 describe('rememberFinishedJob', () => {
-  it('is recalled in its channel, with links, the request and the facts', async () => {
-    expect(await rememberFinishedJob(finished(), ['At 16:24 he talks about submarines.'])).toBe(2);
+  it('is recalled in its channel, with links and the request', async () => {
+    expect(await rememberFinishedJob(finished())).toBe(1);
     const [work] = find('where is the trampoline recut', 'edit-room');
     expect(work).toContain('https://example.com/v1.mp4');
     expect(work).toContain('Two versions.');
-    expect(find('the part about submarines', 'edit-room')[0]).toContain('At 16:24');
+    expect(work).toContain('Trim the trampoline shot.');
   });
 
   it('is not recalled anywhere else, even by the person who asked', async () => {
-    await rememberFinishedJob(finished(), ['At 16:24 he talks about submarines.']);
-    expect(find('trampoline submarines', 'edit-room', CLIENT)).toHaveLength(2);
+    await rememberFinishedJob(finished());
+    expect(find('trampoline', 'edit-room', CLIENT)).toHaveLength(1);
     for (const room of ['other-room', 'lobby']) {
-      expect(find('trampoline submarines', room, CLIENT)).toEqual([]);
+      expect(find('trampoline', room, CLIENT)).toEqual([]);
     }
   });
 
-  it('a failed job leaves only its facts', async () => {
-    expect(await rememberFinishedJob(finished(true), ['The source has no sound after 3:00.'])).toBe(1);
-    expect(find('trampoline source sound', 'edit-room')).toEqual([expect.stringContaining('no sound after 3:00')]);
+  it('a failed job leaves nothing', async () => {
+    expect(await rememberFinishedJob(finished(true))).toBe(0);
+    expect(find('trampoline', 'edit-room')).toEqual([]);
   });
 });

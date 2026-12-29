@@ -1,10 +1,13 @@
 /**
  * Jobs: work someone asked for that takes longer than a reply (a video edit, a batch of clips).
- * One row per job, so Artie can say what has started, how it is going and what is finished,
+ * One row per job, so Artie can say what is queued, how it is going and what is finished,
  * instead of guessing. A conversation starts a job and adds notes to it (engine
- * capabilities/core/jobs.ts); whoever does the work reads it and writes back a status line and
+ * capabilities/core/jobs.ts); whoever does the work claims it and writes back a status line and
  * a result through the gateway's local routes (gateway/routes/jobs.ts); the gateway posts
  * updates in the job's channel on a schedule (gateway/watchers/job-updates.ts).
+ *
+ * A result is a proposal first: it waits on the row until the owner taps Send on its card
+ * (gateway/1-receive/on-approval-click.ts). Nothing else closes a job.
  *
  * A job belongs to the channel it was started in. Nothing here shows it anywhere else; the one
  * exception (the owner's own DM) is decided by the caller, from the turn's destination.
@@ -29,6 +32,9 @@ export const MAX_NOTE_CHARS = 1000;
 export const MAX_LINE_CHARS = 600;
 const MAX_LINKS = 5;
 const MAX_LINK_CHARS = 200;
+/** A worker that has not been heard from in this long is not there. */
+const WORKER_PRESENT_MS = 5 * 60 * 1000;
+const MAX_CAN = 20;
 /** Finished jobs keep showing in their channel's context this long. */
 const RECENT_DAYS = 14;
 
@@ -78,11 +84,56 @@ export interface JobRow {
   start_told_at: number | null;
   /** When the owner was told it outlived its updates. */
   owner_told_at: number | null;
+  /** When someone took it on: by claiming it, or by reporting on it. Null means still queued. */
+  claimed_at: number | null;
+  /** The worker that claimed it, by name. Null once the owner says Not yet: it is a person's then. */
+  claimed_by: string | null;
+  /** JSON Proposal: the result waiting for the owner's yes. */
+  proposal: string | null;
+  /** Counts proposals. A card names the one it shows, so an old card can't send a newer text. */
+  proposal_no: number;
+  /** When the owner was sent the card for the waiting proposal. */
+  card_told_at: number | null;
+  /**
+   * What the owner said should change, with their first Not yet. PRIVATE to the owner and the
+   * worker (the job list): never in a post, the channel's context or memory.
+   */
+  redo_note: string | null;
 }
+
+export interface Proposal {
+  result: string;
+  links: string[];
+  failed: boolean;
+  /** The whole message as the owner is shown it, and as it is posted if they say yes. */
+  text: string;
+}
+
+export type JobState = 'queued' | 'working' | 'awaiting_approval';
 
 type JobResult = { ok: true; row: JobRow } | { ok: false; error: string };
 
 let ensuredFor: unknown = null;
+
+/** Columns the table was first made without. Only ever adds, all at once or not at all. */
+function addProposalColumns(raw: ReturnType<typeof getRawDb>): void {
+  const columns = raw.prepare(`PRAGMA table_info(jobs)`).all() as Array<{ name: string }>;
+  if (columns.some((column) => column.name === 'claimed_at')) return;
+  raw.transaction(() => {
+    raw.exec(`ALTER TABLE jobs ADD COLUMN claimed_at INTEGER`);
+    raw.exec(`ALTER TABLE jobs ADD COLUMN claimed_by TEXT`);
+    raw.exec(`ALTER TABLE jobs ADD COLUMN proposal TEXT`);
+    raw.exec(`ALTER TABLE jobs ADD COLUMN proposal_no INTEGER NOT NULL DEFAULT 0`);
+    raw.exec(`ALTER TABLE jobs ADD COLUMN card_told_at INTEGER`);
+    raw.exec(`ALTER TABLE jobs ADD COLUMN redo_note TEXT`);
+    // Someone already reporting on a job has it.
+    raw.exec(`UPDATE jobs SET claimed_at = status_at WHERE status_at IS NOT NULL`);
+    // A finish is now retried until it posts. One given up on long ago is old news, not a burst.
+    raw
+      .prepare(`UPDATE jobs SET finish_posted_at = finished_at WHERE status != 'open' AND finish_posted_at IS NULL AND finished_at < ?`)
+      .run(Date.now() - DAY_MS);
+  })();
+}
 
 function db() {
   const raw = getRawDb();
@@ -111,14 +162,52 @@ function db() {
       )
     `);
     raw.exec(`CREATE INDEX IF NOT EXISTS idx_jobs_channel ON jobs(channel_id, status)`);
+    addProposalColumns(raw);
     ensuredFor = raw;
   }
   return raw;
 }
 
-/** Test hook: re-ensure against a fresh in-memory DB. */
-export function resetJobsStoreState(): void {
+/** Test hook: re-ensure against a fresh in-memory DB, as a process started at `at`. */
+export function resetJobsStoreState(at: number = Date.now()): void {
   ensuredFor = null;
+  heard = { at, can: [] };
+}
+
+/** When the worker was last heard from (at first, when this process started) and what it can do. */
+let heard: { at: number; can: string[] } = { at: Date.now(), can: [] };
+
+/** A short name, for a kind of work or a worker. Kinds go into Artie's context: never sentences. */
+export function isShortName(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9][a-z0-9 _-]{0,39}$/i.test(value);
+}
+
+/** The worker says it is there and what kinds of work it can do. False when `can` isn't short names. */
+export function noteWorker(can: unknown, now: number = Date.now()): boolean {
+  if (!Array.isArray(can) || can.length > MAX_CAN || !can.every(isShortName)) return false;
+  heard = { at: now, can };
+  return true;
+}
+
+/** What the worker can take on right now. Nothing, once it has gone silent. */
+export function workerCan(now: number = Date.now()): string[] {
+  if (now - heard.at >= WORKER_PRESENT_MS) return [];
+  return heard.can;
+}
+
+/** Discord would hide part of this from whoever approves it: a ||spoiler|| or a [masked](link). */
+export function hidesText(text: string): boolean {
+  return text.includes('||') || text.includes('](');
+}
+
+/** What the owner has been told about a job, each once. */
+export type ToldColumn = 'start_told_at' | 'owner_told_at' | 'card_told_at';
+
+/** Marked after the send, so a crash in between sends it again. A card is never marked for a proposal since replaced. */
+export function markTold(job: JobRow, column: ToldColumn, now: number): void {
+  let current = '';
+  if (column === 'card_told_at') current = `AND proposal_no = ${job.proposal_no}`;
+  db().prepare(`UPDATE jobs SET ${column} = ? WHERE id = ? ${current}`).run(now, job.id);
 }
 
 function parseList<T>(json: string | null): T[] {
@@ -139,6 +228,25 @@ export function linksOf(row: JobRow): string[] {
   return parseList<string>(row.links);
 }
 
+export function proposalOf(row: JobRow): Proposal | null {
+  if (!row.proposal) return null;
+  return JSON.parse(row.proposal) as Proposal;
+}
+
+/** Where an open job stands. Null once it has closed. */
+export function jobState(row: JobRow): JobState | null {
+  if (row.status !== 'open') return null;
+  if (row.proposal) return 'awaiting_approval';
+  if (row.claimed_at !== null) return 'working';
+  return 'queued';
+}
+
+/** A worker is working on this job, and neither it nor a report on the job has been heard lately. */
+export function isStalled(row: JobRow, now: number = Date.now()): boolean {
+  if (!row.claimed_by || jobState(row) !== 'working') return false;
+  return now - Math.max(heard.at, row.status_at ?? 0) >= WORKER_PRESENT_MS;
+}
+
 export function getJob(id: number): JobRow | null {
   const row = db().prepare(`SELECT * FROM jobs WHERE id = ?`).get(id) as JobRow | undefined;
   return row ?? null;
@@ -156,6 +264,7 @@ export function startJob(
   if (!title) return { ok: false, error: 'A job needs a title: a few words for what is being made.' };
   if (!brief) return { ok: false, error: 'A job needs a brief: what they asked for, in enough detail to do it.' };
   if (title.length > MAX_TITLE_CHARS) return { ok: false, error: `Keep the title under ${MAX_TITLE_CHARS} characters.` };
+  if (hidesText(title)) return { ok: false, error: 'Keep || and ]( out of the title: it is posted as written.' };
   if (brief.length > MAX_BRIEF_CHARS) return { ok: false, error: `Keep the brief under ${MAX_BRIEF_CHARS} characters.` };
   const open = db()
     .prepare(`SELECT COUNT(*) AS n FROM jobs WHERE channel_id = ? AND status = 'open'`)
@@ -228,14 +337,31 @@ export function listOpenJobs(): JobRow[] {
   return db().prepare(`SELECT * FROM jobs WHERE status = 'open' ORDER BY created_at ASC`).all() as JobRow[];
 }
 
-/** The latest word on an open job. Posted to the person who asked, as written. */
+/** The worker takes on an open job. Only one caller gets it, except that a worker gets its own again. */
+export function claimJob(id: number, worker: string, now: number = Date.now()): JobResult {
+  const info = db()
+    .prepare(
+      `UPDATE jobs SET claimed_at = coalesce(claimed_at, ?), claimed_by = ?
+       WHERE id = ? AND status = 'open' AND (claimed_at IS NULL OR claimed_by = ?)`
+    )
+    .run(now, worker, id, worker);
+  if (info.changes === 0) return { ok: false, error: `job ${id} is already claimed or not open` };
+  heard.at = now;
+  return { ok: true, row: getJob(id) as JobRow };
+}
+
+/** The latest word on an open job. Reporting on a job also takes it on. Posted to the person who asked, as written. */
 export function setJobStatus(id: number, text: string, now: number = Date.now()): JobResult {
   const line = collapseWhitespace(String(text ?? '')).trim();
   if (!line) return { ok: false, error: 'text is required' };
   if (line.length > MAX_LINE_CHARS) return { ok: false, error: `text is over ${MAX_LINE_CHARS} characters` };
+  if (hidesText(line)) return { ok: false, error: 'text has || or ]( in it' };
   const info = db()
-    .prepare(`UPDATE jobs SET status_text = ?, status_at = ? WHERE id = ? AND status = 'open'`)
-    .run(line, now, id);
+    .prepare(
+      `UPDATE jobs SET status_text = ?, status_at = ?, claimed_at = coalesce(claimed_at, ?)
+       WHERE id = ? AND status = 'open'`
+    )
+    .run(line, now, now, id);
   if (info.changes === 0) return { ok: false, error: `no open job ${id}` };
   return { ok: true, row: getJob(id) as JobRow };
 }
@@ -250,10 +376,15 @@ function isWebLink(link: string): boolean {
   }
 }
 
-/** Close an open job with a result line and links. `failed` closes it as failed. */
-export function finishJob(
+/**
+ * Put a result up for the owner's yes, in place of any earlier one. Nothing is posted.
+ * `render` writes the message the job gets when it closes; that text is stored, so what the
+ * owner reads is what goes out.
+ */
+export function proposeJob(
   id: number,
   input: { result: string; links?: unknown; failed?: boolean },
+  render: (job: JobRow) => string,
   now: number = Date.now()
 ): JobResult {
   const result = String(input.result ?? '').trim();
@@ -265,12 +396,56 @@ export function finishJob(
   if (!links.every(isWebLink)) {
     return { ok: false, error: `links must be http(s) URLs under ${MAX_LINK_CHARS} characters` };
   }
+  const job = getJob(id);
+  if (!job || job.status !== 'open') return { ok: false, error: `no open job ${id}` };
   let status: JobRow['status'] = 'done';
   if (input.failed === true) status = 'failed';
+  const text = render({ ...job, status, result, links: JSON.stringify(links) });
+  if (hidesText(text)) return { ok: false, error: 'the message has || or ]( in it, which Discord would hide on the card' };
+  const proposal: Proposal = { result, links, failed: status === 'failed', text };
+  db()
+    .prepare(
+      `UPDATE jobs SET proposal = ?, proposal_no = proposal_no + 1, card_told_at = NULL,
+         claimed_at = coalesce(claimed_at, ?)
+       WHERE id = ? AND status = 'open'`
+    )
+    .run(JSON.stringify(proposal), now, id);
+  return { ok: true, row: getJob(id) as JobRow };
+}
+
+/** A tap on a card that no longer decides anything. */
+function decided(id: number): JobResult {
+  return { ok: false, error: `That card for J${id} was already answered, or a newer result replaced it.` };
+}
+
+/** The owner's Send: close the job with proposal `no`, if that is the one still waiting. */
+export function approveProposal(id: number, no: number, now: number = Date.now()): JobResult {
   const info = db()
-    .prepare(`UPDATE jobs SET status = ?, result = ?, links = ?, finished_at = ? WHERE id = ? AND status = 'open'`)
-    .run(status, result, JSON.stringify(links), now, id);
-  if (info.changes === 0) return { ok: false, error: `no open job ${id}` };
+    .prepare(
+      `UPDATE jobs SET status = CASE WHEN json_extract(proposal, '$.failed') THEN 'failed' ELSE 'done' END,
+         result = json_extract(proposal, '$.result'), links = json_extract(proposal, '$.links'), finished_at = ?
+       WHERE id = ? AND status = 'open' AND proposal_no = ? AND proposal IS NOT NULL`
+    )
+    .run(now, id, no);
+  if (info.changes === 0) return decided(id);
+  return { ok: true, row: getJob(id) as JobRow };
+}
+
+/**
+ * The owner's Not yet: nothing is posted. With a note, the first time, the job stays its worker's
+ * for one more version made from that note. Otherwise it is nobody's until a person proposes.
+ */
+export function sendBackProposal(id: number, no: number, note = ''): JobResult {
+  const words = note.trim().slice(0, MAX_LINE_CHARS);
+  const info = db()
+    .prepare(
+      `UPDATE jobs SET proposal = NULL, status_text = NULL, status_at = NULL,
+         claimed_by = CASE WHEN ? != '' AND redo_note IS NULL THEN claimed_by END,
+         redo_note = coalesce(redo_note, nullif(?, ''))
+       WHERE id = ? AND status = 'open' AND proposal_no = ? AND proposal IS NOT NULL`
+    )
+    .run(words, words, id, no);
+  if (info.changes === 0) return decided(id);
   return { ok: true, row: getJob(id) as JobRow };
 }
 
@@ -305,45 +480,14 @@ export function releaseUpdate(job: JobRow): void {
     .run(job.updates_sent, job.last_update_at, job.id);
 }
 
-/** Closed in the last day and not yet announced in their channel. */
-export function finishedUnposted(now: number = Date.now()): JobRow[] {
+/** Closed and not yet announced in their channel. */
+export function finishedUnposted(): JobRow[] {
   return db()
-    .prepare(
-      `SELECT * FROM jobs WHERE status != 'open' AND finish_posted_at IS NULL AND finished_at >= ?
-       ORDER BY finished_at ASC`
-    )
-    .all(now - DAY_MS) as JobRow[];
+    .prepare(`SELECT * FROM jobs WHERE status != 'open' AND finish_posted_at IS NULL ORDER BY finished_at ASC`)
+    .all() as JobRow[];
 }
 
-export function claimFinishPost(id: number, now: number): boolean {
-  const info = db()
-    .prepare(`UPDATE jobs SET finish_posted_at = ? WHERE id = ? AND finish_posted_at IS NULL`)
-    .run(now, id);
-  return info.changes > 0;
-}
-
-export function releaseFinishPost(id: number): void {
-  db().prepare(`UPDATE jobs SET finish_posted_at = NULL WHERE id = ?`).run(id);
-}
-
-/** Open jobs someone other than the owner started, that the owner hasn't heard of. */
-export function jobsToAnnounceToOwner(ownerId: string): JobRow[] {
-  return listOpenJobs().filter((job) => job.requester_id !== ownerId && job.start_told_at === null);
-}
-
-/** Still open after the last update, and the owner hasn't been told. */
-export function jobsToTellOwner(): JobRow[] {
-  return listOpenJobs().filter((job) => job.updates_sent >= UPDATE_MINUTES.length && job.owner_told_at === null);
-}
-
-/** The two things the owner is told about a job, each once: it started, and it ran long. */
-export type OwnerNotice = 'start_told_at' | 'owner_told_at';
-
-export function claimOwnerNotice(id: number, notice: OwnerNotice, now: number): boolean {
-  const info = db().prepare(`UPDATE jobs SET ${notice} = ? WHERE id = ? AND ${notice} IS NULL`).run(now, id);
-  return info.changes > 0;
-}
-
-export function releaseOwnerNotice(id: number, notice: OwnerNotice): void {
-  db().prepare(`UPDATE jobs SET ${notice} = NULL WHERE id = ?`).run(id);
+/** The finish is in its channel: marked after the send, like markTold. */
+export function markFinishPosted(id: number, now: number): void {
+  db().prepare(`UPDATE jobs SET finish_posted_at = ? WHERE id = ? AND finish_posted_at IS NULL`).run(now, id);
 }

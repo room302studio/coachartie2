@@ -59,7 +59,7 @@ import { getGuildConfig, issueRepoFor, issueRepoLine } from '../../shared/config
 import { followedReposLine } from '../followed-repos.js';
 import { isSmsChannelKey, recentTexts } from '../../shared/sms-history.js';
 import { audienceFor, destinationOfTurn } from '../privacy.js';
-import { trackedJobsBlock } from './sources/jobs.js';
+import { trackedJobsBlock, workLine } from './sources/jobs.js';
 
 /** Source name for guild knowledge, which gets its own cached system message. */
 const GUILD_KNOWLEDGE_SOURCE = 'guild_knowledge';
@@ -544,7 +544,7 @@ Important:
     // Work started in this channel and what finished here lately (sources/jobs.ts): without it
     // he can't say what is under way, or that something asked about was already made.
     try {
-      const jobs = trackedJobsBlock(dest);
+      const jobs = [trackedJobsBlock(dest), workLine(message.userId)].filter(Boolean).join('\n');
       if (jobs) {
         sources.push({
           name: 'tracked_jobs',

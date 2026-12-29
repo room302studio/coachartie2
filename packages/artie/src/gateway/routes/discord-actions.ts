@@ -1,7 +1,9 @@
 import { Router, Request, Response } from 'express';
 import { logger } from '../../shared/logger.js';
 import { readKillSwitch, writeManualMute, clearKillSwitch, writeBudgetOverride, getKillSwitchPath } from '../../shared/kill-switch.js';
-import { easternDayKey } from '../../shared/eastern-day.js';
+import { easternDayKey, isQuietHours } from '../../shared/eastern-day.js';
+import { OWNER_USER_ID } from '../../shared/config/owner.js';
+import { reportToAnomalywatch } from '../../shared/anomalywatch.js';
 import { ForumTraversalService } from '../watchers/github/forum-traversal.js';
 import { GitHubIntegrationService } from '../watchers/github/issue-sync.js';
 import { Client, AttachmentBuilder, PollLayoutType } from 'discord.js';
@@ -405,14 +407,41 @@ export function signDm(content: string, source?: unknown, kind?: unknown): strin
   return `${body}${fence}\n\n${sig}`;
 }
 
+export interface OwnerDm {
+  message: string;
+  fileBase64?: string;
+  fileName?: string;
+  components?: Array<Record<string, unknown>>;
+}
+
+/**
+ * One DM to the owner that has to arrive. The caller calls again (the five-minute loop) until
+ * this says 'sent', and only then marks it told. Waits out quiet hours unless `evenInQuietHours`,
+ * for the answer to something he just did. A failure reaches his phone through anomalywatch, once
+ * a day per `kind`, because a DM can't report that DMs are failing.
+ */
+export async function deliverToOwner(
+  client: Client,
+  dm: OwnerDm & { source: string; kind: string },
+  opts: { evenInQuietHours?: boolean; now?: Date } = {}
+): Promise<'sent' | 'held' | 'failed'> {
+  if (!opts.evenInQuietHours && isQuietHours(opts.now)) return 'held';
+  const result = await sendDm(client, { ...dm, userId: OWNER_USER_ID });
+  if (result.status < 400) return 'sent';
+  await reportToAnomalywatch('warning', `A DM to EJ (${dm.kind}) could not be delivered. It is kept and retried.`, {
+    kind: `owner-dm-failed:${dm.kind}`,
+  });
+  return 'failed';
+}
+
 /**
  * POST /api/dm's body, after the route's Bearer check. In-process callers (gateway/api.ts
  * sendDm: the scheduler's morning briefing) are this process and skip that check.
- * Body: { userId, message?, fileBase64?, fileName?, source?, kind? }; source/kind sign the message.
+ * Body: { userId, message?, fileBase64?, fileName?, components?, source?, kind? }; source/kind sign the message.
  */
 export async function sendDm(discordClient: Client, body: any): Promise<ApiResult> {
   try {
-    const { userId, message, fileBase64, fileName, source, kind } = body;
+    const { userId, message, fileBase64, fileName, components, source, kind } = body;
 
     if (!userId) {
       return reply(400, {
@@ -440,7 +469,10 @@ export async function sendDm(discordClient: Client, body: any): Promise<ApiResul
     }
 
     // Build message options
-    const messageOptions: { content?: string; files?: AttachmentBuilder[] } = {};
+    const messageOptions: { content?: string; files?: AttachmentBuilder[]; components?: any[] } = {};
+    if (Array.isArray(components)) {
+      messageOptions.components = components;
+    }
 
     if (!source) {
       logger.warn(`📨 API: DM to ${userId} has no source; signing it "unlabeled"`);

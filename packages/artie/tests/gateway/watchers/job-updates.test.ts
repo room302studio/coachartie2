@@ -7,23 +7,29 @@ import { MessageFlags } from 'discord.js';
 import { OWNER_USER_ID } from '../../../src/shared/config/owner.js';
 import { getSyncDb, initializeDb } from '../../../src/shared/db/client.js';
 import {
-  finishJob,
+  claimJob,
   getJob,
   listOpenJobs,
+  noteWorker,
+  proposeJob,
   resetJobsStoreState,
   setJobStatus,
   startJob,
 } from '../../../src/shared/db/jobs-store.js';
 import {
+  finishText,
   postFinished,
   runJobUpdates,
   sendJobUpdates,
 } from '../../../src/gateway/watchers/job-updates.js';
-import { finishJobRoute, listOpenJobsRoute, setJobStatusRoute } from '../../../src/gateway/routes/jobs.js';
+import { listOpenJobsRoute, sendProposal, setJobStatusRoute } from '../../../src/gateway/routes/jobs.js';
 
 // Saving to memory is tests/engine/memory/remember-job.test.ts; here, only that it is asked for.
 vi.mock('../../../src/engine/api.js', () => ({ rememberFinishedJob: vi.fn(async () => 1) }));
 import { rememberFinishedJob } from '../../../src/engine/api.js';
+// Never the real alert script: it pages a phone.
+vi.mock('../../../src/shared/anomalywatch.js', () => ({ reportToAnomalywatch: vi.fn(async () => 'logged') }));
+import { reportToAnomalywatch } from '../../../src/shared/anomalywatch.js';
 
 const MIN = 60 * 1000;
 const T0 = Date.parse('2026-12-22T15:00:00Z'); // 10:00 Eastern
@@ -37,13 +43,14 @@ interface Sent {
   flags: number[];
 }
 
-function fakeClient(send: (m: Sent) => Promise<void> = async () => undefined) {
+function fakeClient(send: (m: Sent) => Promise<void> = async () => undefined, history: () => Promise<never[]> = async () => []) {
   const posts: Sent[] = [];
   const dms: string[] = [];
   const client = {
     channels: {
       fetch: async (channelId: string) => ({
-        isTextBased: () => true,
+        isSendable: () => true,
+        messages: { fetch: history },
         send: async (options: Omit<Sent, 'channelId'>) => {
           const message = { channelId, ...options };
           await send(message);
@@ -51,7 +58,14 @@ function fakeClient(send: (m: Sent) => Promise<void> = async () => undefined) {
         },
       }),
     },
-    users: { fetch: async () => ({ send: async (text: string) => void dms.push(text) }) },
+    users: {
+      fetch: async () => ({
+        send: async (message: { content: string }) => {
+          dms.push(message.content);
+          return { id: 'm1' };
+        },
+      }),
+    },
   };
   return { client: client as never, posts, dms };
 }
@@ -63,6 +77,13 @@ function begin(at: number = T0, channelId = 'edit-room'): number {
   );
   if (!result.ok) throw new Error(result.error);
   return result.row.id;
+}
+
+/** A result is proposed and the owner sends it. */
+async function finish(client: never, id: number, input: { result: string; links?: string[]; failed?: boolean }, at = Date.now()) {
+  const proposed = proposeJob(id, input, finishText, at);
+  if (!proposed.ok) throw new Error(proposed.error);
+  return sendProposal(client, id, proposed.row.proposal_no, at);
 }
 
 beforeAll(() => {
@@ -77,7 +98,7 @@ beforeEach(() => {
 
 describe('update schedule', () => {
   it('posts at 15, 30, 60, 120 and 240 minutes, once each, in the job channel, tagging the requester', async () => {
-    begin();
+    setJobStatus(begin(), 'cutting', T0);
     const { client, posts } = fakeClient();
     const sentAt: number[] = [];
     for (let minute = 0; minute <= 300; minute += 5) {
@@ -92,7 +113,7 @@ describe('update schedule', () => {
   });
 
   it('after a gap (a restart) sends one update, not the ones it missed, and does not repeat', async () => {
-    begin();
+    setJobStatus(begin(), 'cutting', T0);
     const before = fakeClient();
     await sendJobUpdates(before.client, T0 + 15 * MIN);
     expect(before.posts).toHaveLength(1);
@@ -138,6 +159,7 @@ describe('update schedule', () => {
     const id = begin();
     const { client, posts } = fakeClient();
 
+    getSyncDb().run(`UPDATE jobs SET claimed_at = ${T0}`);
     await sendJobUpdates(client, T0 + 15 * MIN);
     expect(posts[0].content).toContain('we have no progress to report yet');
 
@@ -150,6 +172,17 @@ describe('update schedule', () => {
     await sendJobUpdates(client, T0 + 60 * MIN);
     expect(posts[2].content).toContain('we have no new progress to report since the last update');
     expect(posts[2].content).toContain('40 min ago');
+  });
+
+  it('a job nobody has taken on is queued, and never described as under way', async () => {
+    begin();
+    const { client, posts } = fakeClient();
+    await sendJobUpdates(client, T0 + 15 * MIN);
+    await sendJobUpdates(client, T0 + 240 * MIN);
+    for (const post of posts) {
+      expect(post.content).toContain('it is queued. Work on it has not started yet.');
+      expect(post.content).not.toMatch(/ in:|progress/);
+    }
   });
 
   it('tells the owner once after the last update, and stops', async () => {
@@ -192,55 +225,112 @@ describe('update schedule', () => {
   });
 });
 
-describe('finishing', () => {
-  it('posts the result once with its links, and no update after it', async () => {
-    const id = begin();
-    const { client, posts } = fakeClient();
-    const done = await finishJobRoute(client, String(id), {
-      result: 'Two versions are ready.',
-      links: ['https://example.com/v1.mp4'],
-    });
-    expect(done.status).toBe(200);
-    expect(done.body.posted).toBe(true);
-    await postFinished(client);
-    await runJobUpdates(client, Date.now() + 15 * MIN);
-    expect(posts).toHaveLength(1);
-    expect(posts[0].content).toContain('"Recut of the intro" is done: Two versions are ready.');
-    expect(posts[0].content).toContain('https://example.com/v1.mp4');
-    expect((await finishJobRoute(client, String(id), { result: 'again' })).status).toBe(400);
+describe('a worker that goes silent', () => {
+  const at = (minute: number) => T0 + minute * MIN;
+  const STALLED = 'it has stalled. Nobody is working on it right now.';
+
+  function claimed(start = T0): number {
+    resetJobsStoreState(start - 60 * MIN);
+    const id = begin(start);
+    noteWorker(['clip'], start);
+    expect(claimJob(id, 'desk', start).ok).toBe(true);
+    return id;
+  }
+
+  it('is said in the updates while it lasts, and to the owner when the updates run out', async () => {
+    claimed();
+    const d = fakeClient();
+    noteWorker(['clip'], at(12));
+    await runJobUpdates(d.client, at(15));
+    expect(d.posts[0].content).toContain('we have no progress to report yet.');
+    await runJobUpdates(d.client, at(30));
+    expect(d.posts[1].content).toContain(STALLED);
+    noteWorker(['clip'], at(58));
+    await runJobUpdates(d.client, at(60));
+    expect(d.posts[2].content).not.toContain('stalled');
+    await runJobUpdates(d.client, at(240));
+    expect(d.posts).toHaveLength(4);
+    expect(d.dms.filter((text) => text.includes('Its worker, desk, has gone silent.'))).toHaveLength(1);
   });
 
-  it('a failure is said as one, and a refused post is retried by the loop', async () => {
-    const id = begin();
-    const broken = fakeClient(async () => {
-      throw new Error('discord down');
-    });
-    const failed = await finishJobRoute(broken.client, String(id), { result: 'The source file is missing.', failed: true });
-    expect(failed.body.posted).toBe(false);
-    const { client, posts } = fakeClient();
-    await runJobUpdates(client);
-    await runJobUpdates(client);
-    expect(posts).toHaveLength(1);
-    expect(posts[0].content).toContain('We could not finish "Recut of the intro": The source file is missing.');
+  it('a restart of Artie is not a stall until the worker has had its five minutes', async () => {
+    claimed();
+    const d = fakeClient();
+    resetJobsStoreState(at(13)); // up again, and has heard from nobody
+    await runJobUpdates(d.client, at(15));
+    expect(d.posts[0].content).not.toContain('stalled');
+    await runJobUpdates(d.client, at(30));
+    expect(d.posts[1].content).toContain(STALLED);
+  });
+
+  it('is over once someone reports on the job, and never applies to a person or a waiting result', async () => {
+    const id = claimed();
+    const d = fakeClient();
+    setJobStatus(id, 'a person is cutting it', at(12));
+    await runJobUpdates(d.client, at(15));
+    expect(d.posts[0].content).toContain('a person is cutting it');
+
+    getSyncDb().run('DELETE FROM jobs');
+    setJobStatus(begin(), 'by hand', T0);
+    proposeJob(claimed(), { result: 'Ready.' }, () => 'text', T0);
+    const calm = fakeClient();
+    await runJobUpdates(calm.client, at(30));
+    expect(calm.posts).toHaveLength(2);
+    expect(calm.posts.map((p) => p.content).join()).not.toContain('stalled');
   });
 });
 
-describe('memory', () => {
-  it('hands the finished job and its facts to memory, and a memory failure does not undo the finish', async () => {
+describe('finishing', () => {
+  it('a finish Discord refuses is tried until it goes, and reported', async () => {
     const id = begin();
-    vi.mocked(rememberFinishedJob).mockRejectedValueOnce(new Error('memory down'));
-    const done = await finishJobRoute(fakeClient().client, String(id), { result: 'Ready.', facts: [' At 2:10 the music starts. ', ''] });
-    expect(done.status).toBe(200);
-    expect(vi.mocked(rememberFinishedJob).mock.calls.at(-1)).toMatchObject([{ id, status: 'done' }, ['At 2:10 the music starts.']]);
+    const down = fakeClient(async () => {
+      throw new Error('discord down');
+    });
+    expect(await finish(down.client, id, { result: 'Ready.' }, T0)).toEqual({ ok: true, posted: false });
+    await runJobUpdates(down.client, T0 + 3 * 24 * 60 * MIN);
+    expect(vi.mocked(reportToAnomalywatch).mock.calls.at(-1)?.[2]).toEqual({ kind: `job-finish:${id}` });
+    const up = fakeClient();
+    await runJobUpdates(up.client, T0 + 3 * 24 * 60 * MIN + 5 * MIN);
+    await runJobUpdates(up.client, T0 + 3 * 24 * 60 * MIN + 10 * MIN);
+    expect(up.posts).toHaveLength(1);
   });
 
-  it('refuses bad facts before closing the job', async () => {
+  it('posts the result once with its links, and no update after it', async () => {
     const id = begin();
-    const { client } = fakeClient();
-    for (const facts of ['one', ['x'.repeat(401)], Array(41).fill('x')]) {
-      expect((await finishJobRoute(client, String(id), { result: 'Ready.', facts })).status).toBe(400);
-    }
-    expect(getJob(id)?.status).toBe('open');
+    const { client, posts } = fakeClient();
+    const done = await finish(client, id, { result: 'Two versions are ready.', links: ['https://example.com/v1.mp4'] });
+    expect(done).toEqual({ ok: true, posted: true });
+    await postFinished(client);
+    await runJobUpdates(client, Date.now() + 15 * MIN);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].content).toContain(`J${id} "Recut of the intro" is done: Two versions are ready.`);
+    expect(posts[0].content).toContain('https://example.com/v1.mp4');
+    expect(proposeJob(id, { result: 'again' }, finishText).ok).toBe(false);
+  });
+
+  it('still posts in a channel he can write in but not read back', async () => {
+    const id = begin();
+    const { client, posts } = fakeClient(undefined, async () => {
+      throw Object.assign(new Error('Missing Access'), { code: 50001 });
+    });
+    expect(await finish(client, id, { result: 'Ready.' })).toEqual({ ok: true, posted: true });
+    await runJobUpdates(client);
+    expect(posts).toHaveLength(1);
+  });
+
+  it('a failure is said as one', async () => {
+    const id = begin();
+    const { client, posts } = fakeClient();
+    await finish(client, id, { result: 'The source file is missing.', failed: true });
+    expect(posts[0].content).toContain(`We could not finish J${id} "Recut of the intro": The source file is missing.`);
+    expect(getJob(id)?.status).toBe('failed');
+  });
+
+  it('hands the finished job to memory, and a memory failure does not undo the finish', async () => {
+    const id = begin();
+    vi.mocked(rememberFinishedJob).mockRejectedValueOnce(new Error('memory down'));
+    expect((await finish(fakeClient().client, id, { result: 'Ready.' })).ok).toBe(true);
+    expect(vi.mocked(rememberFinishedJob).mock.calls.at(-1)).toMatchObject([{ id, status: 'done' }]);
   });
 });
 
@@ -252,8 +342,7 @@ describe('worker routes', () => {
     expect(setJobStatusRoute(String(id), {}).status).toBe(400);
     expect(setJobStatusRoute('nope', { text: 'x' }).status).toBe(400);
     expect(setJobStatusRoute('9999', { text: 'x' }).status).toBe(400);
-    expect(finishJob(id, { result: 'done', links: ['javascript:alert(1)'] }).ok).toBe(false);
-    expect(finishJob(id, { result: 'x'.repeat(601) }).ok).toBe(false);
-    expect(getJob(id)?.status).toBe('open');
+    expect(setJobStatusRoute(String(id), { text: 'see ||this||' }).status).toBe(400);
+    expect(setJobStatusRoute(String(id), { text: 'see [this](https://example.com)' }).status).toBe(400);
   });
 });

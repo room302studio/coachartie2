@@ -305,9 +305,9 @@ export async function capabilities(): Promise<ApiResult> {
 
 // --- tracked jobs (not an HTTP route here; gateway/routes/jobs.ts) ---
 
-/** Save a finished job, and what was learned doing it, as memories of its channel. Returns how many. */
-export async function rememberFinishedJob(job: JobRow, facts: string[]): Promise<number> {
-  return (await import('./memory/remember-job.js')).rememberFinishedJob(job, facts);
+/** Save a finished job as a memory of its channel. Returns how many were saved. */
+export async function rememberFinishedJob(job: JobRow): Promise<number> {
+  return (await import('./memory/remember-job.js')).rememberFinishedJob(job);
 }
 
 // --- model catalog (wave 10; not an HTTP route) ---
