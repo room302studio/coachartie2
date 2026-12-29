@@ -136,6 +136,10 @@
     "modal",
     "select"
   ],
+  "member-roles": [
+    "count",
+    "without_posts"
+  ],
   "discord-user-history": [
     "get_user_messages"
   ],
@@ -361,6 +365,13 @@
     "remind_every",
     "schedule"
   ],
+  "scrapbook": [
+    "entity",
+    "get",
+    "recent",
+    "search",
+    "stats"
+  ],
   "scratchpad": [
     "append",
     "clear",
@@ -508,9 +519,5 @@
   "wolfram": [
     "query",
     "search"
-  ],
-  "member-roles": [
-    "count",
-    "without_posts"
   ]
 }
