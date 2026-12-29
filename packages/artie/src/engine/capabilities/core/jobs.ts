@@ -24,6 +24,15 @@ function parseId(raw: unknown): number | null {
   return Number(m[1]);
 }
 
+const NOT_SAID = 'not said';
+
+/** One short line of the brief: what they said, or that they didn't. */
+function clean(raw: unknown): string {
+  const text = String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (text === '' || text.toLowerCase() === NOT_SAID) return NOT_SAID;
+  return text;
+}
+
 export const jobsCapability: RegisteredCapability = {
   name: 'jobs',
   emoji: '🛠️',
@@ -41,7 +50,17 @@ export const jobsCapability: RegisteredCapability = {
         },
         brief: {
           type: 'string',
-          description: `What they asked for, complete enough to do the work without this conversation: sources, timings, what to keep or cut (max ${MAX_BRIEF_CHARS} chars)`,
+          description: `What they asked for, complete enough to do the work without this conversation: sources, timings, what to keep or cut. Keep their quotes and wording exactly as they typed them (max ${MAX_BRIEF_CHARS} chars)`,
+          required: true,
+        },
+        length: {
+          type: 'string',
+          description: "How long it may run, only as they said it, e.g. 'under 60 seconds'. 'not said' if they didn't",
+          required: true,
+        },
+        swears: {
+          type: 'string',
+          description: "What to do with swearing in the sound and in the captions, only as they said it. 'not said' if they didn't",
           required: true,
         },
       },
@@ -68,7 +87,7 @@ export const jobsCapability: RegisteredCapability = {
     `Call start in the same turn you say we will take it on. It is queued, not started: say work has begun only when the job's own record says so. Updates then post in this channel on their own at ${UPDATE_MINUTES.join(', ')} minutes and when it finishes, so do not promise a finish time. ` +
     'This channel\'s open and recently finished jobs are already in your context; list repeats them.',
   examples: [
-    '<capability name="jobs" action="start" title="Recut of the intro" brief="Trim the first 20 seconds, keep the title card, export 16:9 and 9:16." />',
+    '<capability name="jobs" action="start" title="Recut of the intro" brief="Trim the first 20 seconds, keep the title card, export 16:9 and 9:16." length="under 60 seconds" swears="not said" />',
     '<capability name="jobs" action="note" id="J3" text="Also swap the music for the second track they sent." />',
   ],
   handler: async (params, _content, context) => {
@@ -94,15 +113,22 @@ export const jobsCapability: RegisteredCapability = {
     }
 
     if (action === 'start') {
+      const length = clean(params.length);
+      const swears = clean(params.swears);
       const result = startJob({
         requesterId: callerId,
         guildId: context?.guildId ?? null,
         channelId,
         title: String(params.title ?? ''),
-        brief: String(params.brief ?? ''),
+        brief: `${String(params.brief ?? '').trim()}\nLength: ${length}\nSwearing: ${swears}`,
       });
       if (!result.ok) return `❌ ${result.error}`;
-      return `◆ Queued J${result.row.id} "${result.row.title}". Now confirm it with them, as "we". Say back what we'll make, in short lines they can check at a glance: where it opens and closes, what is cut or kept, shape and length, captions and swearing, and how we read anything unclear or misspelled. Name every piece of work if they asked for more than one. If something would change the work and they didn't say it, ask that one question. Close by asking them to tell us here if any of it is wrong. Then say it is queued and that updates post here at ${UPDATE_MINUTES.join(', ')} minutes and when it is ready. Nobody has started on it yet: don't say it has started or is being worked on, and don't promise a finish time. Only confirm what the brief says.`;
+      const missing = [];
+      if (length === NOT_SAID) missing.push('how long it may run');
+      if (swears === NOT_SAID) missing.push('whether swearing stays in the sound and the captions');
+      let ask = '';
+      if (missing.length > 0) ask = ` They have not said ${missing.join(' or ')}: ask that, in one line, and add the answer with note.`;
+      return `◆ Queued J${result.row.id} "${result.row.title}". Now confirm it with them, as "we". Say back what we'll make, in short lines they can check at a glance: where it opens and closes, what is cut or kept, shape and length, captions and swearing, and how we read anything unclear or misspelled. Name every piece of work if they asked for more than one. If something would change the work and they didn't say it, ask that one question.${ask} Close by asking them to tell us here if any of it is wrong. Then say it is queued and that updates post here at ${UPDATE_MINUTES.join(', ')} minutes and when it is ready. Nobody has started on it yet: don't say it has started or is being worked on, and don't promise a finish time. Only confirm what the brief says.`;
     }
 
     const id = parseId(params.id);

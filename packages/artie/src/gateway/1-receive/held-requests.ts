@@ -14,6 +14,7 @@ import { findByUserId } from '../../shared/identity.js';
 import { isGenerationMuted, readKillSwitch } from '../../shared/kill-switch.js';
 import { logger } from '../../shared/logger.js';
 import { mentionsArtie } from '../../shared/mentions.js';
+import { sayStuck } from '../4-reply/stuck.js';
 
 export const HELD_REPLY =
   "got this, thank you. it's saved, and we'll go through it properly just after midnight ET and confirm every detail with you here. nothing else is needed from you tonight.";
@@ -26,18 +27,30 @@ function db() {
   return raw;
 }
 
-function isForUs(message: Message, client: Client): boolean {
-  if (message.author.bot || !isClientChannel(message.channelId)) return false;
-  if (!isOwner(message.author.id) && findByUserId(message.author.id) === null) return false;
-  if (message.mentions?.repliedUser?.id === client.user?.id) return true;
+function isAddressed(message: Message, client: Client): boolean {
+  if (message.author.bot) return false;
+  if (!message.guildId || message.mentions?.repliedUser?.id === client.user?.id) return true;
   return mentionsArtie(message, client.user?.id);
+}
+
+function isForUs(message: Message): boolean {
+  if (!isClientChannel(message.channelId)) return false;
+  return isOwner(message.author.id) || findByUserId(message.author.id) !== null;
+}
+
+/** The budget has him muted and someone addressed him: keep a client's request, tell anyone else plainly. */
+export async function answerWhileMuted(message: Message, client: Client): Promise<void> {
+  const state = readKillSwitch();
+  if (!state.muted || state.kind !== 'budget' || !isAddressed(message, client)) return;
+  if (await holdRequest(message, client)) return;
+  await sayStuck(message.channelId, (text) => message.reply({ content: text, allowedMentions: { parse: [] } }));
 }
 
 /** Keep the message and say so. True if it was one to keep. Never throws. */
 export async function holdRequest(message: Message, client: Client, now: number = Date.now()): Promise<boolean> {
   try {
     const state = readKillSwitch();
-    if (!state.muted || state.kind !== 'budget' || !isForUs(message, client)) return false;
+    if (!state.muted || state.kind !== 'budget' || !isAddressed(message, client) || !isForUs(message)) return false;
     db().prepare(`INSERT OR IGNORE INTO held_requests (message_id, channel_id, held_at) VALUES (?, ?, ?)`).run(message.id, message.channelId, now);
     await message.reply({ content: HELD_REPLY, allowedMentions: { parse: [], repliedUser: true } });
     return true;

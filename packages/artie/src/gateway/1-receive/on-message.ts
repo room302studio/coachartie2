@@ -23,7 +23,9 @@ import { hasArtieEnemyRole } from '../../shared/artie-enemy.js';
 import { isOperatorOnlyError } from '../../shared/anomalywatch.js';
 import { getErrorMessage, getErrorStackOrUndefined } from '../../shared/errors.js';
 import { getKillSwitchPath, isGenerationMuted } from '../../shared/kill-switch.js';
-import { holdRequest } from './held-requests.js';
+import { answerWhileMuted } from './held-requests.js';
+import { sayStuck } from '../4-reply/stuck.js';
+import { isClientChannel } from '../../shared/config/client-channels.js';
 import { OWNER_USER_ID } from '../../shared/config/owner.js';
 import { noteEjAsk } from './ej-asks.js';
 import { decideSpeakRoute, runSpeakGate, resolveAmbientMode, isReplyToBot } from '../2-gate/speak-gate.js';
@@ -358,7 +360,7 @@ function ambientReaction({ message }: Turn): StepResult {
 
 function killSwitch({ message, client, shortId }: Turn): StepResult {
   if (isGenerationMuted(KILL_SWITCH_PATH)) {
-    void holdRequest(message, client); // a client's request is answered and kept (held-requests.ts)
+    void answerWhileMuted(message, client); // never silent to someone who addressed him (held-requests.ts)
     logger.warn(`🛑 KILL SWITCH active — ignoring message [${shortId}]`);
     return 'stop';
   }
@@ -685,7 +687,8 @@ function burstGuard({ message, shortId, shouldRespond, responseConditions, bareM
   // CONCURRENCY GUARD: throttle a single user's rapid-fire mentions so one spammer can't
   // trigger duplicate/parallel replies — but keyed PER USER so distinct people are still
   // answered (a per-channel key muted everyone when one person spammed). DMs exempt (1:1).
-  if (shouldRespond && !responseConditions.isDM) {
+  // Not in client channels: a second note seconds after the first is a second request.
+  if (shouldRespond && !responseConditions.isDM && !isClientChannel(message.channelId)) {
     if (isBurstRepeat(message, shortId, bareMention)) return 'stop';
   }
 }
@@ -1069,8 +1072,9 @@ async function reportMessageHandlerError(
     false
   );
 
-  // Billing / credits / budget / kill-switch failures are operator-only — never reply.
+  // Billing / credits / budget / kill-switch failures: say that he's stuck, never why.
   if (isOperatorOnlyError(error)) {
+    await sayStuck(message.channelId, (text) => message.reply(text));
     logger.warn(`🔇 Operator-only failure not echoed to channel [${shortId}]`);
     return 'stop';
   }

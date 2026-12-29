@@ -1,10 +1,12 @@
 /** A client's request during a budget mute: answered at once with a fixed line, picked up when the mute lifts. */
 import { rmSync } from 'fs';
+vi.mock('../../../src/shared/anomalywatch.js', async (original) => ({ ...(await original<object>()), reportToAnomalywatch: vi.fn(async () => 'sent') }));
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 const KILL = vi.hoisted(() => (process.env.KILL_SWITCH_PATH = `${process.env.TMPDIR ?? '/tmp'}/held-kill-${process.pid}`));
 
-import { HELD_REPLY, holdRequest, releaseHeldRequests } from '../../../src/gateway/1-receive/held-requests.js';
+import { HELD_REPLY, answerWhileMuted, holdRequest, releaseHeldRequests } from '../../../src/gateway/1-receive/held-requests.js';
+import { STUCK_REPLY, resetStuck } from '../../../src/gateway/4-reply/stuck.js';
 import { getSyncDb, initializeDb } from '../../../src/shared/db/client.js';
 import { linkPerson } from '../../../src/shared/identity.js';
 import { clearKillSwitch, writeBudgetMute, writeManualMute } from '../../../src/shared/kill-switch.js';
@@ -14,7 +16,7 @@ const CLIENT = '111111111111111111';
 const mute = () => writeBudgetMute({ day: '2026-12-28', spentUsd: 3, budgetUsd: 3, at: '' }, KILL);
 
 function message(over: Record<string, unknown> = {}) {
-  return { id: 'm1', channelId: 'edit-room', content: `<@${BOT}> trim clip 1`, author: { id: CLIENT, bot: false }, reply: vi.fn(async () => undefined), ...over };
+  return { id: 'm1', guildId: 'g1', channelId: 'edit-room', content: `<@${BOT}> trim clip 1`, author: { id: CLIENT, bot: false }, reply: vi.fn(async () => undefined), ...over };
 }
 const kept = message();
 const client = { user: { id: BOT }, channels: { fetch: async () => ({ isTextBased: () => true, messages: { fetch: async () => kept } }) } } as never;
@@ -58,4 +60,16 @@ it('stays silent for strangers, other channels, chatter, and a mute set by hand'
   }
   writeManualMute(KILL);
   expect(await holdRequest(message() as never, client)).toBe(false);
+});
+
+it('tells anyone else who addresses him, once an hour a channel, and only when it is the budget', async () => {
+  resetStuck();
+  const stranger = () => message({ channelId: 'other-room', author: { id: '222222222222222222', bot: false } });
+  const [first, second, chatter, manual] = [stranger(), stranger(), message({ channelId: 'third-room', content: 'hm' }), message({ channelId: 'fourth-room' })];
+  mute();
+  for (const m of [first, second, chatter]) await answerWhileMuted(m as never, client);
+  writeManualMute(KILL);
+  await answerWhileMuted(manual as never, client);
+  expect(first.reply).toHaveBeenCalledWith(expect.objectContaining({ content: STUCK_REPLY }));
+  for (const m of [second, chatter, manual]) expect(m.reply).not.toHaveBeenCalled();
 });

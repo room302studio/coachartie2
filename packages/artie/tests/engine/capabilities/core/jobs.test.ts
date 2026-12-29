@@ -89,7 +89,7 @@ describe('jobs capability', () => {
 
   it('declares no param that names a person or a place', () => {
     const names = Object.values(jobsCapability.actions ?? {}).flatMap((a) => Object.keys(a.params ?? {}));
-    expect(names.sort()).toEqual(['brief', 'id', 'text', 'title']);
+    expect(names.sort()).toEqual(['brief', 'id', 'length', 'swears', 'text', 'title']);
   });
 
   it('starts nothing for someone who is not linked, or where updates could not be posted', async () => {
@@ -126,6 +126,13 @@ describe('jobs capability', () => {
     const said = await start(here);
     expect(said).toContain('it is queued');
     expect(said).toContain("don't say it has started");
+  });
+
+  it('settles length and swearing before the work: written in the brief, or asked for', async () => {
+    const said = await start(here, { length: 'under 60 seconds' });
+    expect(listOpenJobs()[0].brief).toContain('Length: under 60 seconds\nSwearing: not said');
+    expect(said).toContain('They have not said whether swearing stays');
+    expect(said).not.toContain('how long it may run');
   });
 
   it('caps open jobs per channel', async () => {
