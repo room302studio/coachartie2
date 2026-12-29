@@ -354,6 +354,15 @@ describe('a client channel', () => {
   beforeEach(() => void vi.stubEnv('CLIENT_CHANNEL_IDS', 'x, edit-room'));
   afterEach(() => void vi.unstubAllEnvs());
 
+  it('takes a delivery in words alone, and still wants a link for anything else', async () => {
+    const id = begin();
+    const { client, posts } = fakeClient();
+    expect((await proposeJobRoute(client, String(id), { result: 'The transcript.' }, T0)).status).toBe(400);
+    expect((await proposeJobRoute(client, String(id), { result: 'The transcript.', text: 'here is the transcript: hello.' }, T0)).status).toBe(200);
+    expect(posts.map((p) => p.content)).toEqual(['here is the transcript: hello.']);
+    expect(getJob(id)?.status).toBe('done');
+  });
+
   it('gets a finished result at once, with no card for the owner', async () => {
     const id = begin();
     const { client, posts, dms } = fakeClient();
@@ -364,11 +373,13 @@ describe('a client channel', () => {
     expect(dms).toHaveLength(0);
   });
 
-  it('never gets a failure before the owner has seen it, and other channels still wait for Send', async () => {
+  it('hears once that failed work is delayed, never why, and other channels still wait for Send', async () => {
     const { client, posts, dms } = fakeClient();
-    await proposeJobRoute(client, String(begin()), { result: 'Something went wrong.', failed: true }, T0);
+    await proposeJobRoute(client, String(begin()), { result: 'The encoder crashed.', failed: true }, T0);
     await proposeJobRoute(client, String(begin(T0, 'other-room')), { result: 'Ready.' }, T0);
-    expect(posts).toHaveLength(0);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].content).toContain('we hit a problem making this one');
+    expect(posts[0].content).not.toContain('encoder');
     expect(dms).toHaveLength(2);
   });
 

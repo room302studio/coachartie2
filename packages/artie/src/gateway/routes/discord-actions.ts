@@ -16,6 +16,7 @@ import { getErrorMessage } from '../../shared/errors.js';
 import { originColumns, privateOrigin } from '../../shared/channel-privacy.js';
 import { isClientChannel } from '../../shared/config/client-channels.js';
 import { getSyncDb } from '../../shared/db/client.js';
+import { linksOf, listJobs } from '../../shared/db/jobs-store.js';
 import { ensureOriginColumns } from '../../shared/db/origin-columns.js';
 
 // Wave 9: each /api route's handler body is an exported function below, returning the
@@ -535,6 +536,21 @@ function keepPostedMessage(channelId: string, guildId: string | null, content: s
   }
 }
 
+/**
+ * A link a client channel has not seen, while work is open there, is a delivery. Posted here it
+ * would leave its job open, and the client would hear "not finished" about work they have.
+ */
+function isLooseDelivery(channelId: string, content: string): boolean {
+  if (!isClientChannel(channelId)) return false;
+  const jobs = listJobs(channelId);
+  if (!jobs.some((job) => job.status === 'open')) return false;
+  const known = jobs.flatMap(linksOf);
+  return (content.match(/https?:\/\/[^\s<>()\]]+/g) ?? []).some((url) => {
+    if (known.includes(url)) return false;
+    return !getSyncDb().get(`SELECT 1 FROM messages WHERE channel_id = ? AND instr(value, ?) > 0 LIMIT 1`, [channelId, url]);
+  });
+}
+
 export async function sendChannelMessage(discordClient: Client, params: Record<string, string>, body: any): Promise<ApiResult> {
   try {
     const { channelId } = params;
@@ -544,6 +560,13 @@ export async function sendChannelMessage(discordClient: Client, params: Record<s
       return reply(400, {
         success: false,
         error: 'content or fileBase64+fileName is required',
+      });
+    }
+
+    if (content && body.not_a_delivery !== true && isLooseDelivery(channelId, content)) {
+      return reply(409, {
+        success: false,
+        error: 'This looks like a delivery to a client with work open. Send it with POST /api/jobs/:id/propose {result, links, text} so its job closes, or add not_a_delivery: true.',
       });
     }
 

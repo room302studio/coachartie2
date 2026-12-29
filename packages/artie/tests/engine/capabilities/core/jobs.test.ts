@@ -93,7 +93,7 @@ describe('jobs capability', () => {
 
   it('declares no param that names a person or a place', () => {
     const names = Object.values(jobsCapability.actions ?? {}).flatMap((a) => Object.keys(a.params ?? {}));
-    expect(names.sort()).toEqual(['brief', 'id', 'length', 'swears', 'text', 'title']);
+    expect([...new Set(names)].sort()).toEqual(['brief', 'id', 'length', 'swears', 'text', 'title', 'uses_earlier_upload']);
   });
 
   it('starts nothing for someone who is not linked, or where updates could not be posted', async () => {
@@ -181,8 +181,9 @@ describe('jobs capability', () => {
       messageId: '900',
       attachments: [{ name: 'tweet.png' }],
       recentAttachments: [
-        { authorId: CLIENT, messageId: '899' },
-        { authorId: STRANGER, messageId: '898' },
+        { authorId: CLIENT, messageId: '899', timestamp: new Date(Date.now() - 18 * 60_000).toISOString() },
+        { authorId: CLIENT, messageId: '897', timestamp: new Date(Date.now() - 90 * 60_000).toISOString() },
+        { authorId: STRANGER, messageId: '898', timestamp: new Date().toISOString() },
       ],
     });
     await start({ ...here, messageId: 'turn-1' }, { sources: ['1'], files: ['1'] });
@@ -192,6 +193,9 @@ describe('jobs capability', () => {
     keepTurnFiles('turn-2', CLIENT, { messageId: '901', attachments: [{ name: 'clearer.png' }] });
     await call({ action: 'note', id: job.id, text: 'use this one' }, { ...here, messageId: 'turn-2' });
     expect(sourcesOf(getJob(job.id)!)).toEqual(['899', '900', '901']);
+
+    await start({ ...here, messageId: 'turn-1' }, { title: 'Unrelated', uses_earlier_upload: 'no' });
+    expect(sourcesOf(listOpenJobs().find((j) => j.title === 'Unrelated')!)).toEqual(['900']);
   });
 });
 

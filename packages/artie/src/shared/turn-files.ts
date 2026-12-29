@@ -8,7 +8,9 @@
  */
 
 const MAX_TURNS = 200;
-const byTurn = new Map<string, string[]>();
+/** "The video I just uploaded" was 18 minutes old. An older file belongs to earlier work. */
+const RECENT_MS = 30 * 60 * 1000;
+const byTurn = new Map<string, { sent: string[]; earlier: string[] }>();
 
 interface TurnContext {
   messageId?: unknown;
@@ -16,22 +18,28 @@ interface TurnContext {
   recentAttachments?: unknown;
 }
 
-export function keepTurnFiles(turnId: string, userId: string, context: TurnContext | undefined): void {
-  const ids: string[] = [];
-  let recent: Array<{ authorId?: unknown; messageId?: unknown }> = [];
+export function keepTurnFiles(turnId: string, userId: string, context: TurnContext | undefined, now: number = Date.now()): void {
+  const earlier: string[] = [];
+  const sent: string[] = [];
+  let recent: Array<{ authorId?: unknown; messageId?: unknown; timestamp?: unknown }> = [];
   if (Array.isArray(context?.recentAttachments)) recent = context.recentAttachments;
   for (const file of recent) {
-    if (file?.authorId === userId && typeof file.messageId === 'string') ids.push(file.messageId);
+    const age = now - Date.parse(String(file?.timestamp));
+    if (file?.authorId === userId && typeof file.messageId === 'string' && age < RECENT_MS) earlier.push(file.messageId);
   }
   if (Array.isArray(context?.attachments) && context.attachments.length > 0 && typeof context.messageId === 'string') {
-    ids.push(context.messageId);
+    sent.push(context.messageId);
   }
-  if (ids.length === 0) return;
+  if (sent.length + earlier.length === 0) return;
   // Oldest out: a turn is over long before 200 more have started.
   if (byTurn.size >= MAX_TURNS) byTurn.delete(byTurn.keys().next().value as string);
-  byTurn.set(turnId, [...new Set(ids)]);
+  byTurn.set(turnId, { sent, earlier });
 }
 
-export function turnFiles(turnId: string | undefined): string[] {
-  return byTurn.get(turnId ?? '') ?? [];
+/** `earlier` false leaves out what they uploaded before this message: the work doesn't use it. */
+export function turnFiles(turnId: string | undefined, earlier = true): string[] {
+  const files = byTurn.get(turnId ?? '');
+  if (!files) return [];
+  if (!earlier) return files.sent;
+  return [...new Set([...files.earlier, ...files.sent])];
 }

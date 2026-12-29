@@ -16,6 +16,7 @@
  *                                  from), a job noted since answers 409 {newer_notes: true}. `text`
  *                                  is the whole message to post, up to 2000 characters, in place of
  *                                  the one made from result and links: how a person delivers by hand.
+ *                                  Work delivered in words alone needs no link then.
  *                                  The owner gets the exact message in a DM. In a client channel
  *                                  (shared/config/client-channels.ts) it is posted at once instead,
  *                                  unless it failed, and it must carry a link
@@ -52,7 +53,7 @@ import {
 } from '../../shared/db/jobs-store.js';
 import { isClientChannel } from '../../shared/config/client-channels.js';
 import { logger } from '../../shared/logger.js';
-import { finishText, postFinished, sendProposalCards } from '../watchers/job-updates.js';
+import { finishText, postFinished, sayDelayed, sendProposalCards } from '../watchers/job-updates.js';
 
 function wireJob(job: JobRow) {
   return {
@@ -123,13 +124,14 @@ export async function proposeJobRoute(
     return { status: 409, body: { success: false, error: result.error, newer_notes: true } };
   }
   if (!result.ok) return refuse(result.error);
-  // Client work goes straight out. A failure still waits for the owner: a client should not get
-  // "something went wrong" before a person has had the chance to fix it.
+  // Client work goes straight out. A failure waits for the owner, who may be asleep: the client
+  // hears once that it is delayed, and never what went wrong.
   if (isClientChannel(result.row.channel_id) && !input.failed) {
     const sent = await sendProposal(client, id, result.row.proposal_no, now);
     if (!sent.ok) return refuse(sent.error);
     return { status: 200, body: { success: true, job: wireJob(getJob(id) ?? result.row) } };
   }
+  if (isClientChannel(result.row.channel_id) && result.row.proposal_no === 1) await sayDelayed(client, result.row, now);
   // In quiet hours, or if Discord refuses, the loop sends the card later.
   await sendProposalCards(client, now);
   return { status: 200, body: { success: true, job: wireJob(getJob(id) ?? result.row) } };

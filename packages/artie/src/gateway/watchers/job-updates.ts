@@ -261,6 +261,16 @@ async function tellOwner(
   }
 }
 
+/** A client hears at once that their work hit a problem; what went wrong goes to the owner. Never throws. */
+export async function sayDelayed(client: Client, job: JobRow, now: number = Date.now()): Promise<void> {
+  const text = `◆ ${tagOf(job)}"${job.title}": we hit a problem making this one, and one of us needs to look at it. it's still with us, and the finished version will post here.`;
+  try {
+    await post(client, job, text, now);
+  } catch (error) {
+    logger.warn(`jobs: the client was not told that J${job.id} is delayed`, error);
+  }
+}
+
 /** Send the owner the card for each result waiting on their yes. Never throws. */
 export async function sendProposalCards(client: Client, now: number = Date.now()): Promise<void> {
   await tellOwner(client, (job) => jobState(job) === 'awaiting_approval', 'card_told_at', proposalCard, now);
@@ -271,7 +281,8 @@ export async function runJobUpdates(client: Client, now: number = Date.now()): P
   try {
     await postFinished(client, now);
     await sendJobUpdates(client, now);
-    await tellOwner(client, (job) => job.requester_id !== OWNER_USER_ID, 'start_told_at', startedText, now);
+    // Client work starts without the owner. They hear of it only if it fails or is still open after the last update.
+    await tellOwner(client, (job) => job.requester_id !== OWNER_USER_ID && !isClientChannel(job.channel_id), 'start_told_at', startedText, now);
     await sendProposalCards(client, now);
     await tellOwner(client, (job) => job.updates_sent >= UPDATE_MINUTES.length, 'owner_told_at', stillOpenText, now);
   } catch (error) {

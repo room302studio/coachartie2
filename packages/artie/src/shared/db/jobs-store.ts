@@ -370,7 +370,14 @@ function newestOf(job: JobRow): JobRow {
 }
 
 /** A change to work that has closed: a new job that carries what whoever makes it needs from the old one. */
-function followJob(earlier: JobRow, by: string, text: string, sources: string[] | undefined, now: number): JobResult {
+function followJob(
+  earlier: JobRow,
+  by: string,
+  text: string,
+  sources: string[] | undefined,
+  title: string | undefined,
+  now: number
+): JobResult {
   let about = `Changes J${earlier.id} "${earlier.title}", which was already delivered.`;
   const links = linksOf(earlier);
   if (links.length > 0) about += ` Its latest version: ${links.join(' ')}`;
@@ -383,7 +390,7 @@ Its brief was: ${earlier.brief}`.slice(0, MAX_BRIEF_CHARS);
       requesterId: by,
       guildId: earlier.guild_id,
       channelId: earlier.channel_id,
-      title: earlier.title,
+      title: title || earlier.title,
       brief,
       follows: earlier.id,
       sources: mergeSources(sourcesOf(earlier), sources),
@@ -399,7 +406,7 @@ Its brief was: ${earlier.brief}`.slice(0, MAX_BRIEF_CHARS);
  * The same answer for "no such job" and "another channel's": an id from elsewhere confirms nothing.
  */
 export function addJobNote(
-  input: { id: number; channelId: string; by: string; text: string; sources?: string[] },
+  input: { id: number; channelId: string; by: string; text: string; sources?: string[]; title?: string },
   now: number = Date.now()
 ): JobResult {
   const text = String(input.text ?? '').trim();
@@ -410,7 +417,7 @@ export function addJobNote(
     return { ok: false, error: `I don't see a job J${input.id} in this channel.` };
   }
   const row = newestOf(asked);
-  if (row.status !== 'open') return followJob(row, input.by, text, input.sources, now);
+  if (row.status !== 'open') return followJob(row, input.by, text, input.sources, input.title, now);
   const notes = notesOf(row);
   if (notes.filter((n) => n.at >= now - DAY_MS).length >= MAX_NOTES_PER_DAY) {
     return { ok: false, error: `J${row.id} already has ${MAX_NOTES_PER_DAY} notes from the last day, which is the limit.` };
@@ -518,11 +525,13 @@ export function proposeJob(
   if (input.failed === true) status = 'failed';
   // Straight to a client, with no card in between (gateway/routes/jobs.ts).
   const direct = isClientChannel(job.channel_id) && status === 'done';
-  if (direct && links.length === 0) {
+  const written = String(input.text ?? '').trim();
+  // Words alone (a transcript) can be the delivery. A link in them has to be listed, so it is kept.
+  const wordsAlone = written !== '' && !/https?:\/\//.test(written);
+  if (direct && links.length === 0 && !wordsAlone) {
     return { ok: false, error: 'a delivery to a client needs its link in links, so the job keeps it' };
   }
   let text = render({ ...job, status, result, links: JSON.stringify(links) });
-  const written = String(input.text ?? '').trim();
   if (written.length > MAX_MESSAGE_CHARS) return { ok: false, error: `text is over ${MAX_MESSAGE_CHARS} characters` };
   if (written) text = written;
   if (!direct && hidesText(text)) {

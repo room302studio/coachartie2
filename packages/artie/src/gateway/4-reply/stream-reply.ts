@@ -64,7 +64,10 @@ export interface UserIntent {
 async function tellStuck(intent: UserIntent): Promise<void> {
   const channelId = intent.context?.channelId;
   if (intent.context?.isProactiveAnswer || !channelId) return; // nobody asked him anything
-  await sayStuck(String(channelId), (text) => intent.respond(text));
+  await sayStuck(String(channelId), (text) => intent.respond(text), {
+    messageId: intent.context?.messageId,
+    userId: intent.userId,
+  });
 }
 
 interface ProcessorOptions {

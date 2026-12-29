@@ -66,6 +66,10 @@ export const jobsCapability: RegisteredCapability = {
           description: "What to do with swearing in the sound and in the captions, only as they said it. 'not said' if they didn't",
           required: true,
         },
+        uses_earlier_upload: {
+          type: 'string',
+          description: "'no' when this work has nothing to do with a file they uploaded before this message",
+        },
       },
     },
     note: {
@@ -79,6 +83,11 @@ export const jobsCapability: RegisteredCapability = {
           required: true,
           aliases: ['note'],
         },
+        title: { type: 'string', description: 'For a change to finished work: a few words that name the change' },
+        uses_earlier_upload: {
+          type: 'string',
+          description: "'no' when this work has nothing to do with a file they uploaded before this message",
+        },
       },
     },
     list: { effect: 'read' },
@@ -87,7 +96,7 @@ export const jobsCapability: RegisteredCapability = {
   description:
     'Work that takes longer than a reply (an edit, a batch of clips, a render): start records it, and it waits until someone takes it on; note adds a change or detail to a job in this channel, by its id (edit notes go here, not to relay, and are not counted against relay). ' +
     'Use note for a change to finished work too: it is filed as new work that follows the finished job and carries its links. Only work that is not in your context needs a new start, with its title, links and every change in the brief. ' +
-    'Files they attached to the message, or uploaded just before it, go with the job on their own: never say you cannot pass a file along. ' +
+    'Give that note a title that names the change. Files they attached to the message, or uploaded in the half hour before it, go with the job on their own: never say you cannot pass a file along. When this work has nothing to do with an earlier upload, pass uses_earlier_upload="no". ' +
     `Call start in the same turn you say we will take it on. It is saved, not started: say work has begun only when the job's own record says so. The finished work posts in this channel on its own, so do not promise a finish time. ` +
     'This channel\'s open and recently finished jobs are already in your context; list repeats them.',
   examples: [
@@ -117,7 +126,7 @@ export const jobsCapability: RegisteredCapability = {
     }
 
     // Their files go with the work, from the turn and never from params (shared/turn-files.ts).
-    const sources = turnFiles(context?.messageId);
+    const sources = turnFiles(context?.messageId, String(params.uses_earlier_upload ?? '') !== 'no');
     // What he says next about the work. A client never hears of queues, limits or schedules.
     let next = `Then say it is queued and that updates post here at ${UPDATE_MINUTES.join(', ')} minutes and when it is ready. Nobody has started on it yet: don't say it has started or is being worked on, and don't promise a finish time.`;
     let failed = '';
@@ -148,7 +157,8 @@ export const jobsCapability: RegisteredCapability = {
 
     const id = parseId(params.id);
     if (id === null) throw new Error('id is required, e.g. J3');
-    const result = addJobNote({ id, channelId, by: callerId, text: String(params.text ?? ''), sources });
+    const title = String(params.title ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE_CHARS);
+    const result = addJobNote({ id, channelId, by: callerId, text: String(params.text ?? ''), sources, title });
     if (!result.ok) return `❌ ${result.error}${failed}`;
     const confirm = 'Confirm it, as "we": say back exactly what will change and what stays as it was, so they can correct us.';
     // No notes: the work had closed, so the change was started as a job of its own (addJobNote).

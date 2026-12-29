@@ -1074,7 +1074,7 @@ async function reportMessageHandlerError(
 
   // Billing / credits / budget / kill-switch failures: say that he's stuck, never why.
   if (isOperatorOnlyError(error)) {
-    await sayStuck(message.channelId, (text) => message.reply(text));
+    await sayStuck(message.channelId, (text) => message.reply(text), { messageId: message.id, userId: message.author.id });
     logger.warn(`🔇 Operator-only failure not echoed to channel [${shortId}]`);
     return 'stop';
   }

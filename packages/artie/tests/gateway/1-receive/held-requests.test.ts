@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 const KILL = vi.hoisted(() => (process.env.KILL_SWITCH_PATH = `${process.env.TMPDIR ?? '/tmp'}/held-kill-${process.pid}`));
 
 import { HELD_REPLY, answerWhileMuted, holdRequest, releaseHeldRequests } from '../../../src/gateway/1-receive/held-requests.js';
-import { STUCK_REPLY, resetStuck } from '../../../src/gateway/4-reply/stuck.js';
+import { KEPT_REPLY, STUCK_REPLY, resetStuck, sayStuck } from '../../../src/gateway/4-reply/stuck.js';
 import { getSyncDb, initializeDb } from '../../../src/shared/db/client.js';
 import { linkPerson } from '../../../src/shared/identity.js';
 import { clearKillSwitch, writeBudgetMute, writeManualMute } from '../../../src/shared/kill-switch.js';
@@ -60,6 +60,20 @@ it('stays silent for strangers, other channels, chatter, and a mute set by hand'
   }
   writeManualMute(KILL);
   expect(await holdRequest(message() as never, client)).toBe(false);
+});
+
+it('keeps every client request that fails, says so once each, and tries again until one works', async () => {
+  resetStuck();
+  const reply = vi.fn(async (_text: string) => undefined);
+  const fail = (messageId: string) => sayStuck('edit-room', reply, { messageId, userId: CLIENT });
+  await fail('m1');
+  await fail('m2');
+  expect(reply.mock.calls).toEqual([[KEPT_REPLY], [KEPT_REPLY]]);
+  expect(await releaseHeldRequests(client, async (m) => fail((m as { id: string }).id))).toBe(2);
+  expect(reply).toHaveBeenCalledTimes(2); // failed again: no second apology
+  expect(getSyncDb().all('SELECT message_id FROM held_requests')).toEqual([{ message_id: 'm1' }]); // the fake channel only has m1
+  expect(await releaseHeldRequests(client, async () => undefined)).toBe(1);
+  expect(await releaseHeldRequests(client, async () => undefined)).toBe(0);
 });
 
 it('tells anyone else who addresses him, once an hour a channel, and only when it is the budget', async () => {
