@@ -6,7 +6,7 @@ import { getRawDb } from './client.js';
 
 const DISCORD_EPOCH = 1420070400000;
 
-export function heldDb() {
+export function heldDb(): ReturnType<typeof getRawDb> {
   const raw = getRawDb();
   raw.exec(`CREATE TABLE IF NOT EXISTS held_requests (message_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, held_at INTEGER NOT NULL)`);
   return raw;
