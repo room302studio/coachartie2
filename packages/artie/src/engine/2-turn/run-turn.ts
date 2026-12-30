@@ -14,6 +14,7 @@ import { costMonitor } from '../budget/usage-ledger.js';
 import { updateUserScoresFromMessage } from './user-scores.js';
 import { maybeAutoCheckCredits } from './fast-paths.js';
 import { getErrorMessage, getErrorStack } from '../../shared/errors.js';
+import { OperatorOnlyError } from '../../shared/anomalywatch.js';
 import { replyGenerator } from '../4-generate/generate-reply.js';
 import { capabilityBootstrap } from '../capabilities/register-all.js';
 import { executeNativeToolCall } from '../5-tool-loop/execute-tool-call.js';
@@ -124,6 +125,7 @@ export async function processMessage(
       return aiResponse;
     }
   } catch (error) {
+    if (error instanceof OperatorOnlyError) throw error;
     // Full detail goes to the log only. This reply used to post the stack, server paths,
     // raw error text and the whole tool list into whatever channel asked (fixed 2026-10-23).
     logger.error(
@@ -312,7 +314,8 @@ class TurnRunner {
   }
 
   /**
-   * Turn a failed turn into the reply (usually silence), logging the full context
+   * Turn a failed turn into the reply (usually silence), logging the full context. Throws
+   * OperatorOnlyError for billing and key failures.
    */
   private generateOrchestrationFailureResponse(
     error: unknown,
@@ -328,7 +331,7 @@ class TurnRunner {
     // (An empty response is treated as "nothing to say" and is not posted.)
 
     // Billing / credit exhaustion / kill switch (incl. the daily budget mute) — operator
-    // concern only. Stay silent in the channel.
+    // concern only. The channel hears that he's stuck, never why.
     if (
       errorMessage.includes('GENERATION MUTED') ||
       errorMessage.includes('OUT OF CREDITS') ||
@@ -339,10 +342,10 @@ class TurnRunner {
         `🔇 Credits/billing failure suppressed from channel (source=${message.source}, ` +
           `msg=${message.id}, user=${message.userId}): ${errorMessage}`
       );
-      return '';
+      throw new OperatorOnlyError(errorMessage);
     }
 
-    // Auth / API-key problems — also operator-only. Stay silent in the channel.
+    // Auth / API-key problems — also operator-only too.
     if (
       errorMessage.includes('AUTH ERROR') ||
       errorMessage.includes('401') ||
@@ -352,7 +355,7 @@ class TurnRunner {
         `🔇 Auth failure suppressed from channel (source=${message.source}, ` +
           `msg=${message.id}, user=${message.userId}): ${errorMessage}`
       );
-      return '';
+      throw new OperatorOnlyError(errorMessage);
     }
 
     // Transient, user-retryable conditions — a short, friendly line is fine (no internals).

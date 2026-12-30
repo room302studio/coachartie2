@@ -7,14 +7,14 @@
  * A client's request is also kept, and tried again every five minutes until it is answered
  * (1-receive/held-requests.ts). They hear about each request once, however many there are.
  */
-import { reportToAnomalywatch } from '../../shared/anomalywatch.js';
+import { STUCK_REPLY, reportToAnomalywatch } from '../../shared/anomalywatch.js';
 import { isClientChannel } from '../../shared/config/client-channels.js';
 import { isOwner } from '../../shared/config/owner.js';
 import { keepHeld, markHeldTold, wasTold } from '../../shared/db/held-store.js';
 import { findByUserId } from '../../shared/identity.js';
 import { logger } from '../../shared/logger.js';
 
-export const STUCK_REPLY = "something on our side isn't working, so i can't answer this yet. EJ has been told.";
+export { STUCK_REPLY };
 export const KEPT_REPLY =
   "got this, thank you. something on our side isn't working right now, so it's saved, and we'll go through it and confirm it with you here as soon as we're back. there's no need to send it again.";
 const ONCE_PER_MS = 60 * 60 * 1000;

@@ -220,6 +220,20 @@ export async function reportToAnomalywatch(
 }
 
 /**
+ * A turn that failed for a reason only the owner should hear: credits, billing, a bad key. The
+ * engine throws it rather than returning an empty reply, so the person who asked is told he's
+ * stuck (gateway/4-reply/stuck.ts), and a client's request is kept.
+ */
+export class OperatorOnlyError extends Error {
+  constructor(reason: string) {
+    super(`OPERATOR ONLY: ${reason}`);
+  }
+}
+
+/** What anyone who addressed him hears then. Never the reason. */
+export const STUCK_REPLY = "something on our side isn't working, so i can't answer this yet. EJ has been told.";
+
+/**
  * True for error text that is an operator concern (billing, credits, budget, kill switch) and
  * must never be echoed into a channel or DM as a "something went wrong" reply.
  */
@@ -232,7 +246,7 @@ export function isOperatorOnlyError(text: unknown): boolean {
   } else {
     s = String(text);
   }
-  return /OUT OF CREDITS|credit|billing|\b402\b|quota|GENERATION MUTED|kill ?switch|daily budget/i.test(
+  return /OPERATOR ONLY|OUT OF CREDITS|credit|billing|\b402\b|quota|GENERATION MUTED|kill ?switch|daily budget/i.test(
     s
   );
 }
