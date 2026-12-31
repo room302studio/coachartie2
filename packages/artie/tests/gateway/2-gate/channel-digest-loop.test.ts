@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { shouldRefreshDigest, digestThresholds } from '../../../src/gateway/watchers/channel-digests.js';
+import type { Message } from 'discord.js';
+import { digestLine, shouldRefreshDigest, digestThresholds } from '../../../src/gateway/watchers/channel-digests.js';
 import { GUILD_CONFIGS } from '../../../src/shared/config/guilds.js';
 import { resolveAmbientMode } from '../../../src/gateway/2-gate/speak-gate.js';
 
@@ -37,5 +38,16 @@ describe('mention-only', () => {
         expect(p.respondToAll ?? false, p.personaName).toBe(false);
       }
     }
+  });
+});
+
+describe('digestLine', () => {
+  const msg = (extra: object) =>
+    ({ author: { username: 'ana' }, content: 'good  idea', mentions: {}, ...extra }) as unknown as Message;
+
+  it('says who a reply was to, so credit goes to the right person', () => {
+    const reply = msg({ reference: { messageId: '1' }, mentions: { repliedUser: { id: '2', username: 'ben' } } });
+    expect(digestLine(reply)).toBe('ana (to ben): good idea');
+    expect(digestLine(msg({}))).toBe('ana: good idea');
   });
 });

@@ -89,6 +89,7 @@ const MODEL_PRICING: Record<string, { input: number; output: number }> = {
   'anthropic/claude-opus-4.8': { input: 0.005, output: 0.025 },
   // Persona model from 2026-09-29. Its cache reads list at $0.20/M (0.05x), cheaper than the
   // 0.1x calculateCost assumes, so cached calls read slightly high — the safe direction.
+  'anthropic/claude-opus-5.6': { input: 0.004, output: 0.02 },
   'anthropic/claude-opus-5.5': { input: 0.004, output: 0.02 },
   // OpenAI
   'openai/gpt-3.5-turbo': { input: 0.0005, output: 0.0015 },

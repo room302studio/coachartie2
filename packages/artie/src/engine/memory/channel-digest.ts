@@ -29,7 +29,7 @@ interface DigestRequest {
   guildName: string;
   channelId: string;
   channelName: string;
-  /** "username: text" lines, oldest first, bots and blocked users already removed. */
+  /** "username: text" or "username (to other): text" lines, oldest first, bots and blocked users already removed. */
   lines: string[];
   /** Discord id of the newest message in the batch — becomes the new cursor. */
   lastMessageId: string;
@@ -42,7 +42,7 @@ interface DigestResult {
 
 const DIGEST_MAX_CHARS = 900;
 const FACT_MAX_CHARS = 300;
-const LINE_MAX_CHARS = 280;
+const LINE_MAX_CHARS = 1000;
 
 function digestModel(env: NodeJS.ProcessEnv = process.env): string {
   return env.DIGEST_MODEL || 'deepseek/deepseek-v4-flash-0731';
@@ -71,7 +71,7 @@ export function buildDigestPrompt(
 PREVIOUS NOTES:
 ${previousDigest.trim() || '(none yet)'}
 
-NEW MESSAGES (oldest first):
+NEW MESSAGES (oldest first; "ana (to ben): ..." is ana answering ben):
 ${lines.join('\n')}
 
 Return JSON only: {"digest": "...", "remember": "..." or null}

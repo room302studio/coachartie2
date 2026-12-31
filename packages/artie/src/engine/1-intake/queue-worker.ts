@@ -6,6 +6,7 @@ import { logger, queueLogger, performanceLogger } from '../../shared/logger.js';
 import { isGenerationMuted } from '../../shared/kill-switch.js';
 import { isSilent, stripSilentMarkers } from '../../shared/clean-llm-output.js';
 import { processMessage } from '../2-turn/run-turn.js';
+import { OperatorOnlyError, STUCK_REPLY } from '../../shared/anomalywatch.js';
 import { JOB_TIMEOUT_MS } from '../5-tool-loop/timeouts.js';
 import { jobTracker } from './job-tracker.js';
 import { shouldSkipPassiveGeneration } from './passive-observation.js';
@@ -239,6 +240,16 @@ export async function startMessageConsumer(): Promise<Worker<IncomingMessage, vo
       let response: string;
       try {
         response = await Promise.race([processingPromise, timeoutPromise]);
+      } catch (error) {
+        if (!(error instanceof OperatorOnlyError)) throw error;
+        // Not rethrown: the queue would run the turn twice more into the same wall. On Discord the
+        // failed job is what makes the gateway say he's stuck; a text gets the same line here.
+        if (message.respondTo.type === 'api') {
+          jobTracker.failJob(message.id, error.message);
+          return;
+        }
+        response = '';
+        if (message.respondTo.type === 'sms') response = STUCK_REPLY;
       } finally {
         clearTimeout(globalTimeoutHandle);
       }

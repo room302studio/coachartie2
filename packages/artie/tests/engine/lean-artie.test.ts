@@ -73,11 +73,12 @@ describe('channel digest', () => {
     const p = buildDigestPrompt('old notes here', {
       guildName: 'Subway Builder',
       channelName: 'steam-reviews-and-more',
-      lines: ['a: hi', `b: ${'x'.repeat(1000)}`],
+      lines: ['a: hi', `b: ${'x'.repeat(2000)}`],
     });
     expect(p).toContain('old notes here');
     expect(p).toContain('#steam-reviews-and-more');
-    expect(p).not.toContain('x'.repeat(300));
+    expect(p).toContain('x'.repeat(900));
+    expect(p).not.toContain('x'.repeat(1001));
   });
 });
 
