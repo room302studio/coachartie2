@@ -33,7 +33,8 @@ import { logger } from '../../../shared/logger.js';
 import { SKILLS_DIRS } from '../../../shared/paths.js';
 import { existsSync, readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { execSync } from 'child_process';
+import { execFile, execSync } from 'child_process';
+import { promisify } from 'util';
 import type { RegisteredCapability, CapabilityContext } from '../registry.js';
 
 // Skill loading paths (OpenClaw-compatible hierarchy). Routed through paths.ts's SKILLS_DIRS
@@ -228,6 +229,33 @@ function loadSkillFromDirectory(skillDir: string): ParsedSkill | null {
 }
 
 /**
+ * What a script may see: the basics, plus the settings its SKILL.md lists under
+ * `requires: env:`. Never the whole environment, which holds every key Artie has.
+ */
+export function scriptEnv(
+  declared: string[] = [],
+  source: NodeJS.ProcessEnv = process.env
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of ['PATH', 'HOME', 'LANG', 'TZ', ...declared]) {
+    const value = source[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
+/** Async: the one Node process also serves Discord, so waiting in place froze every reply. */
+export async function runSkillScript(path: string, cwd: string, env: Record<string, string>): Promise<string> {
+  const { stdout } = await promisify(execFile)('bash', [path], {
+    cwd,
+    env,
+    timeout: 30000,
+    maxBuffer: 1024 * 1024,
+  });
+  return stdout.trim();
+}
+
+/**
  * Create a handler for script-based skills
  */
 function createScriptHandler(skill: ParsedSkill): (params: Record<string, unknown>, content?: string, ctx?: CapabilityContext) => Promise<string> {
@@ -246,7 +274,7 @@ function createScriptHandler(skill: ParsedSkill): (params: Record<string, unknow
     try {
       // Pass params as JSON env var
       const env = {
-        ...process.env,
+        ...scriptEnv(skill.frontmatter.requires?.env),
         SKILL_PARAMS: JSON.stringify(params),
         SKILL_CONTENT: content || '',
         SKILL_USER_ID: ctx?.userId || '',
@@ -254,17 +282,10 @@ function createScriptHandler(skill: ParsedSkill): (params: Record<string, unknow
         SKILL_CHANNEL_ID: ctx?.channelId || '',
       };
 
-      const result = execSync(`bash "${fullScriptPath}"`, {
-        cwd: skill.directory,
-        env,
-        timeout: 30000,
-        maxBuffer: 1024 * 1024,
-      });
-
-      return result.toString().trim();
+      return await runSkillScript(fullScriptPath, skill.directory, env);
     } catch (error) {
-      const err = error as { message?: string; stderr?: Buffer };
-      return `Skill execution error: ${err.message || err.stderr?.toString() || 'Unknown error'}`;
+      const err = error as { message?: string; stderr?: string };
+      return `Skill execution error: ${err.message || err.stderr || 'Unknown error'}`;
     }
   };
 }

@@ -85,6 +85,16 @@ function observedChannels(client: Client, cfg: GuildConfig): TextChannel[] {
   );
 }
 
+/** "ana (to ben): text", so the digest model can tell who raised an idea from who answered. */
+export function digestLine(m: Message): string {
+  let who = m.author.username;
+  const target = m.mentions.repliedUser;
+  if (m.reference?.messageId && target && !isBlockedUser(target.id)) {
+    who += ` (to ${target.username})`;
+  }
+  return `${who}: ${collapseWhitespace(m.content).trim()}`;
+}
+
 class ChannelDigestLoop {
   private client: Client | null = null;
   private timer: NodeJS.Timeout | null = null;
@@ -156,7 +166,7 @@ class ChannelDigestLoop {
       return;
     }
 
-    const lines = humans.map((m) => `${m.author.username}: ${collapseWhitespace(m.content).trim()}`);
+    const lines = humans.map(digestLine);
     // Wave 9: in-process (was POST :47324/api/channel-digest; same handler)
     const res = await engine.channelDigest({
       guildId: cfg.id,
