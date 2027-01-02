@@ -55,6 +55,7 @@ import {
   isGitHubIntegrationReady,
 } from '../watchers/github/issue-sync.js';
 import { checkOutbound } from '../4-reply/outbound-gate.js';
+import { rustleTheBushes } from '../4-reply/into-the-bushes.js';
 import {
   handleBehaviorMessage,
   hasMessageContentIntent,
@@ -345,6 +346,7 @@ function requireCoachArtiePlace({ message, shortId, isCoachArtiePlace, behaviorC
   // EMERGENCY KILL SWITCH — checked per message, no restart required.
   // Forum-behavior candidates pass: they stop right after the budget check (forumBehaviors).
   if (!isCoachArtiePlace && !behaviorCandidate) {
+    rustleTheBushes(message);
     const _chName = (message.channel as any).name || '';
     logger.info(`Non-Coach-Artie channel #${_chName} - not responding [${shortId}]`);
     return 'stop';
