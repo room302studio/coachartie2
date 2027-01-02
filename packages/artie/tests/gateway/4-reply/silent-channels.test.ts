@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Message } from 'discord.js';
 import { checkOutbound } from '../../../src/gateway/4-reply/outbound-gate.js';
+import { rustleTheBushes } from '../../../src/gateway/4-reply/into-the-bushes.js';
 import { GUILD_CONFIGS } from '../../../src/shared/config/guilds.js';
 import { G1, makeMessage, makeThread, resetBehaviorTables, turnOn } from '../behaviors/fakes.js';
 
@@ -28,6 +29,15 @@ describe('silent channels', () => {
     turnOn(G1, DUPE);
     const { thread } = makeThread({ id: 'th', guildId: G1, parentId: MAIN });
     expect(checkOutbound('behavior-reply', makeMessage(thread), { guildId: G1, behaviors: [DUPE] }).allowed).toBe(false);
+  });
+
+  it('answer a call with one tree an hour, and only there', () => {
+    const message = mentioned(MAIN, 'subway-builder-discussions');
+    expect(rustleTheBushes(message, 0)).toBe(true);
+    expect(message.react).toHaveBeenCalledWith('🌳');
+    expect(rustleTheBushes(message, 59 * 60_000)).toBe(false);
+    expect(rustleTheBushes(message, 60 * 60_000)).toBe(true);
+    expect(rustleTheBushes(mentioned('1', 'subway-builder-help'), 0)).toBe(false);
   });
 
   it('leave a mention in another channel answered', () => {

@@ -118,8 +118,8 @@ export interface GuildConfig {
   /** Visible acts only in robot or persona channels; a direct @mention still gets a reply anywhere. */
   artiePlacesOnly?: boolean;
   /**
-   * Channel IDs, threads in them included, where Artie never speaks or reacts, even when
-   * @mentioned or replied to. Messages a person has him post by hand still go out.
+   * Channel IDs, threads in them included, where Artie never speaks, even when @mentioned
+   * or replied to. Calling him gets a 🌳 once an hour (into-the-bushes.ts). Messages a person has him post by hand still go out.
    */
   silentChannels?: string[];
   /** Artie may time people out here. A moderation call that names no server means this one. */
