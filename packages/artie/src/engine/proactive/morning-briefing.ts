@@ -367,14 +367,21 @@ async function generateWeatherSection(): Promise<string> {
   }
 }
 
-async function generateCalendarSection(): Promise<string> {
+/** GET a local n8n webhook. The login is `user:password` in N8N_WEBHOOK_AUTH. Throws unless n8n answers 2xx. */
+async function n8nGet(path: string, timeoutMs: number): Promise<any> {
+  const login = process.env.N8N_WEBHOOK_AUTH;
+  if (!login) throw new Error('N8N_WEBHOOK_AUTH is not set');
+  const resp = await fetch(`http://localhost:5678/webhook/${path}`, {
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: { 'Authorization': `Basic ${Buffer.from(login).toString('base64')}` },
+  });
+  if (!resp.ok) throw new Error(`n8n answered ${resp.status}`);
+  return resp.json();
+}
+
+export async function generateCalendarSection(): Promise<string> {
   try {
-    const auth = Buffer.from('claude:its-ya-boi-claude-676767').toString('base64');
-    const resp = await fetch('http://localhost:5678/webhook/0c8062e4-50b2-4d7e-b93b-9a08e85f7b83', {
-      signal: AbortSignal.timeout(5000),
-      headers: { 'Authorization': `Basic ${auth}` },
-    });
-    const data: any = await resp.json();
+    const data = await n8nGet('0c8062e4-50b2-4d7e-b93b-9a08e85f7b83', 5000);
     // n8n returns either { events: [...] } or a raw array from Google Calendar API
     let rawEvents: any[];
     if (Array.isArray(data)) {
@@ -411,20 +418,16 @@ async function generateCalendarSection(): Promise<string> {
       return `  · ${timeStr} ${summary}`;
     }).join('\n');
     return `📅 **Calendar** (${unique.length} today)\n${lines}`;
-  } catch {
-    // Calendar not configured or erroring — silently skip
-    return '';
+  } catch (err) {
+    // A refused login must never read as a clear day
+    logger.warn(`Morning briefing calendar failed: ${getErrorMessage(err)}`);
+    return '📅 Calendar: could not be checked, so nothing is known about today';
   }
 }
 
-async function generateMailSection(): Promise<string> {
+export async function generateMailSection(): Promise<string> {
   try {
-    const auth = Buffer.from('claude:its-ya-boi-claude-676767').toString('base64');
-    const resp = await fetch('http://localhost:5678/webhook/eXChuVSVMvtFsN3c/webhook/claude-mail-unread', {
-      signal: AbortSignal.timeout(10000),
-      headers: { 'Authorization': `Basic ${auth}` },
-    });
-    const data: any = await resp.json();
+    const data = await n8nGet('eXChuVSVMvtFsN3c/webhook/claude-mail-unread', 10000);
     const count = data.count || 0;
     if (count === 0) return '';
 
@@ -435,8 +438,9 @@ async function generateMailSection(): Promise<string> {
       return `  · ${from.substring(0, 20)} — ${subj}`;
     }).join('\n');
     return `📧 **Mail** (${count} unread)\n${lines}`;
-  } catch {
-    return '';
+  } catch (err) {
+    logger.warn(`Morning briefing mail failed: ${getErrorMessage(err)}`);
+    return '📧 Mail: could not be checked';
   }
 }
 
