@@ -75,8 +75,7 @@ export function isSilentPlace(message: Pick<Message, 'guildId' | 'channelId' | '
   if (silent.length === 0) return false;
   if (silent.includes(message.channelId)) return true;
   const { channel } = message;
-  if (!channel.isThread() || channel.parentId === null) return false;
-  return silent.includes(channel.parentId);
+  return 'parentId' in channel && channel.parentId !== null && silent.includes(channel.parentId);
 }
 
 /**
