@@ -136,6 +136,10 @@
     "modal",
     "select"
   ],
+  "member-roles": [
+    "count",
+    "without_posts"
+  ],
   "discord-user-history": [
     "get_user_messages"
   ],

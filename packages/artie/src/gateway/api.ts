@@ -343,6 +343,16 @@ export async function searchGuildMessages(
   return search(c, guildId, askerId, opts);
 }
 
+// --- Who holds a role (rules in routes/member-roles.ts) ---
+
+export async function countRole(guildId: TrustedGuildId | null, role: string): Promise<ApiResult> {
+  return (await import('./routes/member-roles.js')).countRole(client(), guildId, role);
+}
+
+export async function roleWithoutPosts(guildId: TrustedGuildId | null, role: string, forums: string[]): Promise<ApiResult> {
+  return (await import('./routes/member-roles.js')).roleWithoutPosts(client(), guildId, role, forums);
+}
+
 // --- The scribe as a tool (rules in routes/scribe-control.ts) ---
 
 const scribe = () => import('./routes/scribe-control.js');
