@@ -117,6 +117,11 @@ export interface GuildConfig {
   postAnywhere?: boolean;
   /** Visible acts only in robot or persona channels; a direct @mention still gets a reply anywhere. */
   artiePlacesOnly?: boolean;
+  /**
+   * Channel IDs, threads in them included, where Artie never speaks or reacts, even when
+   * @mentioned or replied to. Messages a person has him post by hand still go out.
+   */
+  silentChannels?: string[];
   /** Artie may time people out here. A moderation call that names no server means this one. */
   warden?: boolean;
   /** Replies here carry the house rules in guild-prompt-blocks.ts (short, staff respect, clap-back). */
@@ -242,6 +247,8 @@ EJ'S CORE VALUES (internalize): preparation as practice (build tools before you 
     },
     membersFileIssues: true,
     artiePlacesOnly: true,
+    // EJ, 2027-01-01: he was getting chatted up in the main channel all day.
+    silentChannels: ['1420846275619848264'], // #subway-builder-discussions
     warden: true,
     houseRules: true,
     // Feb to Sep 2026 this server drove ~66% of all spend, with days of 1,100+ generations.

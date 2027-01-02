@@ -69,6 +69,16 @@ function deny(
   return { allowed: false, reason };
 }
 
+/** A channel Artie stays out of (GuildConfig.silentChannels), or a thread in one. */
+export function isSilentPlace(message: Pick<Message, 'guildId' | 'channelId' | 'channel'>): boolean {
+  const silent = getGuildConfig(message.guildId)?.silentChannels ?? [];
+  if (silent.length === 0) return false;
+  if (silent.includes(message.channelId)) return true;
+  const { channel } = message;
+  if (!channel.isThread() || channel.parentId === null) return false;
+  return silent.includes(channel.parentId);
+}
+
 /**
  * Decide whether Artie may take a visible action in response to this message.
  * Pure permission — rate limits/cooldowns stay at the call sites (they're
@@ -85,6 +95,11 @@ export function checkOutbound(
   message: Message,
   behavior?: BehaviorActContext
 ): { allowed: boolean; reason: string } {
+  // SILENT CHANNELS come first: nothing below, a mention or a switched-on behavior, opens one.
+  if (isSilentPlace(message)) {
+    return deny(action, message, 'Artie is silent in this channel');
+  }
+
   // FORUM BEHAVIORS: un-pinged acts the owner switched on with a guild_behaviors row. They pass
   // in ANY whitelisted guild, only when the store says the row is live for this scope (the
   // thread's parent forum, or the channel). Nothing here is server-specific. Every behavior the

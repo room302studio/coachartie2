@@ -20,6 +20,7 @@ import { delay } from '../../shared/async.js';
 import { logger } from '../../shared/logger.js';
 import { getErrorMessage, getErrorStackOrUndefined } from '../../shared/errors.js';
 import { chunkMessage } from '../4-reply/chunks.js';
+import { isSilentPlace } from '../4-reply/outbound-gate.js';
 import { isBlockedUser } from '../../shared/blocklist.js';
 import { telemetry } from '../telemetry.js';
 import { generateCorrelationId, getShortCorrelationId } from '../correlation.js';
@@ -488,6 +489,8 @@ async function handleRegenerateReaction(
         logger.warn(`Failed to fetch recent messages [${shortId}]:`, error);
       }
     }
+
+    if (isSilentPlace(botMessage)) return;
 
     if (!originalMessage) {
       logger.warn(`Could not find original user message to regenerate [${shortId}]`);
